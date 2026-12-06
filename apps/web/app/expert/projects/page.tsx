@@ -1,4 +1,5 @@
 "use client";
+import Link from "next/link";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { StepRow } from "@/components/step-runner";
 import { Button, Card, Empty, ErrorBox, PageHeader, Spinner, StatusBadge } from "@/components/ui";
@@ -15,7 +16,7 @@ function ProjectCard({ m }: { m: Membership }) {
     <Card>
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h3 className="font-semibold">{m.project_name}</h3>
+          <h3 className="font-semibold">{["invited", "requirements_pending", "ready", "assigned"].includes(m.status) ? <Link className="hover:text-primary hover:underline" href={`/expert/projects/${m.project_id}`}>{m.project_name}</Link> : m.project_name}</h3>
           <p className="text-sm text-muted">{m.client_name ?? "Internal project"}</p>
         </div>
         <StatusBadge status={m.status} />

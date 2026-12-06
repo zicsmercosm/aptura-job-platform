@@ -1,5 +1,6 @@
 "use client";
 import { Briefcase, ClipboardList, FileText, FolderKanban, Home, LifeBuoy, ShieldCheck, UserRound } from "lucide-react";
+import { AssistantLauncher } from "@/components/assistant";
 import { Shell } from "@/components/shell";
 
 const nav = [
@@ -14,5 +15,5 @@ const nav = [
 ];
 
 export default function ExpertLayout({ children }: { children: React.ReactNode }) {
-  return <Shell role="expert" nav={nav} brand="Expert portal">{children}</Shell>;
+  return <Shell role="expert" nav={nav} brand="Expert portal">{children}<AssistantLauncher /></Shell>;
 }
