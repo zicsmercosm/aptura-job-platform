@@ -11,6 +11,8 @@ Everything is created through the real API in-process (and the worker runs in-pr
 state passes the same state machines, audit trail and guards as live use. All people are synthetic."""
 import os
 import sys
+import uuid
+from datetime import timedelta
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -30,6 +32,8 @@ from app.integrations.storage import get_storage
 from app.modules.experts.models import Skill
 from app.modules.outbox.models import OutboxEvent
 from app.modules.pools.models import TalentPool
+from app.modules.projects.models import ProjectMembership
+from app.modules.workforce import calendar
 from app.workers.main import run_db_once
 from seed.personas import BY_KEY, SKILLS, profile_body
 
@@ -37,6 +41,7 @@ ROOT = Path(__file__).resolve().parent
 SAMPLES = ROOT / "samples" / "cvs"
 PASSWORD = "demo1234"
 OPS_EMAIL = "ops@aptura.dev"
+FINANCE_EMAIL = "finance@aptura.dev"  # second ops user: approvals need someone other than the entrant
 API = "/api/v1"
 DONE_ACTION = "demo_seed_completed"
 STARTED_ACTION = "demo_seed_started"  # written with the demo ops user; proves this seeder created the database
@@ -159,7 +164,9 @@ def base_data() -> dict:
     with SessionLocal() as db:
         ops = User(email=OPS_EMAIL, password_hash=hash_password(PASSWORD), full_name="Olivia Patel")
         ops.roles += [UserRole(role="ops"), UserRole(role="admin")]
-        db.add(ops)
+        finance = User(email=FINANCE_EMAIL, password_hash=hash_password(PASSWORD), full_name="Marcus Reid")
+        finance.roles += [UserRole(role="ops")]
+        db.add_all([ops, finance])
         db.flush()
         db.add(AuditEvent(actor_id=ops.id, entity_type="system", entity_id=ops.id, action=STARTED_ACTION, meta={}))
         for name, aliases in SKILLS:
@@ -215,6 +222,90 @@ class Expert(Client):
         if sign:
             tpl = self.get("/me/onboarding")["msa"]["template"]
             self.post("/me/contracts/sign", {"template_id": tpl["id"], "typed_name": self.p["name"], "consent": True})
+
+
+def backdate_assignments(membership_ids: list[str], days: int) -> None:
+    """Demo history only: pretend these engagements started some weeks ago so earnings have closed weeks to show."""
+    with SessionLocal() as db:
+        for mid in membership_ids:
+            m = db.get(ProjectMembership, uuid.UUID(mid))
+            m.assigned_at = m.assigned_at - timedelta(days=days)
+            for t in m.terms:
+                if t.accepted_at is not None:
+                    t.accepted_at = t.accepted_at - timedelta(days=days)
+        db.commit()
+
+
+def final_product_demo(ops: "Client", pools: dict, *, swe, atlas, meridian, atlas_job, daniel, priya, maya, lucas_email, tom,
+                       daniel_m, priya_m) -> None:
+    """Data for the final-product features: availability, staffing, sourcing, Project Hub, earnings, interviews.
+    Everything here is fictional; task-platform numbers come from the labelled MockTaskPlatformProvider."""
+    print("Seeding workforce, sourcing, hub, earnings and interview demo data…")
+    finance = Client()
+    finance.post("/auth/login", {"email": FINANCE_EMAIL, "password": PASSWORD})
+
+    # Payment policies: Atlas pays weekly, Meridian monthly with a cutoff on the 25th.
+    ops.put(f"/ops/projects/{atlas['id']}/payment-policy", {"payment_frequency": "weekly"})
+    ops.put(f"/ops/projects/{meridian['id']}/payment-policy", {"payment_frequency": "monthly", "monthly_cutoff_day": 25})
+
+    # Project Hub for Atlas
+    for i, (kind, title, body, url) in enumerate([
+        ("introduction", "Welcome to Atlas", "You'll review Python solutions written by a code model and write corrected references.", None),
+        ("instructions", "Review rubric", "Score each solution for correctness, efficiency and readability (1 to 5). Explain every score of 2 or less.", None),
+        ("faq", "How many tasks per hour?", "Quality matters more than speed: most reviewers complete 4 to 6 tasks an hour.", None),
+        ("working_policy", "Working hours", "Log your weekly hours by Friday. Tell us early if your availability drops.", None),
+        ("announcement", "New batch next Monday", "A batch of 400 async/await tasks opens next Monday.", None),
+        ("external_workspace", "Task workspace (demo)", "Tasks are done in the client's task platform.", "https://example.com/atlas-workspace"),
+    ]):
+        ops.post(f"/ops/projects/{atlas['id']}/hub", {"kind": kind, "title": title, "body": body, "url": url, "position": i})
+
+    # Weekly availability for next week: Daniel keeps his hours, Priya reduces hers (goes to an ops review).
+    nxt = daniel.get("/me/availability/next")["week_start"]
+    daniel.put(f"/me/availability/{nxt}", {"hours": 20})  # 15 h committed to Atlas, 5 h spare
+    priya.put(f"/me/availability/{nxt}", {"hours": 4})
+
+    # Staffing request on Atlas, with an offer waiting for Daniel's answer
+    req = ops.post(f"/ops/projects/{atlas['id']}/staffing-requests",
+                   {"week_start": nxt, "hours": 10, "skills": ["Python"], "urgency": "urgent", "notes": "Async batch launch"})
+    ops.post(f"/ops/staffing-requests/{req['id']}/offers", {"expert_id": daniel.id, "hours": 5})
+
+    # Sourcing: an internal-only job, campaign and agency links, a referral, an invitation
+    internal = ops.post("/ops/jobs", {"pay_unit": "hour", "currency": "USD", "location": "Remote", "job_type": "evergreen",
+                                      "pool_id": pools["swe"], "visibility": "internal", "title": "Senior reviewers: Atlas extension",
+                                      "summary": "Open to current experts only.", "domain": "Software engineering",
+                                      "skills": ["Python", "Code review"], "pay_min": 70, "pay_max": 80, "weekly_hours": "10"})
+    ops.post(f"/ops/jobs/{internal['id']}/publish")
+    camp = ops.post("/ops/campaign-links", {"job_id": swe["id"], "channel": "inbound", "label": "Python community newsletter"})
+    ops.post("/ops/campaign-links", {"job_id": swe["id"], "channel": "agency", "label": "Agency shortlist", "agency_name": "Talentbridge (fictional)"})
+    for visitor in ("demo-visitor-1", "demo-visitor-2", "demo-visitor-3"):
+        ops.c.get(f"{API}/links/{camp['code']}", headers={"X-Visitor-Id": visitor})
+    maya.post(f"/me/referral-links/{swe['id']}")
+    lucas_id = next(r["id"] for r in ops.get("/ops/talent", params={"q": "Lucas"}) if r["full_name"].startswith("Lucas"))
+    ops.post(f"/ops/jobs/{atlas_job['id']}/invitations", {"expert_ids": [lucas_id], "message": "Your quiz result fits Atlas well."})
+
+    # Earnings: Atlas and Meridian started three weeks ago; import two closed weeks from the simulated task platform.
+    backdate_assignments([daniel_m["id"], priya_m["id"]], days=21)
+    week = calendar.current_week()
+    for w in (week - timedelta(days=14), week - timedelta(days=7)):
+        ops.post("/ops/task-platform/import", {"week_start": w.isoformat()})
+    for r in ops.get("/ops/work-records"):
+        if r["status"] == "submitted":
+            finance.post(f"/ops/work-records/{r['id']}/decide", {"approve": True})  # four eyes: entered by Olivia
+    for i, p in enumerate(ops.post("/ops/payouts/prepare", {})):
+        finance.post(f"/ops/payouts/{p['id']}/advance", {"status": "approved"})
+        if i == 0:
+            ops.post(f"/ops/payouts/{p['id']}/advance", {"status": "processing"})
+            ops.post(f"/ops/payouts/{p['id']}/advance", {"status": "paid", "payment_reference": "DEMO-TRANSFER-0001"})
+    ops.post("/ops/performance-feedback", {"membership_id": daniel_m["id"], "rating": 5, "visible_to_expert": True,
+                                           "comments": "Clear, well-argued reviews. Keep explaining low scores this way."})
+
+    # Async interview for Tom (under review after an 80% quiz)
+    tpl = ops.post("/ops/interview-templates", {"name": "Python reviewer screen", "questions": [
+        {"id": "q1", "prompt": "Walk through how you would review a function that mutates a default argument.",
+         "guidance": "Look for: identifies shared default, proposes None sentinel, mentions tests."},
+        {"id": "q2", "prompt": "How do you decide whether an AI-written solution is 'good enough' versus needs a rewrite?"},
+    ]})
+    ops.post("/ops/interviews", {"template_id": tpl["id"], "expert_id": tom.id})
 
 
 def seed_state() -> str:
@@ -351,14 +442,14 @@ def seed() -> None:
     ops.post(f"/ops/projects/{ledger['id']}/status", {"status": "closed"})
 
     daniel = full("daniel", swe["id"], PY_RIGHT, 70)
-    invite_assign(daniel, atlas, 68)
+    daniel_m = invite_assign(daniel, atlas, 68)
     carlos = full("carlos", swe["id"], {**PY_RIGHT, "q5": "b"}, 60)
     m = invite_assign(carlos, atlas, 62)
     ops.post(f"/ops/memberships/{m['id']}/end", {"action": "remove", "reason": "Availability dropped to 3 h/week; asked to step back. Happy to re-invite."})
     full("lucas", swe["id"], {**PY_RIGHT, "q5": "b"}, 55)
 
     priya = full("priya", med["id"], CLIN_ANSWERS, 130, written_score=88)
-    invite_assign(priya, meridian, 120)
+    priya_m = invite_assign(priya, meridian, 120)
 
     # Mid-pipeline
     tom = Expert("tom").confirm()
@@ -395,6 +486,8 @@ def seed() -> None:
     Expert("mei")                                                      # CV parsed, profile not confirmed
     ops.post(f"/ops/experts/{tom.id}/notes", {"body": "Strong stats background; good fit for eval-design work if Python review goes well."})
     settle()
+    final_product_demo(ops, pools, swe=swe, atlas=atlas, meridian=meridian, atlas_job=atlas_job, daniel=daniel, priya=priya,
+                       maya=maya, lucas_email=BY_KEY["lucas"]["email"], tom=tom, daniel_m=daniel_m, priya_m=priya_m)
     mark_complete()
     print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
 

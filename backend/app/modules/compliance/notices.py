@@ -20,9 +20,10 @@ AI_PROCESSING_NOTICE = {
     "title": "How we use AI",
     "text": (
         "We use an AI model to (1) draft a structured profile from your CV, which you review and correct before it is "
-        "used, (2) suggest scores for written assessment answers, which a person reviews before any decision, and (3) "
-        "answer questions in the support assistant from your own records. AI never makes an acceptance, rejection or "
-        "staffing decision on its own. Uploaded work files and identity documents are not sent to AI models. During "
+        "used, (2) suggest scores for written assessment answers and written interview answers, which a person reviews "
+        "before any decision, and (3) answer questions in the support assistant from your own records. AI never makes an "
+        "acceptance, rejection or staffing decision on its own, and recorded interview audio is never analysed by AI. "
+        "Uploaded work files, identity documents and banking details are not sent to AI models. During "
         "this trial the AI provider is OpenRouter, used only with synthetic data."
     ),
 }

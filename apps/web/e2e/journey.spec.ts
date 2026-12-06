@@ -22,6 +22,7 @@ test("expert applies, ops accepts, onboards and staffs them", async ({ browser }
   await expert.getByLabel("Full name").fill("Alex Morgan");
   await expert.getByLabel("Email").fill(email);
   await expert.getByLabel("Password").fill("demo1234");
+  await expert.getByLabel(/I have read the privacy notice/).check();
   await expert.getByRole("button", { name: "Create profile" }).click();
   await expert.waitForURL(/\/expert/);
   await expert.goto("/expert/jobs");

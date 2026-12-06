@@ -2,7 +2,12 @@
 
 The full design, including the parts not built in two days, is in [architecture.md](architecture.md). This note describes what
 the repository actually contains. Decision records: [ADR 0001](adr/0001-keep-nextjs-as-presentation-layer.md) (Next.js stays,
-as presentation only) and [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md) (AI providers and embedding spaces).
+as presentation only), [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md) (AI providers and embedding spaces),
+[ADR 0003](adr/0003-operational-week-and-capacity-ledger.md) (operational week and capacity ledger),
+[ADR 0004](adr/0004-read-only-support-assistant.md) (read-only support assistant),
+[ADR 0005](adr/0005-earnings-and-mock-task-platform.md) (earnings and the mock task platform) and
+[ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer). Compliance controls:
+[COMPLIANCE.md](COMPLIANCE.md).
 
 ## Shape
 
@@ -57,7 +62,7 @@ on the ops dashboard with a retry button.
 | `.env` | Secrets Manager / SSM Parameter Store, task IAM roles instead of keys |
 | Logs | CloudWatch Logs; EventBridge Scheduler for periodic jobs (offer expiry, profile refresh) |
 
-## Data model (34 tables)
+## Data model (58 tables)
 
 ```mermaid
 erDiagram
@@ -125,6 +130,23 @@ Key decisions:
   computed from the current project text (`projects.embedding_content_hash`), expert vector from the current profile version and
   content. Otherwise it is left out and the matches screen says so. `python -m app.tools.reembed` fills a new space.
 
+## Final-product modules
+
+Added in the final PR, each as its own module under `backend/app/modules` with an additive migration (`0003` to `0008`):
+
+| Module | What it owns | Key rules |
+|---|---|---|
+| `assessments` (extended), `compliance` | Draft/publish versions, AI-assisted drafting, numeric/URL/file deliverables, reference files, pilot reviews, notices, acknowledgements, support requests | Files are checked by content and always marked by a person; notices are versioned and acknowledgement is not consent |
+| `workforce` | Weekly availability, recurring and one-off allocations, staffing requests, reservations, scheduler runs, profile refresh | Saturday-to-Saturday Europe/London week; total, commitments, allocations, reservations and spare kept apart; lock order request → availability → reservation ([ADR 0003](adr/0003-operational-week-and-capacity-ledger.md)) |
+| `sourcing` | Job visibility (public, internal, invite-only), job invitations, recommendations, campaign/agency/referral links, visits, attribution, funnel | Visibility enforced in every job query; a link only attributes, it never grants access; visitors hashed with HMAC |
+| `hub`, `assistant`, `expert_dashboard` | Project Hub resources, the support assistant, the expert home summary | Hub access by membership and audience; assistant over allowlisted read-only functions ([ADR 0004](adr/0004-read-only-support-assistant.md)) |
+| `earnings` | Work records, payouts, performance feedback, payment policy per project, `TaskPlatformProvider` | Four-eyes approval, rate snapshots, per-currency totals, simulated data labelled ([ADR 0005](adr/0005-earnings-and-mock-task-platform.md)) |
+| `interviews` | Templates, sessions, written and recorded answers, AI suggestions, human decisions | Text-only AI evaluation on separate dimensions, no voice inference ([ADR 0006](adr/0006-reduced-scope-async-interviewer.md)) |
+| `ai_usage` | `ai_calls` log for every model call | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
+
+The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
+from the demo command `python -m app.modules.workforce.scheduler --at <ISO time>`, never sends a prompt twice.
+
 ## Security
 
 Argon2 password hashes; random session tokens stored hashed; HTTP-only SameSite cookies; a custom-header CSRF check on mutations;
@@ -153,11 +175,13 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
 - `0002` (Phase 2, additive and reversible): `projects.embedding_content_hash`, `project_memberships.eligibility_override`.
   Existing project vectors have no hash, so they count as stale until `python -m app.tools.reembed` runs (the seed does this
   automatically on a fresh database).
+- `0003` to `0008` (final product, all additive): assessment intelligence and compliance, workforce, sourcing (existing
+  jobs stay public; existing applications are attributed as inbound), Project Hub, earnings (existing projects default to
+  weekly payment) and interviews.
 
 ## Next steps (ordered backlog, one PR each)
 
-1. AI interviewer as an assessment type, and the read-only page-aware support assistant (design §9, §10).
-2. Weekly availability (Saturday–Saturday operational week) and staffing requests in the ops project workspace (§11).
-3. `TaskPlatformProvider` with a deterministic mock for work records, performance and access provisioning.
-4. CV refresh requests and payment policies, if time allows.
-5. CDK stack for the AWS mapping above, with CI running the API tests, Playwright and the extraction eval.
+1. Automated retention, subject-access export and erasure (see [COMPLIANCE.md](COMPLIANCE.md)).
+2. A real `TaskPlatformProvider` for the client's task platform, and email notifications through SES.
+3. Transcription for interview audio, only after an accuracy review across accents; until then audio stays human-only.
+4. CDK stack for the AWS mapping above, with CI running the API tests, Playwright and the extraction eval.

@@ -2,7 +2,9 @@
 
 One backend, two front doors: an **expert portal** (browse jobs, apply with a CV, take assessments, onboard, see projects)
 and an **ops back-office** (publish jobs, review applicants and assessments, onboard, rank and staff experts, keep each
-expert's full history). Built for the two-day work trial; the full design is in [docs/architecture.md](docs/architecture.md)
+expert's full history). The final product adds assessment building with compliance notices, weekly availability and
+staffing, internal opportunities and sourcing links, a Project Hub with a read-only support assistant, earnings and
+payouts from a simulated task platform, and asynchronous interviews with human decisions. Built for the work trial; the full design is in [docs/architecture.md](docs/architecture.md)
 and the as-built summary is in [docs/ARCHITECTURE_NOTE.md](docs/ARCHITECTURE_NOTE.md). Decisions are recorded in [docs/adr](docs/adr).
 
 ## Quick start (Docker, no AWS account needed)
@@ -84,6 +86,34 @@ cd ../apps/web && npm ci && npm run dev           # http://localhost:3000
    *Jon Smyth* is flagged as a possible duplicate of *John Smyth* (same CV, similar email).
 10. Toggle light/dark mode from the header.
 
+### Final-product walkthrough
+
+Seeded with fixture AI and simulated task-platform data; everything is fictional. A second ops user,
+`finance@aptura.dev` (same password), exists because work records and payouts need someone other than the person who
+entered them to approve.
+
+1. **Expert: weekly availability.** Sign in as `daniel.okafor@example.com`. The home page shows next week's hours
+   (Saturday to Friday, UK time): 15 h committed to Atlas, 5 h spare, and an urgent **offer of extra hours**. Accept it.
+   To see the Wednesday, Thursday or Friday banner on any day, open `/expert?preview_phase=prompt` (or `reminder`,
+   `urgent`); this works in local and demo environments only. To send the scheduled prompts for a chosen instant without
+   changing the clock: `docker compose exec api python -m app.modules.workforce.scheduler --at 2026-12-09T09:00:00Z`.
+   Running it again for the same instant sends nothing twice.
+2. **Ops: capacity.** *Capacity* shows total, committed, allocated, reserved and spare hours separately. Dr Priya Raman
+   lowered her hours below her Meridian commitment, so she is in the review list: resolve it with a note.
+3. **Expert: Project Hub and assistant.** *Projects → Atlas* shows the rubric, FAQ, announcement and payment policy.
+   Open **Help** and ask "How many hours am I committed to next week?": the answer cites its sources, is labelled as a
+   fixture answer, and always offers a person. During an assessment it switches to restricted mode.
+4. **Sourcing.** *Sourcing* lists campaign and agency links with visits from real link events, and the funnel by channel.
+   *Senior reviewers: Atlas extension* is an internal job: Daniel sees it, a new sign-up does not. Lucas has an invitation
+   to the Atlas job; Maya has a referral link.
+5. **Earnings.** Daniel's *Earnings* shows imported weeks labelled **Simulated**, one paid payout with its external
+   reference, ops feedback, and Atlas's weekly payment policy. *Ops → Earnings* shows the four-eyes rules: Olivia cannot
+   approve a record she entered; sign in as `finance@aptura.dev` to approve. Weeks with no task-platform data show as
+   unavailable, not zero.
+6. **Interviews.** *Ops → Interviews*: Tom Becker has an async interview waiting. Sign in as `tom.becker@example.com`,
+   answer in writing or record audio, submit. Back in ops, *Suggest scores* (written answers only, four separate
+   dimensions; fixture mode gives none), then record the decision with a reason.
+
 Other seeded states to show: a written clinical answer waiting for manual grading (*Assessment reviews*), an expert auto-rejected
 after using both quiz attempts, an offer not yet accepted, an ID awaiting verification, an unsigned MSA, an unconfirmed profile.
 
@@ -100,8 +130,20 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
   insufficient experience, admin-only audited overrides), expired qualifications and retakes, terms acceptance, full-quote
   evidence checks, stale-embedding exclusion, and the OpenRouter client (mocked HTTP: strict schema, retries, timeouts,
   error mapping, usage, no key leakage) and configuration validation.
-- **Playwright** runs a new expert and ops in separate browser contexts from registration to assignment, plus the admin
-  eligibility-override flow.
+- **Playwright** runs a new expert and ops in separate browser contexts from registration to assignment, the admin
+  eligibility-override flow, and one integrated final-product scenario (`e2e/final-product.spec.ts`: availability, staffing
+  offer, Project Hub, assistant with citations and human fallback, simulated earnings, an availability review, sourcing
+  links and interviews).
+- **Final-product API tests** cover the operational week and DST, carry-forward of commitments only, reductions to review,
+  double-allocation under concurrent offers, scheduler idempotency, visibility and invite-only access, links that never
+  grant access, attribution, Project Hub audiences, assistant restricted mode and prompt-injection handling, four-eyes
+  approvals, rate snapshots, currencies kept apart, mock-provider idempotency, and interview evaluation (text only,
+  unverified evidence dropped, simulated transcripts skipped).
+
+**Latest results** (6 December 2026, cloud sandbox, fixture AI): backend `pytest` 114 passed; web `npm run lint`
+(typegen + `tsc`) clean; `npm run build` succeeded; Playwright 4 of 4 passed on a freshly reset and seeded stack
+(journey, ops-only access, admin override, final-product scenario). A fresh database ran migrations `0001` to `0008`
+and the full seed without errors.
 - **Extraction eval** scores the configured LLM against hand-labelled gold for 17 synthetic CVs: skill precision/recall/F1,
   domain precision/recall, years, evidence-support rate, structured-output validity, latency, tokens, reported cost, and
   failure examples. In fixture mode it only checks the harness (1.0 by construction). Latest live run (Haiku 5.5 via
@@ -182,16 +224,18 @@ AI grades are suggestions; a person makes the decision when the rubric or the as
 ```
 backend/            FastAPI modular monolith (app/modules/<domain>), Alembic, worker, seed, evals, tests
 apps/web/           Next.js app: public job board, /expert portal, /ops back-office; Playwright e2e
-docs/               architecture.md (full design), ARCHITECTURE_NOTE.md (as built)
+docs/               architecture.md (full design), ARCHITECTURE_NOTE.md (as built), COMPLIANCE.md, adr/, evals/
 infra/              ElasticMQ queue config
 docker-compose.yml  Postgres+pgvector, MinIO, ElasticMQ, api, worker, web
 ```
 
 ## What's cut and known limitations
 
-- **Not built yet (ordered backlog, one PR each):** AI interviewer and page-aware support assistant (PR 3), weekly availability and
-  staffing requests (PR 4), task-platform integration through a mocked provider (PR 5), then CV refresh and payment policies.
-  PM workspace, reviewer dashboards, time tracking and payouts are out of the trial scope. None of these are shown in the UI.
+- **Not built:** PM workspace, reviewer dashboards, time tracking inside the platform, a real task-platform integration (the
+  provider is simulated and labelled), real transcription (audio is human-reviewed only), automated retention and
+  subject-access export, and LinkedIn, Ashby or agency integrations (links and attribution only). See
+  [docs/COMPLIANCE.md](docs/COMPLIANCE.md) for the compliance gaps. Payments are recorded, never executed, and no bank
+  details are stored.
 - **Identity checks are manual** (ops views the document); no KYC provider. E-signature is a typed-name signature with consent,
   version and hash recorded, not a qualified e-signature provider.
 - **Email/SES is not wired**; notifications are in-app (bell) only.
@@ -201,7 +245,7 @@ docker-compose.yml  Postgres+pgvector, MinIO, ElasticMQ, api, worker, web
   are per version for life). Existing memberships and applications stay linked to the version they were created with,
   so publishing a new version does not help them: there is no ops action yet to reset attempts or re-point an existing
   step. The only route today is a new project or job that uses the new version (an expert can't be invited twice to the
-  same project or apply twice to the same job). Planned: an audited ops action to grant one more attempt.
+  same project or apply twice to the same job). Ops can grant one more attempt with a reason (audited) from the review page.
 - **No infrastructure-as-code** yet; the AWS mapping is in the architecture note.
 - Cross-portal updates use short polling (4–5 s) rather than websockets.
 - Audit timestamps in seed data are all "today", since the seed runs through the live API.

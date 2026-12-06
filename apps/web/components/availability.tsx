@@ -40,9 +40,17 @@ export function Breakdown({ c }: { c: Capacity }) {
   );
 }
 
+// Demo aid: /expert?preview_phase=prompt|reminder|urgent shows that banner without changing the clock. The API
+// ignores it outside local, test and demo environments.
+function previewQuery(): string {
+  if (typeof window === "undefined") return "";
+  const p = new URLSearchParams(window.location.search).get("preview_phase");
+  return p && ["prompt", "reminder", "urgent"].includes(p) ? `?preview_phase=${p}` : "";
+}
+
 export function AvailabilityCard() {
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["availability-next"], queryFn: () => api<Next>("/me/availability/next"), refetchInterval: 30_000 });
+  const q = useQuery({ queryKey: ["availability-next"], queryFn: () => api<Next>(`/me/availability/next${previewQuery()}`), refetchInterval: 30_000 });
   const [mode, setMode] = useState<null | "more" | "less">(null);
   const [hours, setHours] = useState("");
   const [editing, setEditing] = useState(false);
