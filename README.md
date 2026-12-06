@@ -145,6 +145,12 @@ the event's target space. A worker configured for another space hands the event 
 if an incompatible worker receives it again more than 24 hours after its first hand-back, it is marked failed with
 "No compatible worker" in its error (the check runs on that delivery, not on a timer).
 
+**Switching away from OpenRouter** (for example to Bedrock before handling real CVs): only re-embed events name a
+target space; ordinary CV confirmations and project changes do not. Stop every worker still configured for OpenRouter
+(or remove its key) before the API starts accepting work under the new configuration, otherwise a retiring worker on
+the shared queue can still send that work to OpenRouter. With Compose, `--force-recreate api worker` above does this.
+On a multi-replica deployment, drain and stop the old workers first, then deploy.
+
 **Running the extraction eval live** (first check that OpenRouter can route the request as configured):
 
 ```bash
