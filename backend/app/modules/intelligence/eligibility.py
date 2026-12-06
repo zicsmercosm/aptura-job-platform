@@ -24,6 +24,16 @@ def _norm(s: str) -> str:
     return s.strip().lower()
 
 
+def skill_index(expert: ExpertProfile) -> dict:
+    """Every name an expert's skills answer to (canonical name and catalogue aliases), mapped to the skill row.
+    Project requirements are free text, so "js" must match an expert whose canonical skill is JavaScript."""
+    index = {}
+    for s in expert.skills:
+        for name in [s.skill.name, *(s.skill.aliases or [])]:
+            index.setdefault(_norm(name), s)
+    return index
+
+
 @dataclass
 class Eligibility:
     status: Status
@@ -37,7 +47,7 @@ class Eligibility:
 def evaluate(project: Project, expert: ExpertProfile) -> Eligibility:
     blockers: list[Blocker] = []
     unknown = False
-    have = {_norm(s.skill.name) for s in expert.skills}
+    have = skill_index(expert)
     missing = [s for s in project.mandatory_skills if _norm(s) not in have]
     if missing:
         blockers.append(Blocker("missing_mandatory_skill", f"Missing mandatory skill(s): {', '.join(missing)}", True))

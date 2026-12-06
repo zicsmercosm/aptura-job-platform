@@ -36,7 +36,7 @@ def _call(fn, **kw):
     except ClientError as exc:
         code = exc.response.get("Error", {}).get("Code", "")
         cls = AIConfigError if code in CONFIG_ERRORS else AITransientError
-        raise cls(f"Bedrock {code}: {exc.response.get('Error', {}).get('Message', '')[:300]}") from None
+        raise cls(f"Bedrock {code}") from None  # no provider message text: it can echo submitted content
     except BotoCoreError as exc:
         raise AITransientError(f"Bedrock call failed: {type(exc).__name__}") from None
 
@@ -60,21 +60,22 @@ class BedrockLLM:
                                         "inputSchema": {"json": schema_model.model_json_schema()}}}],
                 "toolChoice": {"auto": {}},
             },
-            inferenceConfig={"maxTokens": self.s.ai_max_output_tokens, "temperature": 0},
+            inferenceConfig={"maxTokens": self.s.ai_max_output_tokens,
+                             **({"temperature": self.s.ai_temperature} if self.s.ai_temperature is not None else {})},
         )
         u = resp.get("usage", {})
         usage = {"provider": "bedrock", "model": model_id, "prompt_tokens": u.get("inputTokens"),
                  "completion_tokens": u.get("outputTokens"), "total_tokens": u.get("totalTokens"), "cost_usd": None,
                  "latency_ms": round(1000 * (time.monotonic() - started))}
         if resp.get("stopReason") == "max_tokens":
-            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens")
+            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
         for block in resp["output"]["message"]["content"]:
             if "toolUse" in block and block["toolUse"]["name"] == tool_name:
                 try:
                     return schema_model.model_validate(block["toolUse"]["input"]), usage
                 except ValidationError as exc:
-                    raise AIOutputError(f"Structured output failed validation: {str(exc).splitlines()[0][:200]}") from None
-        raise AIOutputError(f"Model did not call {tool_name} (stopReason={resp.get('stopReason')})")
+                    raise AIOutputError(f"Structured output failed validation ({exc.error_count()} error(s))", usage) from None
+        raise AIOutputError(f"Model did not call {tool_name} (stopReason={resp.get('stopReason')})", usage)
 
     def extract_cv(self, text: str) -> ExtractionResult | None:
         model = self.s.resolved_cv_parser_model

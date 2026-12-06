@@ -12,7 +12,7 @@ from app.core.errors import Blocker, DomainError, conflict, not_found
 from app.core.state import MEMBERSHIP
 from app.integrations.ai import get_embedder
 from app.modules.assessments.models import AssessmentAttempt, AssessmentVersion
-from app.modules.assessments.service import build_requirements
+from app.modules.assessments.service import build_requirements, valid_pass
 from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.cv import content_hash
@@ -187,6 +187,9 @@ def assignment_blockers(db: Session, m: ProjectMembership, project: Project) -> 
         name = r.version.definition.name
         if r.status == "satisfied":
             attempt = db.get(AssessmentAttempt, r.satisfying_attempt_id) if r.satisfying_attempt_id else None
+            if attempt is None or attempt.status != "passed" or not attempt.valid_until or attempt.valid_until <= now:
+                # The linked pass lapsed, but another valid pass on the same version still qualifies.
+                attempt = valid_pass(db, m.expert_id, r.version_id) or attempt
             if attempt is None or attempt.status != "passed":
                 blockers.append(Blocker("project_test_invalid", f"Project test '{name}' no longer has a passing result"))
             elif attempt.valid_until is None or attempt.valid_until <= now:
@@ -210,8 +213,8 @@ def can_override_eligibility(user: User) -> bool:
 
 def assign(db: Session, membership_id: uuid.UUID, actor: User, override: OverrideIn | None = None) -> ProjectMembership:
     """Assign a ready expert. Eligibility blockers (missing mandatory skill, too little or unverified experience)
-    may be overridden by an admin with a reason and an explicit list of the blocker codes being accepted, so an
-    override never silently covers a blocker that appeared after the decision was made. Nothing else is overridable."""
+    may be overridden by an admin with a reason and the exact blocker messages they reviewed, so an override never
+    covers a blocker that appeared or changed after the decision was made. Nothing else is overridable."""
     m = db.get(ProjectMembership, membership_id)
     if m is None:
         raise not_found("Membership")
@@ -230,10 +233,9 @@ def assign(db: Session, membership_id: uuid.UUID, actor: User, override: Overrid
         reason = (override.reason or "").strip()
         if len(reason) < 10:
             raise DomainError("reason_required", "Explain why this expert should be assigned despite the blockers (10+ characters)", 422, soft)
-        codes = {b.code for b in soft}
-        if not codes <= set(override.codes):
+        if {b.message for b in soft} != set(override.messages):
             raise conflict("override_mismatch", "The blockers changed; review them and confirm the override again", soft)
-        applied = {"codes": sorted(codes), "messages": [b.message for b in soft], "reason": reason,
+        applied = {"codes": sorted({b.code for b in soft}), "messages": [b.message for b in soft], "reason": reason,
                    "by": str(actor.id), "at": clock.now().isoformat()}
         m.eligibility_override = applied
     _transition(db, m, "assigned", actor.id, applied["reason"] if applied else None)
@@ -272,8 +274,8 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
         status = r.status
         if status == "satisfied" and r.satisfying_attempt_id:
             valid_until = db.scalar(select(AssessmentAttempt.valid_until).where(AssessmentAttempt.id == r.satisfying_attempt_id))
-            if valid_until is None or valid_until <= clock.now():
-                status = "expired"
+            if (valid_until is None or valid_until <= clock.now()) and valid_pass(db, m.expert_id, r.version_id) is None:
+                status = "expired"  # the expert can retake it from My projects
         steps.append(StepStatus(requirement_id=r.id, name=r.version.definition.name, status=status, carried_over=r.carried_over, score=score))
     t = m.current_terms
     blockers = assignment_blockers(db, m, m.project) if include_blockers and m.status in ("invited", "requirements_pending", "ready") else []
@@ -283,7 +285,8 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
         ended_at=m.ended_at, end_reason=m.end_reason,
         terms=TermsOut.model_validate(t, from_attributes=True) if t else None,
         steps=steps, blockers=[BlockerOut(code=b.code, message=b.message, overridable=b.overridable) for b in blockers],
-        eligibility_override=m.eligibility_override,
+        # Ops-only record (admin id, internal rationale); the expert's own view leaves it out.
+        eligibility_override=m.eligibility_override if include_blockers else None,
     )
 
 

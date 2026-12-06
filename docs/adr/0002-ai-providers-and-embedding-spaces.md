@@ -38,8 +38,18 @@ and data-residency trade-offs.
 - Credentials: `OPENROUTER_API_KEY` from the environment only (Compose passes it to `api` and `worker`, never `web`).
   It is held as a `SecretStr`, never logged, and configuration errors are raised in a way that does not echo it.
 
+- Guard rails added after review: OpenRouter is refused unless `ENVIRONMENT` is in `OPENROUTER_ALLOWED_ENVIRONMENTS`
+  (default `local,trial`); `OPENROUTER_BASE_URL` must be https; provider error text is never logged or stored (only
+  status and error code), because it can echo submitted content; bulk re-embed events name their target space and a
+  differently configured worker refuses them; embedding requests carry the same routing preferences as chat.
+- `temperature` is not sent by default: no `anthropic/claude-haiku-5.5` endpoint lists it, and with
+  `require_parameters` an unsupported parameter leaves no route (HTTP 404). `python -m app.tools.check_openrouter`
+  checks a configuration against the model's live endpoint list before a run.
+
 ## Consequences
 
 - Trial inference goes through OpenRouter to whichever upstream host serves the model (e.g. Anthropic or Bedrock), which
   is a different data path from production Bedrock in the client account. Synthetic CVs only during the trial.
 - The vector column is fixed at 1024 dimensions; a model with another size needs a migration.
+- Expert vectors are kept per space, but a project has one vector slot: switching the embedding space and back means
+  re-embedding projects again (`app.tools.reembed`). Until then matching leaves similarity out rather than mixing spaces.

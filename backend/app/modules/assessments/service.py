@@ -11,6 +11,7 @@ from app.core import clock
 from app.core.errors import DomainError, conflict, forbidden, not_found
 from app.core.state import ATTEMPT
 from app.integrations.ai import get_llm
+from app.integrations.ai.prompts import MAX_ANSWER_CHARS
 from app.modules.assessments.grading import QUIZ_TYPES, WRITTEN_TYPES, rubric_score, score_quiz_question, total_percent
 from app.modules.assessments.models import AssessmentAttempt, AssessmentRequirement, AssessmentVersion
 from app.modules.audit import service as audit
@@ -154,6 +155,11 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
     late = bool(attempt.deadline_at and now > attempt.deadline_at + GRACE)
     questions = attempt.version.questions
     known = {q["id"] for q in questions}
+    too_long = [q["id"] for q in questions if q["type"] in WRITTEN_TYPES and len(str(answers.get(q["id"]) or "")) > MAX_ANSWER_CHARS]
+    if too_long:
+        # Graders only ever see an answer in full, so an answer longer than they accept is refused here rather
+        # than silently cut.
+        raise DomainError("answer_too_long", f"Answers are limited to {MAX_ANSWER_CHARS:,} characters ({', '.join(too_long)})", 422)
     attempt.answers = {k: v for k, v in answers.items() if k in known}
     attempt.submitted_at = now
     attempt.status = "submitted"
@@ -205,6 +211,10 @@ def grade_attempt(db: Session, attempt_id: str) -> None:
         answer = str(attempt.answers.get(q["id"]) or "").strip()
         if not answer:
             breakdown.append({**item, "earned": 0, "criteria": [], "feedback": "No answer given."})
+            continue
+        if len(answer) > MAX_ANSWER_CHARS:  # stored before the submit limit existed: a person grades it in full
+            needs_human = True
+            breakdown.append({**item, "earned": None, "criteria": [], "feedback": None})
             continue
         result = ai.grade_answer(q["prompt"], q.get("rubric", []), answer)
         if result is None:
@@ -286,7 +296,9 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
         parent_expert = _parent_expert(db, req)
         if parent_expert != attempt.expert_id:
             continue
-        if attempt.status == "passed" and req.status != "satisfied":
+        if attempt.status == "passed" and (req.status != "satisfied" or not _still_valid(db, req)):
+            # Also re-point a satisfied step whose linked pass has expired (e.g. a sibling requirement on the same
+            # version, while the retake happened through another one).
             req.status, req.satisfying_attempt_id = "satisfied", attempt.id
         elif attempt.status == "failed":
             if req.satisfying_attempt_id == attempt.id:  # override of a previous pass

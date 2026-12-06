@@ -19,10 +19,27 @@ VALID = {
 }
 
 
+AI_ENV = ["AI_PROVIDER", "LLM_PROVIDER", "EMBEDDING_PROVIDER", "CV_PARSER_MODEL", "GRADING_MODEL", "EMBEDDING_MODEL",
+          "EMBEDDING_DIMENSIONS", "AI_TEMPERATURE", "AI_MAX_RETRIES", "ENVIRONMENT"]
+
+
+@pytest.fixture(autouse=True)
+def isolated_env(monkeypatch):
+    """Settings here come only from each test's arguments, never from a developer's shell or .env."""
+    for name in AI_ENV:
+        monkeypatch.delenv(name, raising=False)
+    for name in [k for k in __import__("os").environ if k.startswith("OPENROUTER_")]:
+        monkeypatch.delenv(name, raising=False)
+
+
+def S(**kw) -> Settings:
+    return Settings(_env_file=None, **kw)
+
+
 def settings(**kw) -> Settings:
     base = dict(llm_provider="openrouter", embedding_provider="openrouter", openrouter_api_key=KEY, ai_max_retries=2)
     base.update(kw)
-    return Settings(**base)
+    return S(**base)
 
 
 def chat(content, finish="stop", **extra):
@@ -88,7 +105,8 @@ def test_extraction_success_sends_strict_request_and_tracks_usage(mock):
     body = json.loads(req.content)
     assert body["response_format"]["type"] == "json_schema" and body["response_format"]["json_schema"]["strict"] is True
     assert body["provider"] == {"require_parameters": True, "allow_fallbacks": False, "data_collection": "deny"}
-    assert body["temperature"] == 0
+    # No claude-haiku-5.5 endpoint lists temperature; sending it with require_parameters leaves no route (404).
+    assert "temperature" not in body
 
 
 def test_retries_rate_limit_then_succeeds(mock):
@@ -142,9 +160,10 @@ def test_truncated_output_is_rejected(mock):
 
 def test_error_inside_200_response(mock):
     install, _ = mock
-    llm, _ = install([(200, {"error": {"code": 400, "message": "provider rejected schema"}})])
-    with pytest.raises(AIOutputError, match="provider rejected schema"):
+    llm, _ = install([(200, {"error": {"code": 400, "message": "upstream echoed: Ada Lovelace, Built Python"}})])
+    with pytest.raises(AIOutputError, match="code 400") as exc:
         llm.extract_cv("x" * 100)
+    assert "Ada" not in str(exc.value)  # provider text can echo CV content: never copied into errors
 
 
 def test_embeddings_validate_dimensions_and_use_their_own_space(mock):
@@ -152,17 +171,19 @@ def test_embeddings_validate_dimensions_and_use_their_own_space(mock):
     _, emb = install([(200, {"data": [{"embedding": [0.1] * 1024}], "model": "amazon/titan-embed-text-v2", "usage": {"prompt_tokens": 5, "total_tokens": 5}})])
     assert len(emb.embed("hello")) == 1024
     assert emb.space_id == "openrouter:amazon/titan-embed-text-v2:1024"
-    assert "dimensions" not in json.loads(calls[-1].content)
+    sent = json.loads(calls[-1].content)
+    assert "dimensions" not in sent
+    assert sent["provider"] == {"allow_fallbacks": False, "data_collection": "deny"}
     _, emb = install([(200, {"data": [{"embedding": [0.1] * 1536}]})])
     with pytest.raises(AIOutputError, match="1536"):
         emb.embed("hello")
 
 
 def test_llm_and_embedding_providers_are_independent():
-    s = Settings(llm_provider="openrouter", openrouter_api_key=KEY, embedding_provider="fixture")
+    s = S(llm_provider="openrouter", openrouter_api_key=KEY, embedding_provider="fixture")
     assert (s.resolved_llm_provider, s.resolved_cv_parser_model) == ("openrouter", "anthropic/claude-haiku-5.5")
     assert (s.resolved_embedding_provider, s.resolved_embedding_model) == ("fixture", "fixture-lexical-v1")
-    s = Settings(ai_provider="bedrock")  # legacy single switch still works
+    s = S(ai_provider="bedrock")  # legacy single switch still works
     assert s.resolved_llm_provider == s.resolved_embedding_provider == "bedrock"
     assert s.resolved_cv_parser_model == "eu.anthropic.claude-haiku-5-5"
 
@@ -172,13 +193,46 @@ def test_llm_and_embedding_providers_are_independent():
     (dict(llm_provider="bedrock", grading_model="anthropic/claude-haiku-5.5"), "looks like an OpenRouter id"),
     (dict(llm_provider="openrouter"), "OPENROUTER_API_KEY is required"),
     (dict(embedding_dimensions=1536), "EMBEDDING_DIMENSIONS must be 1024"),
+    (dict(llm_provider="openrouter", openrouter_api_key=KEY, openrouter_base_url="http://openrouter.example/api/v1"), "must use https"),
+    (dict(llm_provider="openrouter", openrouter_api_key=KEY, environment="production"), "trial-only provider"),
 ])
 def test_invalid_ai_configuration_fails_at_startup(kw, message):
     with pytest.raises(ConfigError, match=message) as exc:
-        Settings(**kw)
+        S(**kw)
     assert KEY not in str(exc.value)
 
 
 def test_blank_compose_values_mean_default():
-    s = Settings(llm_provider="", cv_parser_model="", embedding_model="")
-    assert s.resolved_llm_provider == "fixture"
+    s = S(llm_provider="", cv_parser_model="", embedding_model="", ai_temperature="")
+    assert s.resolved_llm_provider == "fixture" and s.ai_temperature is None
+
+
+def test_valid_edge_configurations():
+    arn = "arn:aws:bedrock:eu-west-2:123456789012:inference-profile/eu.anthropic.claude-haiku-5-5"
+    assert S(llm_provider="bedrock", cv_parser_model=arn).resolved_cv_parser_model == arn
+    S(llm_provider="openrouter", openrouter_api_key=KEY, openrouter_base_url="http://127.0.0.1:9999/api/v1")
+    S(llm_provider="openrouter", openrouter_api_key=KEY, environment="trial")
+
+
+def test_rejected_output_keeps_its_usage(mock):
+    install, _ = mock
+    llm, _ = install([(200, chat(json.dumps(VALID)[:50], finish="length"))])
+    with pytest.raises(AIOutputError) as exc:
+        llm.extract_cv("x" * 100)
+    assert exc.value.usage["cost_usd"] == 0.00027 and "cost_usd=0.00027" in str(exc.value)
+
+
+def test_validation_errors_do_not_quote_model_output(mock):
+    install, _ = mock
+    bad = {**VALID, "profile": {**VALID["profile"], "years_experience": "Ada Lovelace secret"}}
+    llm, _ = install([(200, chat(json.dumps(bad)))])
+    with pytest.raises(AIOutputError) as exc:
+        llm.extract_cv("x" * 100)
+    assert "Ada" not in str(exc.value)
+
+
+def test_temperature_only_sent_when_configured(mock):
+    install, calls = mock
+    llm, _ = install([(200, chat(json.dumps(VALID)))], ai_temperature=0)
+    llm.extract_cv("x" * 100)
+    assert json.loads(calls[-1].content)["temperature"] == 0

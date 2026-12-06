@@ -110,7 +110,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
               {(q.type === "short_text" || q.type === "long_text") && (
                 <>
                   {q.criteria && q.criteria.length > 0 && <p className="mb-2 text-xs text-muted">Assessed on: {q.criteria.join(", ")}</p>}
-                  <Textarea aria-label={`Answer to question ${i + 1}`} rows={q.type === "long_text" ? 8 : 3} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />
+                  <Textarea aria-label={`Answer to question ${i + 1}`} rows={q.type === "long_text" ? 8 : 3} value={(answers[q.id] as string) ?? ""} maxLength={20000} onChange={(e) => set(q.id, e.target.value)} />
                 </>
               )}
             </fieldset>

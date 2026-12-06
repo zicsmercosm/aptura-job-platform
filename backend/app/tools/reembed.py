@@ -7,7 +7,9 @@ Run after changing EMBEDDING_PROVIDER, EMBEDDING_MODEL or EMBEDDING_DIMENSIONS, 
 
 Vectors from the old space are left in place (expert_embeddings is keyed by space), never mixed with the new
 ones: matching only compares vectors from the configured space. Safe to repeat; the handlers skip vectors that
-are already current."""
+are already current. Each event names its target space, and a worker configured for a different space refuses it
+(the event fails visibly) instead of sending the text to a provider the operator did not choose.
+Recreate the api and worker containers after changing .env first (`docker compose up -d --force-recreate api worker`)."""
 import argparse
 import sys
 
@@ -33,10 +35,11 @@ def main(argv: list[str] | None = None) -> int:
         projects = db.scalars(select(Project.id)).all()
         if not args.dry_run:
             for expert_id, version in experts:
-                enqueue(db, "profile.confirmed", {"expert_id": str(expert_id), "profile_version": version},
+                enqueue(db, "profile.confirmed", {"expert_id": str(expert_id), "profile_version": version, "embedding_space": space},
                         f"reembed:{space}:{expert_id}:{version}:{stamp}")
             for project_id in projects:
-                enqueue(db, "project.changed", {"project_id": str(project_id)}, f"reembed:{space}:{project_id}:{stamp}")
+                enqueue(db, "project.changed", {"project_id": str(project_id), "embedding_space": space},
+                        f"reembed:{space}:{project_id}:{stamp}")
             db.commit()
     verb = "Would queue" if args.dry_run else "Queued"
     print(f"{verb} {len(experts)} profile(s) and {len(projects)} project(s) for embedding space {space}")

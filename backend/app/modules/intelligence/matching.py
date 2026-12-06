@@ -20,7 +20,7 @@ from app.modules.assessments.models import AssessmentAttempt, AssessmentDefiniti
 from app.integrations.ai import get_embedder
 from app.modules.experts.cv import content_hash, professional_text
 from app.modules.experts.models import ExpertEmbedding, ExpertProfile
-from app.modules.intelligence.eligibility import evaluate
+from app.modules.intelligence.eligibility import evaluate, skill_index
 from app.modules.onboarding.service import readiness
 from app.modules.projects.models import Project, ProjectMembership
 
@@ -83,7 +83,7 @@ def score_expert(db: Session, project: Project, expert: ExpertProfile, embedding
                  project_vector: list[float] | None = None) -> MatchResult:
     reasons: list[Reason] = []
     features: dict[str, float | None] = dict.fromkeys(WEIGHTS)
-    skill_names = {_norm(s.skill.name): s for s in expert.skills}
+    skill_names = skill_index(expert)
 
     # Guards (shared with assignment) ---------------------------------------------------------------
     elig = evaluate(project, expert)

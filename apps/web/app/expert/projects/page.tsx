@@ -38,7 +38,7 @@ function ProjectCard({ m }: { m: Membership }) {
       {m.steps.length > 0 && ["requirements_pending", "ready", "invited"].includes(m.status) && (
         <div className="mt-4 space-y-2">
           <p className="text-sm font-medium">Project tests</p>
-          {m.steps.map((s) => <StepRow key={s.requirement_id} step={s} canStart={m.status === "requirements_pending"} />)}
+          {m.steps.map((s) => <StepRow key={s.requirement_id} step={s} canStart={m.status === "requirements_pending" || s.status === "expired"} />)}
         </div>
       )}
       {m.status === "ready" && <p className="mt-4 text-sm text-muted">You&apos;re all set. Our team will confirm your assignment.</p>}

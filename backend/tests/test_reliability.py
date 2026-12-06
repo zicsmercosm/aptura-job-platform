@@ -60,12 +60,13 @@ def test_mandatory_skill_enforced_at_assignment_with_audited_admin_override(ops,
     shown = ops.ok("GET", f"/api/v1/ops/projects/{p['id']}")["memberships"][0]["blockers"]
     assert [b["code"] for b in shown] == ["missing_mandatory_skill"]
 
-    override = {"override": {"reason": "Client confirmed Rust is learnable on the job", "codes": ["missing_mandatory_skill"]}}
+    rust = ["Missing mandatory skill(s): Rust"]
+    override = {"override": {"reason": "Client confirmed Rust is learnable on the job", "messages": rust}}
     r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign", json=override)
     assert r.status_code == 403 and r.json()["error"]["code"] == "override_forbidden"  # plain ops can't override
-    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign", json={"override": {"reason": "ok", "codes": ["missing_mandatory_skill"]}})
+    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign", json={"override": {"reason": "ok", "messages": rust}})
     assert r.status_code == 422 and r.json()["error"]["code"] == "reason_required"
-    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign", json={"override": {"reason": "A long enough reason", "codes": ["other"]}})
+    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign", json={"override": {"reason": "A long enough reason", "messages": ["Missing mandatory skill(s): Go"]}})
     assert r.status_code == 409 and r.json()["error"]["code"] == "override_mismatch"
 
     done = admin.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign", json=override)
@@ -83,7 +84,7 @@ def test_non_eligibility_blockers_cannot_be_overridden(ops, admin):
     p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Needs onboarding"})
     m = invite_and_accept(ops, expert, eid, p["id"])
     r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign",
-                   json={"override": {"reason": "Trying to skip onboarding", "codes": ["offer_not_accepted"]}})
+                   json={"override": {"reason": "Trying to skip onboarding", "messages": ["Offer not accepted"]}})
     assert r.status_code == 409 and "offer_not_accepted" in codes(r)
 
 
@@ -229,3 +230,60 @@ def test_profile_can_be_resaved_with_the_same_domains(expert):
     expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
     again = expert.ok("PUT", "/api/v1/me/profile", json=profile_body(summary="Updated summary"))
     assert again["profile_version"] == 2 and [d["name"] for d in again["domains"]] == ["Software engineering"]
+
+
+def test_mandatory_skill_aliases_match_the_catalogue(ops):
+    expert, eid = onboarded(ops)  # has Python; the catalogue lists "py" as an alias
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Alias check", "mandatory_skills": ["py"]})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    assert ops.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign")["status"] == "assigned"
+
+
+def test_expert_view_does_not_include_the_ops_override_record(ops, admin):
+    expert, eid = onboarded(ops, skills=[{"name": "SQL", "evidence": "SQL warehouses"}])
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Hidden override", "mandatory_skills": ["Rust"]})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    admin.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign",
+             json={"override": {"reason": "Internal rationale for ops eyes", "messages": ["Missing mandatory skill(s): Rust"]}})
+    mine = expert.ok("GET", "/api/v1/me/projects")[0]
+    assert mine["status"] == "assigned" and mine["eligibility_override"] is None
+
+
+def test_expired_pass_moves_application_back_to_assessing(ops, expert):
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json=QUIZ)
+    job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": "Pool", "assessment_version_ids": [quiz["latest"]["id"]]})
+    ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
+    req = app["steps"][0]["requirement_id"]
+    answer_quiz(expert, req)
+    assert expert.ok("GET", f"/api/v1/me/applications/{app['id']}")["status"] == "under_review"
+    clock.set_now(clock.now() + timedelta(days=400))
+    expert.ok("POST", "/api/v1/auth/login", json={"email": "ada@test.dev", "password": "password123"})
+    expert.ok("POST", f"/api/v1/assessment-requirements/{req}/start")  # retake reopens the step
+    assert expert.ok("GET", f"/api/v1/me/applications/{app['id']}")["status"] == "assessing"
+
+
+def test_overlong_written_answers_are_refused_not_truncated(ops, expert):
+    from app.integrations.ai.prompts import MAX_ANSWER_CHARS
+
+    written = {"name": "Essay", "skill_tags": [], "version": {"passing_score": 50, "questions": [
+        {"id": "w1", "type": "long_text", "prompt": "Explain your approach", "points": 1,
+         "rubric": [{"criterion": "Accuracy", "weight": 1}]}]}}
+    a = ops.ok("POST", "/api/v1/ops/assessments", 201, json=written)
+    job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": "Writers", "assessment_version_ids": [a["latest"]["id"]]})
+    ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
+    att = expert.ok("POST", f"/api/v1/assessment-requirements/{app['steps'][0]['requirement_id']}/start")
+    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"w1": "x" * (MAX_ANSWER_CHARS + 1)}})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "answer_too_long"
+    assert expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"w1": "A full answer"}})["status"] == "grading"
+
+
+def test_reembed_events_are_refused_by_a_worker_in_another_space():
+    from app.integrations.ai.base import AIConfigError
+    from app.workers.handlers import HANDLERS
+
+    with SessionLocal() as db, pytest.raises(AIConfigError, match="embedding space"):
+        HANDLERS["project.changed"](db, {"project_id": "00000000-0000-0000-0000-000000000000", "embedding_space": "openrouter:x/y:1024"})

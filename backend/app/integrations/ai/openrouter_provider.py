@@ -32,12 +32,15 @@ CONFIG_STATUS = {401: "API key rejected", 402: "insufficient OpenRouter credits"
 MAX_RETRY_AFTER = 30.0
 
 
-def _error_message(resp: httpx.Response) -> str:
+def _error_code(resp: httpx.Response) -> str:
+    """Allowlisted error metadata only. Provider error messages can echo submitted content (CV text), so they are
+    never copied into logs, exceptions or the outbox."""
     try:
         err = resp.json().get("error") or {}
-        return str(err.get("message") or "")[:300]
+        code = err.get("code")
+        return f"error code {code}" if isinstance(code, (int, str)) and len(str(code)) <= 40 else "no error code"
     except Exception:  # noqa: BLE001 - body is not JSON
-        return resp.text[:200]
+        return "non-JSON error body"
 
 
 class OpenRouterClient:
@@ -84,24 +87,35 @@ class OpenRouterClient:
                     if isinstance(data, dict) and data.get("error"):
                         err = data["error"]
                         code = err.get("code") if isinstance(err, dict) else None
-                        msg = str(err.get("message") if isinstance(err, dict) else err)[:300]
                         if code in RETRYABLE_STATUS:
-                            last = f"upstream error {code}: {msg}"
+                            last = f"upstream error {code}"
                         else:
-                            raise AIOutputError(f"OpenRouter error {code}: {msg}")
+                            raise AIOutputError(f"OpenRouter returned an error in a 200 response (code {code})")
                     else:
                         return data, {"latency_ms": round(1000 * (time.monotonic() - started)), "attempts": attempt + 1}
                 elif resp.status_code in CONFIG_STATUS:
-                    raise AIConfigError(f"OpenRouter {resp.status_code}: {CONFIG_STATUS[resp.status_code]}. {_error_message(resp)}")
+                    raise AIConfigError(f"OpenRouter {resp.status_code}: {CONFIG_STATUS[resp.status_code]} ({_error_code(resp)})")
                 elif resp.status_code in RETRYABLE_STATUS:
-                    last = f"HTTP {resp.status_code}: {_error_message(resp)}"
+                    last = f"HTTP {resp.status_code} ({_error_code(resp)})"
                 else:
-                    raise AIOutputError(f"OpenRouter HTTP {resp.status_code}: {_error_message(resp)}")
+                    raise AIOutputError(f"OpenRouter HTTP {resp.status_code} ({_error_code(resp)})")
             if attempt < self.max_retries:
                 delay = self._delay(attempt, resp)
                 log.warning("OpenRouter %s %s; retry %d/%d in %.1fs", path, last, attempt + 1, self.max_retries, delay)
                 self._sleep(delay)
         raise AITransientError(f"OpenRouter {path} failed after {self.max_retries + 1} attempt(s): {last}")
+
+
+def provider_prefs(structured: bool) -> dict:
+    """Routing preferences shared by chat and embedding calls: no upstream fallback unless configured, and only
+    upstream hosts that don't retain or train on prompts (`data_collection: deny`; not a zero-retention guarantee)."""
+    s = get_settings()
+    prefs: dict = {"allow_fallbacks": s.openrouter_allow_fallbacks, "data_collection": "deny"}
+    if structured:
+        prefs = {"require_parameters": True, **prefs}
+    if s.openrouter_provider_order:
+        prefs["order"] = [p.strip() for p in s.openrouter_provider_order.split(",") if p.strip()]
+    return prefs
 
 
 def _usage(data: dict, meta: dict) -> dict:
@@ -126,39 +140,38 @@ class OpenRouterLLM:
         self.s = get_settings()
         self.client = client or OpenRouterClient()
 
-    def _provider_prefs(self) -> dict:
-        prefs: dict = {"require_parameters": True, "allow_fallbacks": self.s.openrouter_allow_fallbacks, "data_collection": "deny"}
-        if self.s.openrouter_provider_order:
-            prefs["order"] = [p.strip() for p in self.s.openrouter_provider_order.split(",") if p.strip()]
-        return prefs
-
     def _structured(self, model: str, system: str, user: str, name: str, schema_model: type[BaseModel]) -> tuple[BaseModel, dict]:
         body = {
             "model": model,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
             "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": strict_schema(schema_model)}},
-            "provider": self._provider_prefs(),
-            "temperature": 0,
+            "provider": provider_prefs(structured=True),
             "max_tokens": self.s.ai_max_output_tokens,
         }
+        # No `temperature` by default: with require_parameters, every parameter sent must be supported by the
+        # upstream endpoint, and no claude-haiku-5.5 endpoint lists temperature (checked 2026-12-06), so sending
+        # it leaves no route (HTTP 404). `python -m app.tools.check_openrouter` verifies a configuration.
+        if self.s.ai_temperature is not None:
+            body["temperature"] = self.s.ai_temperature
         if self.s.openrouter_reasoning_effort:
             body["reasoning"] = {"effort": self.s.openrouter_reasoning_effort}
         data, meta = self.client.post("/chat/completions", body)
         usage = _usage(data, meta)
         choices = data.get("choices") or []
         if not choices:
-            raise AIOutputError("OpenRouter returned no choices")
+            raise AIOutputError("OpenRouter returned no choices", usage)
         choice = choices[0]
         if choice.get("finish_reason") == "length":
-            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens")
+            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
         content = (choice.get("message") or {}).get("content")
         if not isinstance(content, str) or not content.strip():
-            raise AIOutputError(f"Empty response (finish_reason={choice.get('finish_reason')})")
+            raise AIOutputError(f"Empty response (finish_reason={choice.get('finish_reason')})", usage)
         try:
             return schema_model.model_validate(json.loads(content)), usage
-        except (ValueError, ValidationError) as exc:
-            # Keep the message short and free of CV content.
-            raise AIOutputError(f"Structured output failed validation: {type(exc).__name__}: {str(exc).splitlines()[0][:200]}") from None
+        except ValueError as exc:
+            # Only the error type and count: pydantic messages can quote the model's output, which quotes the CV.
+            count = exc.error_count() if isinstance(exc, ValidationError) else 1
+            raise AIOutputError(f"Structured output failed validation ({type(exc).__name__}, {count} error(s))", usage) from None
 
     def extract_cv(self, text: str) -> ExtractionResult | None:
         model = self.s.resolved_cv_parser_model
@@ -182,7 +195,8 @@ class OpenRouterEmbedder:
         self.client = client or OpenRouterClient()
 
     def embed(self, text: str) -> list[float]:
-        body: dict = {"model": self.model, "input": text[:30_000], "encoding_format": "float"}
+        body: dict = {"model": self.model, "input": text[:30_000], "encoding_format": "float",
+                      "provider": provider_prefs(structured=False)}
         if self.s.openrouter_embedding_send_dimensions:
             body["dimensions"] = self.dims
         data, _ = self.client.post("/embeddings", body)

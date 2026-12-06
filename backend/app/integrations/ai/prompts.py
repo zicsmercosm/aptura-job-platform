@@ -27,4 +27,6 @@ def cv_user_message(text: str) -> str:
 
 def grade_user_message(question: str, rubric: list[dict], answer: str) -> str:
     rubric_text = "\n".join(f"- {r['criterion']}: {r.get('guidance', '')}" for r in rubric)
-    return f"Question:\n{question}\n\nRubric criteria:\n{rubric_text}\n\n<answer>\n{answer[:MAX_ANSWER_CHARS]}\n</answer>"
+    if len(answer) > MAX_ANSWER_CHARS:  # submission refuses longer answers; never grade a silently cut answer
+        raise ValueError("answer exceeds MAX_ANSWER_CHARS")
+    return f"Question:\n{question}\n\nRubric criteria:\n{rubric_text}\n\n<answer>\n{answer}\n</answer>"

@@ -56,9 +56,11 @@ class BlockerOut(BaseModel):
 
 
 class OverrideIn(BaseModel):
-    """Admin-only: assign despite eligibility blockers. `codes` must list every eligibility blocker being accepted."""
+    """Admin-only: assign despite eligibility blockers. `messages` must be exactly the blocker messages the admin
+    reviewed (they name the missing skills and the years required), so an edit between review and confirmation
+    can't be covered by an override the admin never saw."""
     reason: str = Field(min_length=1, max_length=2000)
-    codes: list[str] = Field(min_length=1, max_length=10)
+    messages: list[str] = Field(min_length=1, max_length=10)
 
 
 class AssignIn(BaseModel):

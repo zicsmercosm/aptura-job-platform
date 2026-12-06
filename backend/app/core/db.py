@@ -42,4 +42,6 @@ def get_locked(db: Session, model, ident):
     from sqlalchemy import select
 
     db.execute(select(model.id).where(model.id == ident).with_for_update())
-    return db.get(model, ident)
+    # populate_existing: if the row was already in the identity map (e.g. joined-loaded earlier in this request),
+    # overwrite it with the committed state read under the lock instead of returning the stale cached copy.
+    return db.get(model, ident, populate_existing=True)

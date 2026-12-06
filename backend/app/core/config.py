@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     ai_timeout_seconds: int = 60          # per HTTP call (read timeout); connect timeout is 10 s
     ai_max_retries: int = 2               # retries after the first try, for timeouts, 429 and 5xx only
     ai_max_output_tokens: int = 4096
+    # Unset = model default. Newer models/endpoints may not accept it (OpenRouter then finds no route).
+    ai_temperature: float | None = None
 
     # OpenRouter (only read when a provider above is "openrouter"). Never logged or sent to the browser.
     openrouter_api_key: SecretStr | None = None
@@ -88,6 +90,9 @@ class Settings(BaseSettings):
     openrouter_provider_order: str | None = None
     # Only send `dimensions` for embedding models that accept it (e.g. openai/text-embedding-3-*).
     openrouter_embedding_send_dimensions: bool = False
+    # OpenRouter sends CV and profile text to a third party: only these environments may enable it. Keep the
+    # trial deployment and its (synthetic) data separate from any deployment that holds real expert data.
+    openrouter_allowed_environments: str = "local,trial"
     # Optional reasoning effort for models that reason by default (e.g. "low"); unset = model default.
     openrouter_reasoning_effort: str | None = None
 
@@ -95,7 +100,8 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
 
     @field_validator("llm_provider", "embedding_provider", "cv_parser_model", "grading_model", "embedding_model",
-                     "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", mode="before")
+                     "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", "ai_temperature",
+                     mode="before")
     @classmethod
     def _blank_is_unset(cls, v):
         # Compose passes unset variables as empty strings; treat them as "use the default".
@@ -135,11 +141,21 @@ class Settings(BaseSettings):
             if provider == "openrouter" and not _OPENROUTER_ID.match(model):
                 problems.append(f"{label}={model!r} is not an OpenRouter model id (expected 'vendor/model', "
                                 "e.g. 'anthropic/claude-haiku-5.5'); Bedrock ids do not work with OpenRouter")
-            elif provider == "bedrock" and "/" in model:
+            elif provider == "bedrock" and "/" in model and not model.startswith("arn:"):
                 problems.append(f"{label}={model!r} looks like an OpenRouter id; Bedrock needs a Bedrock model or "
                                 "inference-profile id, e.g. 'eu.anthropic.claude-haiku-5-5'")
             elif provider == "fixture" and explicit:
                 problems.append(f"{label} is set but its provider is 'fixture', which ignores model ids")
+        if "openrouter" in (llm, emb):
+            allowed = {e.strip() for e in self.openrouter_allowed_environments.split(",") if e.strip()}
+            if self.environment not in allowed:
+                problems.append(f"OpenRouter is a trial-only provider and is not allowed with ENVIRONMENT={self.environment!r} "
+                                f"(allowed: {sorted(allowed)}); use Bedrock, or isolate the trial deployment and add it to "
+                                "OPENROUTER_ALLOWED_ENVIRONMENTS")
+            url = urlparse(self.openrouter_base_url)
+            if not (url.scheme == "https" or (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"))):
+                problems.append("OPENROUTER_BASE_URL must use https:// (plain http only for a loopback test server): "
+                                "the API key is sent with every request")
         if "openrouter" in (llm, emb) and self.openrouter_api_key is None:
             problems.append("OPENROUTER_API_KEY is required when LLM_PROVIDER or EMBEDDING_PROVIDER is 'openrouter'")
         if self.embedding_dimensions != VECTOR_DIM:

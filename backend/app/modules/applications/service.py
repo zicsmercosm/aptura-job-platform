@@ -76,6 +76,9 @@ def refresh_application(db: Session, app_id: uuid.UUID) -> None:
         app.decided_at = clock.now()
         notify(db, expert.user_id, "application_closed", f"Application closed: {app.job.title}",
                "You did not pass the required assessment within the allowed attempts.", f"/expert/applications/{app.id}")
+    elif app.status == "under_review" and any(r.status != "satisfied" for r in app.requirements):
+        # A step reopened (its pass expired before review finished): back to assessing until it is retaken.
+        _transition(db, app, "assessing", None, "An assessment pass expired and must be retaken")
     elif app.status == "assessing" and all(r.status == "satisfied" for r in app.requirements):
         _transition(db, app, "under_review", None)
         notify_ops(db, "application_review", f"Ready for review: {app.job.title}", expert.full_name, f"/ops/jobs/{app.job_id}")

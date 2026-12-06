@@ -82,7 +82,7 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
   const isAdmin = !!me?.roles.includes("admin");
   const [overriding, setOverriding] = useState<{ m: Membership; blockers: Blocker[] } | null>(null);
   const assign = useMutation({
-    mutationFn: (b: { mid: string; override?: { reason: string; codes: string[] } }) => post(`/ops/memberships/${b.mid}/assign`, b.override ? { override: b.override } : {}),
+    mutationFn: (b: { mid: string; override?: { reason: string; messages: string[] } }) => post(`/ops/memberships/${b.mid}/assign`, b.override ? { override: b.override } : {}),
     onSuccess: (_, b) => { toast.success(b.override ? "Assigned with a recorded override" : "Assigned"); setOverriding(null); refresh(); },
     onError: (e, b) => {
       // Only eligibility blockers can be overridden, and only by an admin; everything else must be resolved first.
@@ -126,12 +126,12 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
           </div>
         </div>
       )}
-      <ReasonModal open={!!overriding} title={`Assign ${overriding?.m.expert_name ?? ""} despite eligibility blockers`} confirm="Assign with override" tone="danger"
+      {overriding && <ReasonModal key={overriding.m.id} open title={`Assign ${overriding?.m.expert_name ?? ""} despite eligibility blockers`} confirm="Assign with override" tone="danger"
         label="Why should this expert be assigned anyway? (10+ characters)" loading={assign.isPending} onClose={() => setOverriding(null)}
-        onConfirm={(reason) => overriding && assign.mutate({ mid: overriding.m.id, override: { reason, codes: overriding.blockers.map((b) => b.code) } })}>
-        <ul className="ml-4 list-disc text-sm text-warning">{overriding?.blockers.map((b) => <li key={b.code}>{b.message}</li>)}</ul>
-        <p className="text-sm text-muted">The override, the blockers it covers and your reason are stored on the membership and in the expert&apos;s history.</p>
-      </ReasonModal>
+        onConfirm={(reason) => assign.mutate({ mid: overriding.m.id, override: { reason, messages: overriding.blockers.map((b) => b.message) } })}>
+        <ul className="ml-4 list-disc text-sm text-warning">{overriding.blockers.map((b) => <li key={b.code}>{b.message}</li>)}</ul>
+        <p className="text-sm text-muted">The override, the blockers it covers and your reason are stored on the membership and in the expert&apos;s history (visible to ops, not to the expert).</p>
+      </ReasonModal>}
       <ReasonModal open={!!ending} title={ending?.action === "complete" ? `Complete ${ending.m.expert_name}'s engagement` : `Remove ${ending?.m.expert_name ?? ""}`}
         confirm={ending?.action === "complete" ? "Mark complete" : "Remove"} tone={ending?.action === "complete" ? "primary" : "danger"} required={ending?.action === "remove"}
         label={ending?.action === "complete" ? "Note (optional)" : "Reason"} loading={end.isPending} onClose={() => setEnding(null)}

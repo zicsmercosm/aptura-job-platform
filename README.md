@@ -130,19 +130,25 @@ the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5
 Not smoke-tested from the build environment (no AWS account there).
 
 **Changing the embedding provider or model** starts a new similarity space; vectors from different models are never
-compared. Fill the new space with:
+compared. Recreate the services so they load the new `.env` (a restart alone keeps the old environment), then
+fill the new space:
 
 ```bash
+docker compose up -d --force-recreate api worker
 docker compose run --rm api python -m app.tools.reembed     # queues every profile and project; the worker embeds them
 ```
 
 Until then, ranking leaves semantic similarity out (the matches screen says so) rather than mixing spaces.
 
-**Running the extraction eval live:**
+**Running the extraction eval live** (first check that OpenRouter can route the request as configured):
 
 ```bash
+docker compose run --rm -e LLM_PROVIDER=openrouter api python -m app.tools.check_openrouter
 docker compose run --rm -e LLM_PROVIDER=openrouter api python -m evals.cv_extraction
 ```
+
+OpenRouter is refused unless `ENVIRONMENT` is listed in `OPENROUTER_ALLOWED_ENVIRONMENTS` (default `local,trial`):
+it sends CV text to a third party, so use it only on an isolated trial deployment with synthetic CVs.
 
 AI grades are suggestions; a person makes the decision when the rubric or the assessment says so.
 

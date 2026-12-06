@@ -10,7 +10,17 @@ from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
 
 
 class AIError(RuntimeError):
-    """Base class. Messages never contain credentials."""
+    """Base class. Messages never contain credentials or provider-supplied free text.
+
+    `usage` carries tokens/cost when the provider billed the call even though the result was rejected
+    (e.g. truncated or invalid output); it is appended to the message so the outbox's last_error keeps it."""
+
+    def __init__(self, message: str, usage: dict | None = None):
+        self.usage = usage or {}
+        if self.usage:
+            keep = {k: self.usage.get(k) for k in ("model", "prompt_tokens", "completion_tokens", "cost_usd", "latency_ms")}
+            message = f"{message} [usage: {', '.join(f'{k}={v}' for k, v in keep.items() if v is not None)}]"
+        super().__init__(message)
 
 
 class AIConfigError(AIError):

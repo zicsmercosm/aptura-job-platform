@@ -87,8 +87,10 @@ def main() -> int:
         t0 = time.monotonic()
         try:
             res = llm.extract_cv(text)
-        except AIOutputError as exc:
-            rows.append({"cv": f.name, "valid": False, "error": f"invalid output: {exc}", "latency_ms": round(1000 * (time.monotonic() - t0))})
+        except AIOutputError as exc:  # billed but rejected: keep its latency, tokens and cost
+            u = exc.usage or {}
+            rows.append({"cv": f.name, "valid": False, "error": f"invalid output: {exc}", "latency_ms": round(1000 * (time.monotonic() - t0)),
+                         "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"), "cost_usd": u.get("cost_usd")})
             continue
         except Exception as exc:  # noqa: BLE001 - transport/config errors are reported, not scored as model quality
             rows.append({"cv": f.name, "valid": None, "error": f"{type(exc).__name__}: {exc}"})
@@ -108,15 +110,15 @@ def main() -> int:
     metrics = ["skill_precision", "skill_recall", "skill_f1", "domain_precision", "domain_recall", "years_exact",
                "years_within_1", "evidence_supported"]
     summary: dict = {m: round(sum(r[m] for r in ok) / len(ok), 3) for m in metrics} if ok else {}
-    lat = [r["latency_ms"] for r in ok]
-    costs = [r["cost_usd"] for r in ok if r.get("cost_usd") is not None]
+    lat = [r["latency_ms"] for r in rows if r.get("latency_ms") is not None]  # includes invalid-output calls
+    costs = [r["cost_usd"] for r in rows if r.get("cost_usd") is not None]  # every billed call, valid or not
     summary.update(
         provider=provider, model=model, cvs=len(rows), scored=len(ok),
         structured_output_validity=round(len(ok) / len(called), 3) if called else None,
         errors=len(rows) - len(called),
         latency_ms={"p50": _pct(lat, 0.5), "p95": _pct(lat, 0.95), "max": max(lat) if lat else None},
-        prompt_tokens=sum(r.get("prompt_tokens") or 0 for r in ok),
-        completion_tokens=sum(r.get("completion_tokens") or 0 for r in ok),
+        prompt_tokens=sum(r.get("prompt_tokens") or 0 for r in rows),
+        completion_tokens=sum(r.get("completion_tokens") or 0 for r in rows),
         cost_usd_reported=round(sum(costs), 6) if costs else None,
         cost_usd_per_cv=round(statistics.mean(costs), 6) if costs else None,
     )
