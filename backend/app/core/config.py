@@ -1,5 +1,6 @@
 """Application settings, read from environment variables (see .env.example)."""
 from functools import lru_cache
+from typing import Literal
 
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,7 +16,7 @@ class Settings(BaseSettings):
     cookie_secure: bool = False
 
     # Storage: "s3" (MinIO locally, S3 in AWS) or "local" (filesystem, tests only)
-    storage_backend: str = "s3"
+    storage_backend: Literal["s3", "local"] = "s3"
     s3_bucket: str = "expert-sourcing"
     s3_endpoint_url: str | None = None
     # Only for S3-compatible local stores (MinIO). In AWS, leave unset and use the task role.
@@ -26,7 +27,7 @@ class Settings(BaseSettings):
     local_storage_dir: str = "/tmp/expert-sourcing-files"
 
     # Queue: "db" (worker claims outbox rows directly) or "sqs" (outbox -> SQS/ElasticMQ -> worker)
-    queue_backend: str = "db"
+    queue_backend: Literal["db", "sqs"] = "db"
     sqs_queue_url: str | None = None
     sqs_endpoint_url: str | None = None
     sqs_dlq_url: str | None = None  # drained by the demo reset; in AWS, alarm on it instead

@@ -20,49 +20,58 @@ from app.workers.handlers import HANDLERS
 
 log = logging.getLogger("worker")
 MAX_ATTEMPTS = 5
-# A dispatched event whose lease is older than this is assumed lost (queue restart, worker killed mid-handler).
-# The lease starts when a handler begins, not when a batch is claimed, so it bounds one handler run.
+# Status flow: pending -> dispatched (claimed, or published to SQS) -> running (a handler holds the lease) -> done/failed.
+# A 'running' event older than this is assumed to have crashed its worker and is charged an attempt; a 'dispatched'
+# event older than this was never picked up (lost message, queue outage) and is re-queued without charge.
 STALE_AFTER = timedelta(minutes=30)
 
 
-def _start_lease(event_id: uuid.UUID) -> bool:
-    """Take ownership of one delivery: only an event still 'dispatched' and not yet processed may run.
-    Refreshing available_at restarts the stale clock, so a long batch is never reclaimed mid-way."""
+def _start_lease(event_id: uuid.UUID) -> int | None:
+    """Take ownership of one delivery. Returns the lease token (the attempt number at lease time), or None if
+    this delivery must not run: no outbox row (e.g. after a reset), already processed, or another delivery
+    already holds the lease (a duplicate SQS message) or the event was taken back by stale recovery."""
     with SessionLocal() as db:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None:
             log.warning("ignoring delivery %s with no outbox row (e.g. after a reset)", event_id)
-            return False
+            return None
         if ev.status != "dispatched" or db.get(ProcessedEvent, event_id):
             log.info("skipping delivery %s: event is %s", event_id, ev.status)
-            return False
-        ev.available_at = clock.now()
+            return None
+        ev.status, ev.available_at = "running", clock.now()
+        token = ev.attempts
         db.commit()
-        return True
+        return token
 
 
-def _process(event_id: uuid.UUID, topic: str, payload: dict) -> None:
-    if not _start_lease(event_id):
+def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
+    """Run one delivery under a lease; a failure is recorded only against the lease this delivery holds."""
+    token = _start_lease(event_id)
+    if token is None:
         return
-    with SessionLocal() as db:
-        if db.get(ProcessedEvent, event_id):
-            return
-        HANDLERS[topic](db, payload)
-        db.add(ProcessedEvent(event_id=event_id))
-        ev = db.get(OutboxEvent, event_id)
-        if ev:
-            ev.status = "done"
-        db.commit()
+    try:
+        with SessionLocal() as db:
+            if db.get(ProcessedEvent, event_id):
+                return
+            HANDLERS[topic](db, payload)
+            db.add(ProcessedEvent(event_id=event_id))
+            ev = db.get(OutboxEvent, event_id)
+            if ev:
+                ev.status = "done"
+            db.commit()
+    except Exception:
+        log.exception("handler failed for %s", topic)
+        _record_failure(event_id, token, traceback.format_exc())
 
 
-def _record_failure(event_id: uuid.UUID, error: str) -> None:
+def _record_failure(event_id: uuid.UUID, token: int, error: str) -> None:
     with SessionLocal() as db:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None:
             return
-        # Checked under the row lock: only the delivery that still owns the attempt records its failure. If another
-        # delivery already succeeded, or stale recovery already took the event back (and charged the attempt), skip.
-        if ev.status != "dispatched" or db.get(ProcessedEvent, event_id):
+        # Checked under the row lock: only the delivery holding the current lease records its failure. Stale
+        # recovery or a newer lease changes status/attempts, so a superseded delivery's failure is dropped.
+        if ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
             return
         _charge_attempt(db, ev, error)
         db.commit()
@@ -107,11 +116,7 @@ def run_db_once(batch: int = 10) -> int:
             e.status, e.available_at = "dispatched", clock.now()
         db.commit()
     for event_id, topic, payload in claimed:
-        try:
-            _process(event_id, topic, payload)
-        except Exception:
-            log.exception("handler failed for %s", topic)
-            _record_failure(event_id, traceback.format_exc())
+        _deliver(event_id, topic, payload)
     return len(claimed)
 
 
@@ -124,28 +129,45 @@ def dispatch_to_sqs_once(batch: int = 50) -> int:
             select(OutboxEvent).where(OutboxEvent.status == "pending", OutboxEvent.available_at <= clock.now())
             .limit(batch).with_for_update(skip_locked=True)
         ).all()
+        batch_rows = [(e.id, e.topic, e.payload) for e in rows]
         for e in rows:
-            q.publish(str(e.id), e.topic, e.payload)
             e.status, e.available_at = "dispatched", clock.now()
-        db.commit()
-        return len(rows)
+        db.commit()  # before publishing, so a consumer never sees a message whose row still reads 'pending'
+    for event_id, topic, payload in batch_rows:
+        try:
+            q.publish(str(event_id), topic, payload)
+        except Exception:
+            log.exception("publish failed for %s; returning it to pending", event_id)
+            with SessionLocal() as db:
+                ev = get_locked(db, OutboxEvent, event_id)
+                if ev is not None and ev.status == "dispatched":
+                    ev.status = "pending"
+                db.commit()
+    return len(batch_rows)
 
 
 def requeue_stale_once() -> int:
-    """Recover events whose delivery was lost (queue restart, worker crash mid-handler).
-    Each recovery charges an attempt, so a job that keeps killing its worker still ends in 'failed' after
-    MAX_ATTEMPTS instead of looping. A late duplicate is harmless: the processed_events marker makes it a no-op."""
+    """Recover events whose delivery was lost.
+    - 'running' past STALE_AFTER: the handler's worker died mid-run. Charge an attempt, so a job that keeps
+      killing its worker still ends in 'failed' after MAX_ATTEMPTS instead of looping.
+    - 'dispatched' past STALE_AFTER: no handler ever started (lost message, queue outage). Re-queue without
+      charging, so queue delays alone never use up the retry budget.
+    A late duplicate is harmless: the processed_events marker makes it a no-op."""
     with SessionLocal() as db:
         rows = db.scalars(
-            select(OutboxEvent).where(OutboxEvent.status == "dispatched", OutboxEvent.available_at <= clock.now() - STALE_AFTER)
+            select(OutboxEvent).where(OutboxEvent.status.in_(("dispatched", "running")),
+                                      OutboxEvent.available_at <= clock.now() - STALE_AFTER)
             .with_for_update(skip_locked=True)
         ).all()
         for e in rows:
             if db.get(ProcessedEvent, e.id):
                 e.status = "done"
-                continue
-            log.warning("recovering stale event %s (%s), attempt %d", e.id, e.topic, e.attempts + 1)
-            _charge_attempt(db, e, f"No result within {STALE_AFTER} of dispatch; delivery presumed lost.")
+            elif e.status == "running":
+                log.warning("handler for %s (%s) did not finish; charging attempt %d", e.id, e.topic, e.attempts + 1)
+                _charge_attempt(db, e, f"Handler did not finish within {STALE_AFTER}; worker presumed lost.")
+            else:
+                log.warning("re-queueing undelivered event %s (%s)", e.id, e.topic)
+                e.status, e.available_at = "pending", clock.now()
         db.commit()
         return len(rows)
 
@@ -156,13 +178,8 @@ def consume_sqs_once() -> int:
     q = get_queue()
     msgs = q.receive(wait_seconds=2)
     for m in msgs:
-        try:
-            _process(uuid.UUID(m.event_id), m.topic, m.payload)
-            q.ack(m)
-        except Exception:
-            log.exception("handler failed for %s", m.topic)
-            _record_failure(uuid.UUID(m.event_id), traceback.format_exc())
-            q.ack(m)  # retry is driven by the outbox row's backoff, not SQS redelivery
+        _deliver(uuid.UUID(m.event_id), m.topic, m.payload)
+        q.ack(m)  # retry is driven by the outbox row's backoff, not SQS redelivery
     return len(msgs)
 
 

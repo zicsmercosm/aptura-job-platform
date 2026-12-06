@@ -38,6 +38,7 @@ PASSWORD = "demo1234"
 OPS_EMAIL = "ops@aptura.dev"
 API = "/api/v1"
 DONE_ACTION = "demo_seed_completed"
+STARTED_ACTION = "demo_seed_started"  # written with the demo ops user; proves this seeder created the database
 LOCK_ID = 7_242_001  # pg advisory lock: one seeder at a time
 
 MSA = """MASTER SERVICES AGREEMENT (DEMO)
@@ -155,6 +156,8 @@ def base_data() -> dict:
         ops = User(email=OPS_EMAIL, password_hash=hash_password(PASSWORD), full_name="Olivia Patel")
         ops.roles += [UserRole(role="ops"), UserRole(role="admin")]
         db.add(ops)
+        db.flush()
+        db.add(AuditEvent(actor_id=ops.id, entity_type="system", entity_id=ops.id, action=STARTED_ACTION, meta={}))
         for name, aliases in SKILLS:
             db.add(Skill(name=name, aliases=[a.lower() for a in aliases]))
         pools = {k: TalentPool(name=n, description=d) for k, n, d in [
@@ -216,6 +219,8 @@ def seed_state() -> str:
         ops_id = db.scalar(select(User.id).where(User.email == OPS_EMAIL))
         if ops_id is None:
             return "empty"
+        if not db.scalar(select(AuditEvent.id).where(AuditEvent.action == STARTED_ACTION, AuditEvent.actor_id == ops_id).limit(1)):
+            return "foreign"  # an account with the demo email that this seeder did not create
         done = db.scalar(select(AuditEvent.id).where(AuditEvent.action == DONE_ACTION).limit(1))
         return "complete" if done else "partial"
 
@@ -232,6 +237,8 @@ def seed() -> None:
     if state == "complete":
         print("Demo data already present; use --reset to rebuild.")
         return
+    if state == "foreign":
+        raise SystemExit("Refusing to seed: this database already holds data the demo seed did not create.")
     if state == "partial":
         raise SystemExit("A previous demo seed did not finish. Run `python -m seed --reset` (with SEED_DEMO=1) to rebuild.")
     # Never add the publicly documented demo accounts to a database that already holds other data.
@@ -447,9 +454,13 @@ def database_is_empty() -> bool:
 
 def assert_demo_target() -> None:
     """Reset is destructive: only allow it on an empty database or one this seeder created."""
-    with engine.connect() as conn:
-        if "users" in inspect(conn).get_table_names() and conn.execute(select(User.id).where(User.email == OPS_EMAIL)).first():
-            return  # created by this seed (complete or partial: the demo ops user is committed first)
+    # An email match alone proves nothing (public registration accepts any email). The seed-start marker is an
+    # audit event only this seeder writes, committed in the same transaction as the demo ops user.
+    if "audit_events" in inspect(engine).get_table_names():
+        with SessionLocal() as db:
+            if db.scalar(select(AuditEvent.id).join(User, User.id == AuditEvent.actor_id)
+                         .where(AuditEvent.action == STARTED_ACTION, User.email == OPS_EMAIL).limit(1)):
+                return  # created by this seed (complete or partial)
     if not database_is_empty():
         raise SystemExit("Refusing to reset: this database holds data the demo seed did not create.")
 
