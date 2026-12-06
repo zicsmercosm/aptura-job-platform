@@ -1,5 +1,5 @@
 "use client";
-import { Banknote, Briefcase, ClipboardList, FileText, FolderKanban, Home, LifeBuoy, ShieldCheck, UserRound } from "lucide-react";
+import { Banknote, Briefcase, ClipboardList, MessagesSquare, FileText, FolderKanban, Home, LifeBuoy, ShieldCheck, UserRound } from "lucide-react";
 import { AssistantLauncher } from "@/components/assistant";
 import { Shell } from "@/components/shell";
 
@@ -8,6 +8,7 @@ const nav = [
   { href: "/expert/jobs", label: "Find work", icon: Briefcase },
   { href: "/expert/applications", label: "Applications", icon: FileText },
   { href: "/expert/onboarding", label: "Onboarding", icon: ShieldCheck },
+  { href: "/expert/interviews", label: "Interviews", icon: MessagesSquare },
   { href: "/expert/projects", label: "Projects", icon: FolderKanban },
   { href: "/expert/earnings", label: "Earnings", icon: Banknote },
   { href: "/expert/profile", label: "Profile", icon: UserRound },

@@ -22,11 +22,12 @@ from app.modules.hub.router import router as hub
 from app.modules.assistant.router import router as assistant
 from app.modules import expert_dashboard
 from app.modules.earnings.router import router as earnings
+from app.modules.interviews.router import router as interviews
 
 app = FastAPI(title="Expert Sourcing Platform API", version="0.1.0")
 register_error_handlers(app)
 
-for r in (earnings, workforce, sourcing, hub, assistant, expert_dashboard.router, auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router,
+for r in (interviews, earnings, workforce, sourcing, hub, assistant, expert_dashboard.router, auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router,
           compliance):
     app.include_router(r)
 

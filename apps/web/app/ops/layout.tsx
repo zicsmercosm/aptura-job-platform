@@ -1,11 +1,12 @@
 "use client";
-import { Banknote, Briefcase, CalendarRange, Megaphone, ClipboardCheck, FileSignature, FolderKanban, LayoutDashboard, LifeBuoy, Library, ShieldCheck, Users } from "lucide-react";
+import { Banknote, Briefcase, CalendarRange, Megaphone, MessagesSquare, ClipboardCheck, FileSignature, FolderKanban, LayoutDashboard, LifeBuoy, Library, ShieldCheck, Users } from "lucide-react";
 import { Shell } from "@/components/shell";
 
 const nav = [
   { href: "/ops", label: "Dashboard", icon: LayoutDashboard, exact: true },
   { href: "/ops/jobs", label: "Jobs", icon: Briefcase },
   { href: "/ops/reviews", label: "Assessment reviews", icon: ClipboardCheck },
+  { href: "/ops/interviews", label: "Interviews", icon: MessagesSquare },
   { href: "/ops/onboarding", label: "Onboarding", icon: ShieldCheck },
   { href: "/ops/talent", label: "Talent pool", icon: Users },
   { href: "/ops/sourcing", label: "Sourcing", icon: Megaphone },
