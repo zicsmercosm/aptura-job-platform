@@ -49,8 +49,28 @@ def _safe_code(value) -> str:
     return "unrecognised"
 
 
-def _safe_finish_reason(value) -> str:
-    return value if value in FINISH_REASONS or value is None else "unrecognised"
+_MODEL_ID = re.compile(r"[A-Za-z0-9_.:/-]{1,100}")
+
+
+def _safe_finish_reason(value) -> str | None:
+    if value is None or (isinstance(value, str) and value in FINISH_REASONS):
+        return value
+    return "unrecognised"
+
+
+def _safe_id(value, pattern=_TOKEN) -> str | None:
+    """Model, upstream and generation ids are stored and audited, so only identifier-shaped strings are kept."""
+    return value if isinstance(value, str) and pattern.fullmatch(value) else None
+
+
+def _safe_count(value) -> int | None:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+def _safe_cost(value) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if value >= 0 and value == value and value != float("inf") else None
 
 
 def _error_code(resp: httpx.Response) -> str:
@@ -140,16 +160,19 @@ def provider_prefs(structured: bool) -> dict:
 
 
 def _usage(data: dict, meta: dict) -> dict:
-    u = data.get("usage") or {}
+    """Every provider-supplied field is type- and shape-checked, so provider free text never reaches stored usage,
+    audits or exception messages."""
+    u = data.get("usage")
+    u = u if isinstance(u, dict) else {}
     return {
         "provider": "openrouter",
-        "model": data.get("model"),
-        "upstream": data.get("provider"),
-        "generation_id": data.get("id"),
-        "prompt_tokens": u.get("prompt_tokens"),
-        "completion_tokens": u.get("completion_tokens"),
-        "total_tokens": u.get("total_tokens"),
-        "cost_usd": u.get("cost"),  # OpenRouter reports cost in credits (USD)
+        "model": _safe_id(data.get("model"), _MODEL_ID),
+        "upstream": _safe_id(data.get("provider")),
+        "generation_id": _safe_id(data.get("id"), _MODEL_ID),
+        "prompt_tokens": _safe_count(u.get("prompt_tokens")),
+        "completion_tokens": _safe_count(u.get("completion_tokens")),
+        "total_tokens": _safe_count(u.get("total_tokens")),
+        "cost_usd": _safe_cost(u.get("cost")),  # OpenRouter reports cost in credits (USD)
         **meta,
     }
 

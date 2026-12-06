@@ -251,6 +251,8 @@ def test_isolation_clears_lowercase_and_remaining_ai_settings():
     (400, {"error": {"code": "Ada Lovelace built Python", "message": "x"}}),
     (200, {"error": {"code": "Ada Lovelace built Python"}}),
     (200, chat("", finish="Ada Lovelace built Python")),
+    (200, chat("", finish=["Ada Lovelace"])),
+    (200, chat("", finish={"Ada": "Lovelace"})),
 ])
 def test_provider_controlled_codes_are_not_echoed_unless_they_look_like_codes(mock, response):
     install, _ = mock
@@ -258,3 +260,21 @@ def test_provider_controlled_codes_are_not_echoed_unless_they_look_like_codes(mo
     with pytest.raises((AIOutputError, AIConfigError)) as exc:
         llm.extract_cv("x" * 100)
     assert "Ada" not in str(exc.value) and "unrecognised" in str(exc.value)
+
+
+def test_usage_keeps_only_identifier_shaped_ids_and_numeric_counts(mock):
+    install, _ = mock
+    junk = chat(json.dumps(VALID), model="Ada Lovelace wrote this", provider={"name": "Ada"}, id="gen 123 Ada")
+    junk["usage"] = {"prompt_tokens": "1200 Ada", "completion_tokens": True, "total_tokens": -1, "cost": "0.1 Ada"}
+    llm, _ = install([(200, junk)])
+    usage = llm.extract_cv("x" * 100).usage
+    assert usage["model"] is None and usage["upstream"] is None and usage["generation_id"] is None
+    assert usage["prompt_tokens"] is None and usage["completion_tokens"] is None and usage["total_tokens"] is None
+    assert usage["cost_usd"] is None and "Ada" not in json.dumps(usage)
+
+
+def test_usage_tolerates_a_non_object_usage_field(mock):
+    install, _ = mock
+    llm, _ = install([(200, chat(json.dumps(VALID), usage="Ada Lovelace"))])
+    usage = llm.extract_cv("x" * 100).usage
+    assert usage["prompt_tokens"] is None and usage["model"] is not None

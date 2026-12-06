@@ -153,7 +153,9 @@ docker compose run --rm -e LLM_PROVIDER=openrouter api python -m evals.cv_extrac
 ```
 
 OpenRouter is refused unless `ENVIRONMENT` is listed in `OPENROUTER_ALLOWED_ENVIRONMENTS` (default `local,trial`):
-it sends CV text to a third party, so use it only on an isolated trial deployment with synthetic CVs.
+it sends CV text to a third party, so use it only on an isolated trial deployment with synthetic CVs. The gate is a
+deployment policy, not a content check: the app cannot tell a real CV from a synthetic one, so adding an environment
+to the allowlist means accepting that any CV uploaded there goes to OpenRouter. Production should use Bedrock.
 
 AI grades are suggestions; a person makes the decision when the rubric or the assessment says so.
 
