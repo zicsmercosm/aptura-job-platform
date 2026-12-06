@@ -94,9 +94,14 @@ def embed_project(db: Session, project_id: str) -> None:
     digest = content_hash(text)
     if p.embedding is not None and p.embedding_model == embedder.space_id and p.embedding_content_hash == digest:
         return
-    p.embedding = embedder.embed(text)
-    p.embedding_model = embedder.space_id
-    p.embedding_content_hash = digest
+    vector = embedder.embed(text)  # the slow call runs without holding the row lock
+    # Lock and re-read before writing, so vector, space label and content hash are written together over the
+    # committed row: a concurrent writer (e.g. a re-embed in another space) can't leave one space's label on
+    # another space's vector.
+    p = get_locked(db, Project, p.id)
+    if content_hash(project_text(p)) != digest:
+        return  # the project changed meanwhile; its own project.changed event embeds the new text
+    p.embedding, p.embedding_model, p.embedding_content_hash = vector, embedder.space_id, digest
 
 
 def _transition(db: Session, m: ProjectMembership, target: str, actor_id, reason: str | None = None) -> None:

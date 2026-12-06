@@ -373,12 +373,13 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
     reqs = db.scalars(
         select(AssessmentRequirement).where(AssessmentRequirement.version_id == attempt.version_id)
     ).all()
-    exhausted = _out_of_attempts(db, attempt.expert_id, attempt.version)
     reqs = [r for r in reqs if _parent_expert(db, r) == attempt.expert_id]
     # Parents first, then requirements (as start/accept do before the expiry repair writes a requirement), and all
     # parents in one fixed order (applications, then memberships, each by id), as submission locks them, so none of
     # these paths can deadlock on another.
     _lock_parents(db, reqs)
+    # Read after the parent locks (READ COMMITTED): a retake resolved by a concurrent request is seen.
+    exhausted = _out_of_attempts(db, attempt.expert_id, attempt.version)
     for req in reqs:
         db.refresh(req)
         if attempt.status == "passed" and (
