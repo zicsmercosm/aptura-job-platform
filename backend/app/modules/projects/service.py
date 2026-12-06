@@ -325,7 +325,14 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
         steps=steps, blockers=[BlockerOut(code=b.code, message=b.message, overridable=b.overridable) for b in blockers],
         # Ops-only record (admin id, internal rationale); the expert's own view leaves it out.
         eligibility_override=m.eligibility_override if include_blockers else None,
+        credit=_credit(db, m) if include_blockers else None,
     )
+
+
+def _credit(db: Session, m: ProjectMembership) -> dict:
+    from app.modules.sourcing.service import membership_credit
+
+    return membership_credit(db, m)
 
 
 def to_project_out(db: Session, p: Project, with_members: bool = False) -> ProjectOut:

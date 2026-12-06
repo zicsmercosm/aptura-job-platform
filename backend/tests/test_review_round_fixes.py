@@ -158,8 +158,15 @@ def test_offer_reason_does_not_cover_a_violation_confirmed_later(wed):  # noqa: 
     e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
     req = ops_.ok("POST", f"{API}/ops/projects/{p['id']}/staffing-requests", 201, json={"week_start": NEXT, "mode": "incremental", "hours": 8})
     confirm_violation(eid)
+    # The 409 names the violations to review; a reason given for a different set doesn't cover them.
+    r = ops_.post(f"{API}/ops/staffing-requests/{req['id']}/offers", json={"expert_id": eid, "hours": 4})
+    shown = next(f for f in r.json()["error"]["findings"] if f["code"] == "confirmed_violation_on_record")["refs"]
+    r = ops_.post(f"{API}/ops/staffing-requests/{req['id']}/offers", json={
+        "expert_id": eid, "hours": 4, "review_reason": "Reviewed an older finding only", "reviewed_violation_ids": []})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "policy_review_required"
     offer = ops_.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
-                    json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed the duplicate-file finding; old template"})
+                    json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed the duplicate-file finding; old template",
+                          "reviewed_violation_ids": shown})
     confirm_violation(eid)  # a second, different violation after the review
     r = e.post(f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True})
     assert r.status_code == 409

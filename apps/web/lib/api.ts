@@ -4,7 +4,7 @@ export type Blocker = { code: string; message: string; overridable?: boolean };
 // A structured finding from the backend compliance policy service.
 export type Finding = {
   code: string; policy_id: string; policy_version: string; severity: "warning" | "human_review" | "blocked";
-  field: string | null; explanation: string; resolution: string;
+  field: string | null; explanation: string; resolution: string; refs?: string[] | null;
 };
 
 export class ApiError extends Error {

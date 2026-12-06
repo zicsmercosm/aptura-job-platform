@@ -119,7 +119,8 @@ def candidates(db: Session, r: StaffingRequest) -> dict:
 
 
 def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float, actor: User,
-          expires_in_hours: int | None = None, review_reason: str | None = None) -> AllocationReservation:
+          expires_in_hours: int | None = None, review_reason: str | None = None,
+          reviewed_violation_ids: list[str] | None = None) -> AllocationReservation:
     r = get_locked(db, StaffingRequest, request_id)
     if r is None:
         raise not_found("Staffing request")
@@ -137,6 +138,9 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
                        [Blocker("not_on_project", "Invite this expert to the project first; staffing offers add hours to an existing engagement")])
     if r.project.status == "closed":
         raise conflict("project_closed", "This project is closed")
+    # Lock order everywhere: expert row, then week row (availability confirmation uses the same order). The expert
+    # lock also makes integrity confirmations for this expert wait for this offer.
+    get_locked(db, ExpertProfile, expert_id)
     service.lock_row(db, expert_id, r.week_start)
     m = get_locked(db, ProjectMembership, m.id)  # re-read under lock: a concurrent end_membership wins or waits
     if m.status != "assigned":
@@ -159,10 +163,13 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     # Staffing checkpoint of the shared compliance policy service.
     from app.modules.compliance import policy as cp
 
-    get_locked(db, ExpertProfile, expert_id)  # integrity confirmations for this expert wait for this offer
     violation_ids = cp.confirmed_violation_ids(db, expert_id)
-    reviewed = cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing", confirmed_ids=violation_ids)),
-                          override_reason=review_reason, message="Compliance review needed before this offer")
+    # A reason covers only the findings ops were shown (their ids come back with the review request): a violation
+    # confirmed since then needs its own review.
+    unseen = reviewed_violation_ids is not None and bool(set(violation_ids) - set(reviewed_violation_ids))
+    decision = cp.Decision(cp.membership_findings(db, m, stage="staffing", confirmed_ids=violation_ids))
+    reviewed = cp.enforce(decision, override_reason=None if unseen else review_reason,
+                          message="Compliance review needed before this offer")
     expires = clock.now() + timedelta(hours=expires_in_hours or get_settings().staffing_offer_hours)
     res = AllocationReservation(staffing_request_id=r.id, membership_id=m.id, expert_id=expert_id, week_start=r.week_start,
                                 minutes=minutes, status="offered", expires_at=expires, offered_by=actor.id)
@@ -183,6 +190,9 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
     if peek is None or peek.expert_id != expert.id:
         raise not_found("Offer")
     r = get_locked(db, StaffingRequest, peek.staffing_request_id)
+    # Same lock order as offers and availability confirmation (expert row, then week row); held through the
+    # compliance check, so a concurrent integrity confirmation waits for this response or is seen by it.
+    get_locked(db, ExpertProfile, expert.id)
     service.lock_row(db, expert.id, peek.week_start)
     m = get_locked(db, ProjectMembership, peek.membership_id)
     res = get_locked(db, AllocationReservation, reservation_id)
@@ -221,9 +231,7 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
                                                                           AuditEvent.entity_id == res.id,
                                                                           AuditEvent.action == "staffing_offer_made").limit(1)).first()
         offer_reason, offer_meta = (offer[0], offer[1] or {}) if offer else (None, {})
-        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance. The expert row
-        # lock makes a concurrent confirmation wait until this acceptance commits (or be seen here first).
-        get_locked(db, ExpertProfile, expert.id)
+        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance.
         decision = cp.Decision(cp.membership_findings(db, m, stage="staffing",
                                                       reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or []))
         if any(f.code == "confirmed_violation_not_reviewed" for f in decision.findings):

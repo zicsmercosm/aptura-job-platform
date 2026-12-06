@@ -161,12 +161,18 @@ def _new_code() -> str:
     return secrets.token_urlsafe(16)  # 128 bits
 
 
+CREDITED_LINK_CHANNELS = ("agency", "outbound", "referral")  # links that can earn referral credit, always for one job
+
+
 def create_link(db: Session, job_id: uuid.UUID | None, channel: str, label: str, agency_name: str | None,
                 expires_at: datetime | None, actor: User) -> CampaignLink:
     if channel not in CHANNELS or channel == "referral":
         raise DomainError("invalid_channel", "Ops links are inbound (campaign), outbound or agency", 422)
     if channel == "agency" and not (agency_name or "").strip():
         raise DomainError("agency_required", "Name the agency", 422)
+    if channel in CREDITED_LINK_CHANNELS and job_id is None:
+        # A referral can't exist without a job: only campaign links may be general, and those are for reporting.
+        raise DomainError("job_required", "Agency and outbound links must be for a specific job", 422)
     if job_id is not None and db.get(Job, job_id) is None:
         raise not_found("Job")
     link = CampaignLink(code=_new_code(), job_id=job_id, channel=channel, label=label.strip()[:120],
@@ -250,29 +256,60 @@ def attribute_signup(db: Session, profile: ExpertProfile, ref: str | None) -> No
 
 
 def attribute_application(db: Session, expert: ExpertProfile, job: Job, application: Application, ref: str | None) -> str:
-    """First touch keeps the credit, permanently (product owner's rule): whoever first brought the expert to the
-    platform (an agency, a referrer, a campaign or ops outreach, recorded at sign-up) is credited for every later
-    application. A later invitation or link is recorded as a touch in the note, never as the credit. An expert can
-    never refer themselves, and someone who signed up with no source stays inbound. Decided once, server-side."""
+    """Credit goes to whoever brought the expert to this job (product owner's rule): a live ops invitation (outbound,
+    credited to the ops user who sent it) > a valid link for this job, used now or at sign-up > nobody (inbound: the
+    expert found it in the pool). A referral always belongs to a job: a link never credits any other job, a general
+    campaign link only reports, and an expert's own link never counts. Decided once, server-side."""
     inv = db.scalar(select(JobInvitation).where(JobInvitation.job_id == job.id, JobInvitation.expert_id == expert.id,
                                                 JobInvitation.status.in_(("sent", "viewed"))).with_for_update())
+    link = live_link(db, ref)
+    self_referral = bool(link and link.referrer_expert_id == expert.id)
+    if link and (link.job_id not in (None, job.id) or self_referral):
+        link = None
+    if link and link.job_id is None and link.channel in CREDITED_LINK_CHANNELS:
+        link = None  # an old general agency/outbound link: no credit
+    if link is None and inv is None:
+        # Signed up through this job's own link and applying now: that link brought them to this job.
+        signup = db.scalar(select(Attribution).where(Attribution.expert_id == expert.id, Attribution.job_id.is_(None)))
+        first = db.get(CampaignLink, signup.link_id) if signup and signup.link_id else None
+        if first is not None and first.job_id == job.id and first.referrer_expert_id != expert.id:
+            link = first
     if inv is not None:
         inv.status, inv.responded_at = "applied", clock.now()
-    used = live_link(db, ref)
-    self_referral = bool(used and used.referrer_expert_id == expert.id)
-    if used and (used.job_id not in (None, job.id) or self_referral):
-        used = None
-    signup = db.scalar(select(Attribution).where(Attribution.expert_id == expert.id, Attribution.job_id.is_(None)))
-    first = db.get(CampaignLink, signup.link_id) if signup and signup.link_id else None
-    if first is not None and first.referrer_expert_id == expert.id:
-        first = None  # can't happen at sign-up, but an expert never credits themselves
-    channel = signup.channel if signup is not None and (first is not None or signup.channel != "referral") else "inbound"
-    touches = [t for t in ("ops invitation" if inv is not None else None,
-                           f"{used.channel} link" if used is not None and (first is None or used.id != first.id) else None,
-                           "own referral link ignored" if self_referral else None) if t]
-    note = f"first touch kept; later touch: {', '.join(touches)}" if touches else None
-    _record(db, expert.id, job.id, channel, link=first, invitation=inv, application_id=application.id, note=note)
+        channel, link = "outbound", None
+    elif link is not None:
+        channel = link.channel  # a general campaign link is "inbound": reported, never credited
+    else:
+        channel = "inbound"
+    note = "own referral link not counted" if self_referral and inv is None else (
+        "found in the pool: no referral credit" if channel == "inbound" and link is None else None)
+    _record(db, expert.id, job.id, channel, link=link, invitation=inv, application_id=application.id, note=note)
     return channel
+
+
+def membership_credit(db: Session, membership) -> dict:
+    """Who brought the expert to this project, for referral rewards. An application to one of the project's jobs
+    carries its credit (an invitation, a link, or none when found in the pool); otherwise ops invited the expert
+    directly from the pool, and the ops user who sent the invitation is credited."""
+    from app.modules.auth.models import User
+
+    row = db.execute(select(Attribution, Job).join(Job, Job.id == Attribution.job_id).where(
+        Attribution.expert_id == membership.expert_id, Job.project_id == membership.project_id,
+        Attribution.application_id.is_not(None)).order_by(Attribution.created_at).limit(1)).first()
+    if row is not None:
+        a, _job = row
+        out = {"channel": a.channel, "via": "application", "credited_to": None}
+        if a.channel == "outbound" and a.invitation_id:
+            inv = db.get(JobInvitation, a.invitation_id)
+            u = db.get(User, inv.invited_by) if inv and inv.invited_by else None
+            out["credited_to"] = u.email if u else "ops"
+        elif a.link_id:
+            link = db.get(CampaignLink, a.link_id)
+            referrer = db.get(ExpertProfile, link.referrer_expert_id).full_name if link.referrer_expert_id else None
+            out["credited_to"] = link.agency_name or referrer or link.label
+        return out
+    u = db.get(User, membership.invited_by) if membership.invited_by else None
+    return {"channel": "outbound", "via": "project_invitation", "credited_to": u.email if u else "ops"}
 
 
 def application_channel(db: Session, application_id: uuid.UUID) -> str | None:

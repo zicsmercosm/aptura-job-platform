@@ -90,12 +90,13 @@ def test_links_never_bypass_access(ops):
 
 def test_attribution_precedence_and_funnel(ops):
     role = job(ops, "Python reviewer")
-    agency = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"channel": "agency", "label": "General agency", "agency_name": "Acme Talent"})
-    a, _ = expert("a@test.dev", "Agency Signup", ref=agency["code"])     # sign-up via agency, applies without a ref
+    other = job(ops, "Other agency role")
+    agency = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"job_id": other["id"], "channel": "agency", "label": "General agency", "agency_name": "Acme Talent"})
+    a, _ = expert("a@test.dev", "Agency Signup", ref=agency["code"])     # sign-up via another job's agency link, finds this one in the pool
     referrer, _ = expert("ref@test.dev", "Referrer Person")
     rl = referrer.ok("POST", f"{API}/me/referral-links/{role['id']}", 201)
     assert referrer.ok("POST", f"{API}/me/referral-links/{role['id']}", 201)["code"] == rl["code"]  # one per expert/job
-    b, _ = expert("b@test.dev", "Referred Person", ref=rl["code"])  # first brought here by the referral
+    b, _ = expert("b@test.dev", "Referred Person")
     c, cid = expert("c@test.dev", "Invited Person")
     d, _ = expert("d@test.dev", "Inbound Person")
 
@@ -106,14 +107,14 @@ def test_attribution_precedence_and_funnel(ops):
     ops.ok("POST", f"{API}/ops/jobs/{role['id']}/invitations", 201, json={"expert_ids": [cid]})
     a.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={})
     b.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": rl["code"]})
-    c.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": rl["code"]})  # signed up inbound: stays inbound
+    c.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": rl["code"]})  # invitation wins over the link
     d.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": "forged-code-xyz"})
     referrer.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": rl["code"]})  # own link never counts
 
     f = ops.ok("GET", f"{API}/ops/jobs/{role['id']}/funnel")
     ch = f["channels"]
-    # First touch keeps the credit: later invitations and links are touches only.
-    assert (ch["agency"]["applied"], ch["referral"]["applied"], ch["outbound"]["applied"], ch["inbound"]["applied"]) == (1, 1, 0, 3)
+    # Credit per job: whoever brought the expert to it. The sign-up agency gets nothing for a pool application.
+    assert (ch["agency"]["applied"], ch["referral"]["applied"], ch["outbound"]["applied"], ch["inbound"]["applied"]) == (0, 1, 1, 3)
     assert ch["referral"]["visits"] == 2  # unique browsers per day
     # No assessments on this job, so every application went straight to review: a recorded status change.
     assert f["total"]["reached_review"] == 5 and f["total"]["accepted"] == 0
@@ -150,45 +151,50 @@ def test_recommendations_and_invitations_are_per_account(ops):
     assert {s["name"] for s in ops.ok("GET", f"{API}/ops/jobs/{py['id']}/suggested-experts")} == {"Other Person"}
 
 
-def test_self_referral_after_agency_signup_stays_with_the_agency(ops):
-    # Decided by the product owner: an expert first referred by an agency stays credited to that agency; they can't
-    # refer themselves, whatever they do later.
-    role = job(ops, "Self referral role")
-    agency = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"channel": "agency", "label": "Agency S", "agency_name": "Acme Talent"})
-    e, _ = expert("self@test.dev", "Self Referrer", ref=agency["code"])
-    own = e.ok("POST", f"{API}/me/referral-links/{role['id']}", 201)
-    e.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": own["code"]})
-    ch = ops.ok("GET", f"{API}/ops/jobs/{role['id']}/funnel")["channels"]
-    assert ch["agency"]["applied"] == 1 and ch["referral"]["applied"] == 0 and ch["inbound"]["applied"] == 0
 
-
-def test_agency_keeps_the_credit_over_later_invitations_and_links(ops):
-    role, other_role = job(ops, "Agency first role"), job(ops, "Agency second role")
-    agency = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"channel": "agency", "label": "Agency K", "agency_name": "Acme Talent"})
-    rival = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"channel": "agency", "label": "Agency R", "agency_name": "Rival Talent"})
-    e, eid = expert("kept@test.dev", "Kept By Agency", ref=agency["code"])
-    ops.ok("POST", f"{API}/ops/jobs/{role['id']}/invitations", 201, json={"expert_ids": [eid]})
-    e.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={})
-    e.ok("POST", f"{API}/jobs/{other_role['id']}/apply", 201, json={"ref": rival["code"]})
-    for r in (role, other_role):
-        ch = ops.ok("GET", f"{API}/ops/jobs/{r['id']}/funnel")["channels"]
-        assert ch["agency"]["applied"] == 1 and ch["outbound"]["applied"] == 0
-    links = {x["label"]: x for x in ops.ok("GET", f"{API}/ops/sourcing")["links"]}
-    assert links["Agency K"]["applications"] == 2 and links["Agency R"]["applications"] == 0
-
-
-def test_later_touches_are_recorded_but_not_credited(ops):
+def test_credit_goes_to_whoever_brought_the_expert_to_this_job(ops):
     from sqlalchemy import select
 
     from app.core.db import SessionLocal
     from app.modules.sourcing.models import Attribution
 
-    role = job(ops, "Touch role")
-    _, eid = expert("touch@test.dev", "Touch Person")  # signed up with no source
-    e = Api()
-    e.ok("POST", f"{API}/auth/login", json={"email": "touch@test.dev", "password": "password123"})
-    ops.ok("POST", f"{API}/ops/jobs/{role['id']}/invitations", 201, json={"expert_ids": [eid]})
-    e.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={})
+    pool_role, agency_role, own_role = job(ops, "Pool role"), job(ops, "Agency role"), job(ops, "Own link role")
+    signup_role = job(ops, "Signup role")
+    general = ops.post(f"{API}/ops/campaign-links", json={"channel": "agency", "label": "No job", "agency_name": "Signup Talent"})
+    assert general.status_code == 422 and general.json()["error"]["code"] == "job_required"  # no referral without a job
+    signup_agency = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"job_id": signup_role["id"], "channel": "agency", "label": "Agency S", "agency_name": "Signup Talent"})
+    role_agency = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"job_id": agency_role["id"], "channel": "agency", "label": "Agency J", "agency_name": "Job Talent"})
+    e, eid = expert("credit@test.dev", "Credit Person", ref=signup_agency["code"])
+    e.ok("POST", f"{API}/jobs/{pool_role['id']}/apply", 201, json={})  # found in the pool: no credit, sign-up agency ignored
+    e.ok("POST", f"{API}/jobs/{agency_role['id']}/apply", 201, json={"ref": role_agency["code"]})
+    own = e.ok("POST", f"{API}/me/referral-links/{own_role['id']}", 201)
+    e.ok("POST", f"{API}/jobs/{own_role['id']}/apply", 201, json={"ref": own["code"]})  # own link never counts
+    channel = {r["id"]: ops.ok("GET", f"{API}/ops/jobs/{r['id']}/funnel")["channels"] for r in (pool_role, agency_role, own_role)}
+    assert channel[pool_role["id"]]["inbound"]["applied"] == 1 and channel[pool_role["id"]]["agency"]["applied"] == 0
+    assert channel[agency_role["id"]]["agency"]["applied"] == 1
+    assert channel[own_role["id"]]["inbound"]["applied"] == 1 and channel[own_role["id"]]["referral"]["applied"] == 0
+    links = {x["label"]: x for x in ops.ok("GET", f"{API}/ops/sourcing")["links"]}
+    assert links["Agency S"]["applications"] == 0 and links["Agency J"]["applications"] == 1
+    # Signed up through the Signup role's link: applying to that job later (without the link) credits the agency.
+    e.ok("POST", f"{API}/jobs/{signup_role['id']}/apply", 201, json={})
+    assert ops.ok("GET", f"{API}/ops/jobs/{signup_role['id']}/funnel")["channels"]["agency"]["applied"] == 1
     with SessionLocal() as db:
-        row = db.scalar(select(Attribution).where(Attribution.job_id.is_not(None), Attribution.note.is_not(None)))
-        assert row.channel == "inbound" and "ops invitation" in row.note
+        notes = set(db.scalars(select(Attribution.note).where(Attribution.job_id.is_not(None))))
+    assert {"found in the pool: no referral credit", "own referral link not counted"} <= notes
+
+
+def test_project_credit_follows_the_invitation_or_link(ops):
+    import uuid
+
+    from app.core.db import SessionLocal
+    from app.modules.projects.models import ProjectMembership
+    from app.modules.sourcing.service import membership_credit
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Credit project", "capacity": 5})
+    _, eid = expert("proj@test.dev", "Project Person")
+    m = ops.ok("POST", f"{API}/ops/projects/{p['id']}/invitations", 201, json={"expert_id": eid, "role": "Reviewer", "rate": "30", "currency": "GBP"})
+    with SessionLocal() as db:
+        credit = membership_credit(db, db.get(ProjectMembership, uuid.UUID(m["id"])))
+    assert credit["channel"] == "outbound" and credit["via"] == "project_invitation" and credit["credited_to"]
+    detail = ops.ok("GET", f"{API}/ops/projects/{p['id']}")
+    assert detail["memberships"][0]["credit"]["channel"] == "outbound"

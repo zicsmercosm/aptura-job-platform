@@ -76,13 +76,15 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
   const [hours, setHours] = useState<Record<string, string>>({});
   const refresh = () => { qc.invalidateQueries({ queryKey: ["staffing-request", id] }); qc.invalidateQueries({ queryKey: ["staffing", projectId] }); };
   // A confirmed integrity finding on record needs a person's reason before the offer goes out (policy service).
-  const [needsReason, setNeedsReason] = useState<Record<string, boolean>>({});
+  // Per expert: the violation ids shown with the review request (the reason covers exactly these), or absent.
+  const [needsReason, setNeedsReason] = useState<Record<string, string[]>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
   const offer = useMutation({
-    mutationFn: (b: { expert_id: string; hours: number; review_reason?: string }) => post(`/ops/staffing-requests/${id}/offers`, b),
+    mutationFn: (b: { expert_id: string; hours: number; review_reason?: string; reviewed_violation_ids?: string[] }) => post(`/ops/staffing-requests/${id}/offers`, b),
     onSuccess: () => { refresh(); toast.success("Offer sent; capacity reserved until it's answered or expires"); },
     onError: (e, vars) => {
-      if (e instanceof ApiError && e.findings?.some((f) => f.severity === "human_review")) setNeedsReason((m) => ({ ...m, [vars.expert_id]: true }));
+      const review = e instanceof ApiError ? e.findings?.filter((f) => f.severity === "human_review") : undefined;
+      if (review?.length) setNeedsReason((m) => ({ ...m, [vars.expert_id]: review.flatMap((f) => f.refs ?? []) }));
       err(e);
     },
   });
@@ -106,7 +108,7 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
                 <Input type="number" min={0.5} step={0.5} className="w-24" placeholder="hours" value={hours[c.expert_id] ?? ""} onChange={(e) => setHours({ ...hours, [c.expert_id]: e.target.value })} />
                 {needsReason[c.expert_id] && <Input aria-label={`Review reason for ${c.name}`} className="min-w-56 flex-1" placeholder="Reason to proceed (10+ characters)" value={reasons[c.expert_id] ?? ""} onChange={(e) => setReasons({ ...reasons, [c.expert_id]: e.target.value })} />}
                 <Button size="sm" disabled={!hours[c.expert_id] || (needsReason[c.expert_id] && (reasons[c.expert_id] ?? "").trim().length < 10)} loading={offer.isPending}
-                  onClick={() => offer.mutate({ expert_id: c.expert_id, hours: Number(hours[c.expert_id]), ...(needsReason[c.expert_id] ? { review_reason: reasons[c.expert_id] } : {}) })}>Offer extra hours</Button>
+                  onClick={() => offer.mutate({ expert_id: c.expert_id, hours: Number(hours[c.expert_id]), ...(needsReason[c.expert_id] ? { review_reason: reasons[c.expert_id], reviewed_violation_ids: needsReason[c.expert_id] } : {}) })}>Offer extra hours</Button>
                 {!c.offerable && <span className="text-xs text-muted">{c.capacity.confirmed ? "No spare hours" : "Availability not confirmed: no spare assumed"}</span>}
               </div>
             )}

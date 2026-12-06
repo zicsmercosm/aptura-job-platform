@@ -93,6 +93,7 @@ class MembershipOut(BaseModel):
     steps: list[StepStatus]
     blockers: list[BlockerOut]
     eligibility_override: dict | None = None
+    credit: dict | None = None  # ops only: who brought the expert to this project (referral credit)
 
 
 class ProjectOut(BaseModel):

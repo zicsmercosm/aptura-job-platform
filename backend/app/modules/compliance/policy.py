@@ -100,6 +100,7 @@ class Finding:
     explanation: str
     resolution: str
     field: str | None = None
+    refs: list[str] | None = None  # ids of the records behind the finding (e.g. the confirmed violations reviewed)
 
     def out(self) -> dict:
         return asdict(self)
@@ -404,7 +405,8 @@ def membership_findings(db: Session, membership, *, stage: str, reviewed_violati
         elif confirmed:
             out.append(Finding("confirmed_violation_on_record", p.id, p.version, "human_review",
                                "This expert has a confirmed integrity violation on record",
-                               "Review it and give a reason to proceed; it is not applied automatically", None))
+                               "Review it and give a reason to proceed; it is not applied automatically", None,
+                               refs=list(confirmed)))
     return out
 
 

@@ -47,6 +47,7 @@ export type Membership = {
   steps: { requirement_id: string; name: string; status: string; carried_over: boolean; score: number | null }[];
   blockers: { code: string; message: string; overridable?: boolean }[];
   eligibility_override: { codes: string[]; messages: string[]; reason: string; by: string; at: string } | null;
+  credit?: { channel: string; via: "application" | "project_invitation"; credited_to: string | null } | null;
 };
 
 export type Project = {

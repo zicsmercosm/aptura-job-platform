@@ -85,21 +85,34 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     if (!tab) { tab = Math.random().toString(36).slice(2); sessionStorage.setItem(prefix + "tab", tab); }
     tabKey.current = prefix + tab;
     // The server's draft is the starting point; unsaved answers from this device's records are laid over it (oldest
-    // first), so neither a newer draft from another device nor unsaved local edits are lost. Records of other tabs are
-    // taken over: this tab now saves them (an open tab rewrites its own record on its next change or save).
+    // first), so neither a newer draft from another device nor unsaved local edits are lost. Another tab's record is
+    // taken over only once it has been idle for a while (that tab was closed or can't save); a busy tab keeps its own.
+    const STALE_MS = 2 * 60_000;
     const records: { key: string; rec: Local }[] = [];
+    // The single record of earlier versions: a raw answer map, or {answers, at}. Its answers are recovered where they
+    // differ from the server's draft, then the old key is removed.
+    const legacyRaw = localStorage.getItem(`attempt-${id}`);
+    if (legacyRaw) {
+      try {
+        const old = JSON.parse(legacyRaw) as Record<string, unknown> | null;
+        const map = (old && typeof old === "object" && "answers" in old && typeof old.answers === "object" ? old.answers : old) as Record<string, string | string[]> | null;
+        const srv = a.answers ?? {};
+        const changed = Object.keys(map ?? {}).filter((q) => JSON.stringify(map![q]) !== JSON.stringify(srv[q] ?? null));
+        if (changed.length) records.push({ key: `attempt-${id}`, rec: { answers: map!, edited: changed, at: 0 } });
+      } catch { /* unreadable: nothing to recover */ }
+    }
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key || !key.startsWith(prefix) || key === prefix + "tab") continue;
       try {
         const rec = JSON.parse(localStorage.getItem(key) ?? "null") as Local | null;
-        if (rec && Array.isArray(rec.edited) && rec.answers) records.push({ key, rec });
+        const mine = key === tabKey.current;
+        if (rec && Array.isArray(rec.edited) && rec.answers && (mine || Date.now() - (rec.at ?? 0) > STALE_MS)) records.push({ key, rec });
       } catch { /* ignore a corrupt record */ }
     }
     records.sort((x, y) => (x.rec.at ?? 0) - (y.rec.at ?? 0));
     const pending: Record<string, string | string[]> = {};
     for (const { rec } of records) for (const q of rec.edited) if (rec.answers[q] !== undefined) pending[q] = rec.answers[q];
-    localStorage.removeItem(`attempt-${id}`);  // the single shared record of earlier versions
     const server = a.answers ?? {};
     edited.current = new Set(Object.keys(pending));
     const merged = { ...server, ...pending };

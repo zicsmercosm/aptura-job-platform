@@ -1,6 +1,6 @@
 import uuid
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -45,6 +45,8 @@ class OfferIn(BaseModel):
     hours: float = Field(gt=0, le=80)
     expires_in_hours: int | None = Field(default=None, ge=1, le=168)
     review_reason: str | None = Field(default=None, max_length=2000)  # needed when a compliance finding asks for review
+    # The violation ids shown to ops with the review request; the reason covers only these.
+    reviewed_violation_ids: list[Annotated[str, Field(max_length=64)]] | None = Field(default=None, max_length=200)
 
 
 class RespondIn(BaseModel):
@@ -188,7 +190,8 @@ def request_detail(request_id: uuid.UUID, _: User = Depends(require_ops), db: Se
 
 @router.post("/ops/staffing-requests/{request_id}/offers", status_code=201)
 def make_offer(request_id: uuid.UUID, body: OfferIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    res = staffing.offer(db, request_id, body.expert_id, body.hours, user, body.expires_in_hours, body.review_reason)
+    res = staffing.offer(db, request_id, body.expert_id, body.hours, user, body.expires_in_hours, body.review_reason,
+                         body.reviewed_violation_ids)
     db.commit()
     return {"id": str(res.id), "status": res.status, "expires_at": res.expires_at.isoformat()}
 
