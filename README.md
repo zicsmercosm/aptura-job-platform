@@ -146,10 +146,22 @@ if an incompatible worker receives it again more than 24 hours after its first h
 "No compatible worker" in its error (the check runs on that delivery, not on a timer).
 
 **Switching away from OpenRouter** (for example to Bedrock before handling real CVs): only re-embed events name a
-target space; ordinary CV confirmations and project changes do not. Stop every worker still configured for OpenRouter
-(or remove its key) before the API starts accepting work under the new configuration, otherwise a retiring worker on
-the shared queue can still send that work to OpenRouter. With Compose, `--force-recreate api worker` above does this.
-On a multi-replica deployment, drain and stop the old workers first, then deploy.
+target space; ordinary CV confirmations and project changes do not, so any worker still running with the OpenRouter
+configuration will send them to OpenRouter. Each process reads its settings and builds its OpenRouter client once at
+start, so editing `.env` (or removing `OPENROUTER_API_KEY`) does not change a running worker. Stop intake and the old
+workers first, check that none is left, then start under the new configuration:
+
+```bash
+docker compose stop api worker          # no new work is accepted and no old worker consumes the queue
+docker compose ps api worker            # both must show as exited before you continue
+# edit .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY
+docker compose up -d --force-recreate api worker
+```
+
+`--force-recreate` on its own is not enough: Compose recreates `api` first and only replaces `worker` once the new
+`api` is healthy, so the old worker would overlap with the new intake. If a cutover is interrupted, repeat it from the
+`stop` step. On a multi-replica deployment, scale old workers to zero and confirm none is running before the new API
+takes traffic. Revoking the key in the OpenRouter dashboard is the definitive stop for any consumer you cannot verify.
 
 **Running the extraction eval live** (first check that OpenRouter can route the request as configured):
 

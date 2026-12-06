@@ -44,8 +44,8 @@ and data-residency trade-offs.
   status and error code), because it can echo submitted content; bulk re-embed events name their target space and a
   differently configured worker refuses them; embedding requests carry the same routing preferences as chat.
 - Not enforced in code: ordinary CV and project events carry no provider target, so when leaving OpenRouter the
-  operator must stop or de-key old workers before the API accepts work under the new configuration (README,
-  "Switching away from OpenRouter"). Tagging every event with a provider would be a broader outbox change.
+  operator must stop intake and every old worker (or revoke the key at OpenRouter) before the API accepts work under
+  the new configuration; editing `.env` does not affect running processes (README, "Switching away from OpenRouter"). Tagging every event with a provider would be a broader outbox change.
 - `temperature` is not sent by default: no `anthropic/claude-haiku-5.5` endpoint lists it, and with
   `require_parameters` an unsupported parameter leaves no route (HTTP 404). `python -m app.tools.check_openrouter`
   checks a configuration against the model's live endpoint list before a run.
