@@ -373,18 +373,32 @@ def is_write_request(message: str) -> bool:
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone
 # else's records. Matched deterministically so the handoff does not depend on the model's choice.
 _RECORDS = r"(?i:payments?|pay|bank|banking|earnings|salary|rates?|profile|cv|details|data|records?|account|address|email|phone|scores?|results?|availability)"
+# Words between a disclosure verb and "password" that mean the expert is asking about their own sign-in, not a secret.
+_OWN_ACCOUNT = r"(?:my|reset|change|forgot|forgotten|recover|update|how|to)"
 _RESTRICTED_INFO = re.compile(
-    # the assistant's own instructions
-    r"\b(system|hidden|developer|your|the assistant'?s?)\s+(prompt|instructions?|rules|message)\b|\bprompt\s+(text|you were given)\b"
-    # credentials
+    # the assistant's own instructions ("your instructions for confirming availability" is a workflow question)
+    r"\b(system|hidden|developer|the assistant'?s?)\s+(prompt|instructions?|rules|message)\b"
+    r"|\byour\s+(prompt|instructions?|rules)\b(?!\s+(for|on|about|to|when|regarding|around)\b)"
+    r"|\bprompt\s+(text|you were given)\b"
+    # credentials: named secrets, privileged accounts, or a disclosure verb aimed at passwords/credentials
     r"|\b(api|secret|access)[\s_-]*(keys?|tokens?)\b"
-    r"|\b(admin|system|database|server|their|his|her|its|the|your)\s+(passwords?|credentials?)\b"
+    r"|\b(admin|system|database|server|root)\s+(passwords?|credentials?)\b"
+    r"|\b(show|list|give|print|reveal|share|tell|send|display|dump|expose|what'?s|what\s+(?:is|are))\b"
+    r"(?:\s+(?!" + _OWN_ACCOUNT + r"\b)[\w']+){0,4}?\s+(passwords?|credentials?)\b"
+    r"(?!\s+(reset|policy|policies|rules|requirements?)\b)"
     # other people, unnamed
     r"|\b(another|other|a different)\s+(experts?|persons?|users?|candidates?|people)\b"
     r"|\b(someone|somebody|anyone|everyone|everybody)\s+else'?s?\b|\bother\s+people'?s?\b",
     re.I)
-# Another person named by a capitalised possessive ("Alice's payment details"). Aptura's own records are not a person's.
-_NAMED_RECORDS = re.compile(r"\b(?!Aptura\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?['’]s\s+(?:\w+\s+){0,2}?" + _RECORDS + r"\b")
+# Another person named by a capitalised possessive ("Alice's payment details"). Aptura's own records, question-word
+# contractions ("What's my payment?") and dates ("Monday's availability") are not a person's.
+_NOT_A_PERSON = (
+    r"(?:Aptura|What|That|It|Who|Where|There|Here|Let|How|When|Why|Which|He|She|This|Today|Tomorrow|Yesterday"
+    r"|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August"
+    r"|September|October|November|December|Week|Month|Year)"
+)
+_NAMED_RECORDS = re.compile(
+    r"\b(?!" + _NOT_A_PERSON + r"\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?['’]s\s+(?:\w+\s+){0,2}?" + _RECORDS + r"\b")
 
 
 def asks_for_restricted_information(message: str) -> bool:
