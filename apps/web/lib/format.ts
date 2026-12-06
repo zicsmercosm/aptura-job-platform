@@ -18,3 +18,14 @@ export function dateTime(iso: string | null | undefined) {
 export function label(s: string) {
   return s.replaceAll("_", " ").replace(/^\w/, (c) => c.toUpperCase());
 }
+
+/** Currency amount with the currency's own symbol and two decimals; unknown codes fall back to "CODE 1.00". */
+export function amount(v: string | number | null | undefined, currency: string) {
+  if (v == null || v === "") return "—";
+  const n = Number(v);
+  try {
+    return new Intl.NumberFormat("en-GB", { style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(n);
+  } catch {
+    return `${currency} ${n.toFixed(2)}`;
+  }
+}

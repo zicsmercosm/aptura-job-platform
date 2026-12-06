@@ -2,65 +2,161 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+  Aptura design tokens. Semantic names only: components use bg-surface / text-muted / border-border etc., never raw
+  palette colours, so light and dark themes stay coherent. Status colours come in three parts: a foreground that meets
+  WCAG AA on both the page and its own soft background, a soft background, and a border.
+*/
 :root {
-  --background: oklch(0.985 0.002 250);
+  --background: oklch(0.985 0.002 264);
   --surface: oklch(1 0 0);
-  --surface-2: oklch(0.965 0.004 250);
-  --foreground: oklch(0.22 0.02 260);
-  --muted: oklch(0.5 0.02 260);
-  --border: oklch(0.91 0.006 250);
-  --primary: oklch(0.52 0.17 265);
+  --surface-2: oklch(0.972 0.003 264);
+  --surface-3: oklch(0.948 0.005 264);
+  --foreground: oklch(0.21 0.018 264);
+  --muted: oklch(0.48 0.018 264);
+  --subtle: oklch(0.6 0.014 264);
+  --border: oklch(0.915 0.005 264);
+  --border-strong: oklch(0.84 0.008 264);
+
+  --primary: oklch(0.5 0.19 266);
+  --primary-hover: oklch(0.45 0.19 266);
   --primary-foreground: oklch(0.99 0 0);
-  --success: oklch(0.55 0.14 155);
-  --success-soft: oklch(0.95 0.04 155);
-  --warning: oklch(0.62 0.15 70);
-  --warning-soft: oklch(0.96 0.05 85);
-  --danger: oklch(0.56 0.2 25);
-  --danger-soft: oklch(0.95 0.03 25);
-  --info-soft: oklch(0.95 0.03 265);
-  --ring: oklch(0.6 0.17 265);
+  --primary-soft: oklch(0.96 0.025 266);
+
+  --success: oklch(0.49 0.12 155);
+  --success-soft: oklch(0.965 0.03 155);
+  --success-border: oklch(0.86 0.07 155);
+  --warning: oklch(0.5 0.11 62);
+  --warning-soft: oklch(0.972 0.04 85);
+  --warning-border: oklch(0.87 0.09 80);
+  --danger: oklch(0.52 0.19 25);
+  --danger-soft: oklch(0.966 0.02 25);
+  --danger-border: oklch(0.86 0.07 25);
+  --info: oklch(0.5 0.13 245);
+  --info-soft: oklch(0.966 0.02 245);
+  --info-border: oklch(0.86 0.06 245);
+
+  /* capacity series: distinct in hue and lightness so they also read in greyscale */
+  --chart-committed: oklch(0.5 0.19 266);
+  --chart-reserved: oklch(0.72 0.12 266);
+  --chart-spare: oklch(0.62 0.12 160);
+  --chart-shortfall: oklch(0.56 0.19 25);
+
+  --ring: oklch(0.55 0.19 266);
+  --overlay: oklch(0.2 0.02 264 / 0.45);
+  --shadow-sm: 0 1px 2px 0 oklch(0.2 0.02 264 / 0.05);
+  --shadow-md: 0 1px 2px 0 oklch(0.2 0.02 264 / 0.04), 0 4px 12px -2px oklch(0.2 0.02 264 / 0.08);
+  --shadow-lg: 0 2px 4px 0 oklch(0.2 0.02 264 / 0.04), 0 16px 40px -8px oklch(0.2 0.02 264 / 0.18);
 }
 
 .dark {
-  --background: oklch(0.17 0.012 260);
-  --surface: oklch(0.21 0.014 260);
-  --surface-2: oklch(0.25 0.015 260);
-  --foreground: oklch(0.94 0.008 250);
-  --muted: oklch(0.7 0.015 260);
-  --border: oklch(0.32 0.015 260);
-  --primary: oklch(0.68 0.15 265);
-  --primary-foreground: oklch(0.16 0.02 265);
-  --success: oklch(0.72 0.14 155);
-  --success-soft: oklch(0.3 0.05 155);
-  --warning: oklch(0.8 0.13 80);
-  --warning-soft: oklch(0.32 0.05 80);
-  --danger: oklch(0.7 0.17 25);
-  --danger-soft: oklch(0.32 0.06 25);
-  --info-soft: oklch(0.3 0.05 265);
-  --ring: oklch(0.7 0.15 265);
+  --background: oklch(0.155 0.008 264);
+  --surface: oklch(0.19 0.009 264);
+  --surface-2: oklch(0.215 0.01 264);
+  --surface-3: oklch(0.255 0.012 264);
+  --foreground: oklch(0.95 0.004 264);
+  --muted: oklch(0.72 0.012 264);
+  --subtle: oklch(0.6 0.012 264);
+  --border: oklch(0.28 0.01 264);
+  --border-strong: oklch(0.36 0.012 264);
+
+  --primary: oklch(0.7 0.14 266);
+  --primary-hover: oklch(0.76 0.12 266);
+  --primary-foreground: oklch(0.16 0.02 266);
+  --primary-soft: oklch(0.27 0.05 266);
+
+  --success: oklch(0.78 0.13 155);
+  --success-soft: oklch(0.25 0.04 155);
+  --success-border: oklch(0.38 0.07 155);
+  --warning: oklch(0.83 0.12 80);
+  --warning-soft: oklch(0.26 0.04 80);
+  --warning-border: oklch(0.4 0.07 80);
+  --danger: oklch(0.75 0.15 25);
+  --danger-soft: oklch(0.26 0.05 25);
+  --danger-border: oklch(0.4 0.09 25);
+  --info: oklch(0.77 0.11 245);
+  --info-soft: oklch(0.26 0.04 245);
+  --info-border: oklch(0.4 0.07 245);
+
+  --chart-committed: oklch(0.68 0.15 266);
+  --chart-reserved: oklch(0.5 0.1 266);
+  --chart-spare: oklch(0.72 0.12 160);
+  --chart-shortfall: oklch(0.7 0.16 25);
+
+  --ring: oklch(0.72 0.14 266);
+  --overlay: oklch(0.05 0 0 / 0.6);
+  --shadow-sm: 0 1px 2px 0 oklch(0 0 0 / 0.3);
+  --shadow-md: 0 1px 2px 0 oklch(0 0 0 / 0.3), 0 4px 12px -2px oklch(0 0 0 / 0.35);
+  --shadow-lg: 0 2px 4px 0 oklch(0 0 0 / 0.3), 0 16px 40px -8px oklch(0 0 0 / 0.55);
 }
 
 @theme inline {
   --color-background: var(--background);
   --color-surface: var(--surface);
   --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
   --color-foreground: var(--foreground);
   --color-muted: var(--muted);
+  --color-subtle: var(--subtle);
   --color-border: var(--border);
+  --color-border-strong: var(--border-strong);
   --color-primary: var(--primary);
+  --color-primary-hover: var(--primary-hover);
   --color-primary-foreground: var(--primary-foreground);
+  --color-primary-soft: var(--primary-soft);
   --color-success: var(--success);
   --color-success-soft: var(--success-soft);
+  --color-success-border: var(--success-border);
   --color-warning: var(--warning);
   --color-warning-soft: var(--warning-soft);
+  --color-warning-border: var(--warning-border);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
+  --color-danger-border: var(--danger-border);
+  --color-info: var(--info);
   --color-info-soft: var(--info-soft);
+  --color-info-border: var(--info-border);
+  --color-chart-committed: var(--chart-committed);
+  --color-chart-reserved: var(--chart-reserved);
+  --color-chart-spare: var(--chart-spare);
+  --color-chart-shortfall: var(--chart-shortfall);
   --color-ring: var(--ring);
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --color-overlay: var(--overlay);
+  --shadow-xs: var(--shadow-sm);
+  --shadow-card: var(--shadow-md);
+  --shadow-pop: var(--shadow-lg);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --radius-sm: 0.375rem;
+  --radius-md: 0.5rem;
+  --radius-lg: 0.625rem;
+  --radius-xl: 0.75rem;
 }
 
-html { color-scheme: light; }
+html { color-scheme: light; -webkit-text-size-adjust: 100%; }
 html.dark { color-scheme: dark; }
-body { background: var(--background); color: var(--foreground); }
-*:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; }
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-feature-settings: "cv11", "ss01";
+  text-rendering: optimizeLegibility;
+}
+
+/* One focus style everywhere: visible on keyboard focus only, offset so it never hides the control's own border. */
+*:focus-visible { outline: 2px solid var(--ring); outline-offset: 2px; border-radius: 4px; }
+input:focus-visible, textarea:focus-visible, select:focus-visible { outline-offset: 0; }
+
+::selection { background: color-mix(in oklch, var(--primary) 22%, transparent); }
+
+/* Headings: tight, confident, one scale. Pages use PageHeader (h1) and SectionHeader (h2). */
+h1, h2, h3 { letter-spacing: -0.011em; text-wrap: balance; }
+
+/* Numbers that people compare (earnings, hours, scores, counts) line up. */
+.tnum { font-variant-numeric: tabular-nums; }
+
+/* Thin, theme-aware scrollbars for side navigation and panels. */
+.scroll-thin { scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
+}
