@@ -114,6 +114,25 @@ entered them to approve.
    answer in writing or record audio, submit. Back in ops, *Suggest scores* (written answers only, four separate
    dimensions; fixture mode gives none), then record the decision with a reason.
 
+7. **Assessment declarations and drafts.** Start any published assessment as an expert: answers save to the server as
+   you type (resume on another device), and **Review and submit** opens a confirm step with the required declarations
+   (independent work, confidentiality, any project ones). Submitting without them, or pasting something that looks like
+   an IBAN, card number or ID-document number, is blocked with a finding that names the policy, version and field, and
+   your answers are kept.
+8. **Proposals (separate from qualification).** Sign in as `grace.mwangi@example.com` → *Proposals* → *Lexicon legal
+   briefs*. The two-step form is prefilled from her profile, drafts save on the server, and she may have at most two open
+   proposals. Opening *Help* while drafting shows the assistant restricted to process questions. *Ops → Proposals* decides
+   a proposal; approval never grants a qualification.
+9. **Submission integrity.** *Ops → Integrity review* lists a seeded **similar answers** signal between Maya's and Priya's
+   Lexicon proposals. Ops can add notes, suggest follow-up questions (fixture or Haiku 5.5; ops review them before
+   sending), share the signal with the expert, and record a decision with a reason. The expert answers under *Reviews of
+   my work*. Nothing is penalised automatically and there is no overall integrity score.
+10. **Compliance.** *Ops → Compliance* shows the platform-mandatory policies, the integration boundaries (Ashby, Deel and
+    the AI-content detector are disabled) and the ops compliance assistant. Each project has a *Compliance policy* tab
+    (versioned; cannot weaken platform rules) and a *Proposal forms* tab. The invite modal sets the pay calculation
+    (hourly, per accepted task, fixed); hourly records imported from the task platform show **Hours unverified** until
+    finance confirms them.
+
 Other seeded states to show: a written clinical answer waiting for manual grading (*Assessment reviews*), an expert auto-rejected
 after using both quiz attempts, an offer not yet accepted, an ID awaiting verification, an unsigned MSA, an unconfirmed profile.
 
@@ -139,6 +158,12 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
   grant access, attribution, Project Hub audiences, assistant restricted mode and prompt-injection handling, four-eyes
   approvals, rate snapshots, currencies kept apart, mock-provider idempotency, and interview evaluation (text only,
   unverified evidence dropped, simulated transcripts skipped).
+- **Refinement tests** (`test_invariants.py`, `test_compliance_integrity.py`) cover the four assessment invariants
+  (see [docs/INVARIANTS.md](docs/INVARIANTS.md)), required declarations, permitted tools, sensitive-data blocking with
+  input preserved, project policies that try to weaken platform rules, onboarding and staffing checks, duplicate files,
+  the fixture detector, similarity, the form schema (no code or expressions), the proposal flow and open limit, role
+  qualification, assistant restrictions across sessions, the ops assistant, and fixed, on-acceptance and unverified-hours
+  payments.
 
 **Latest results** (6 December 2026, cloud sandbox, fixture AI): backend `pytest` 114 passed; web `npm run lint`
 (typegen + `tsc`) clean; `npm run build` succeeded; Playwright 4 of 4 passed on a freshly reset and seeded stack
@@ -236,6 +261,9 @@ docker-compose.yml  Postgres+pgvector, MinIO, ElasticMQ, api, worker, web
   subject-access export, and LinkedIn, Ashby or agency integrations (links and attribution only). See
   [docs/COMPLIANCE.md](docs/COMPLIANCE.md) for the compliance gaps. Payments are recorded, never executed, and no bank
   details are stored.
+- **Integrations are boundaries only.** Ashby (recruiting sync), Deel (onboarding) and Pangram (AI-content detection)
+  have disabled adapters and documented contracts; nothing calls them. Similarity is word-overlap only, so paraphrase is
+  not caught. Category quotas are enforced per form; sections inside assessments are not multi-step yet.
 - **Identity checks are manual** (ops views the document); no KYC provider. E-signature is a typed-name signature with consent,
   version and hash recorded, not a qualified e-signature provider.
 - **Email/SES is not wired**; notifications are in-app (bell) only.

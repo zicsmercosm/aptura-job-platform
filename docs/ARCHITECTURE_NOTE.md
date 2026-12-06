@@ -62,7 +62,7 @@ on the ops dashboard with a retry button.
 | `.env` | Secrets Manager / SSM Parameter Store, task IAM roles instead of keys |
 | Logs | CloudWatch Logs; EventBridge Scheduler for periodic jobs (offer expiry, profile refresh) |
 
-## Data model (58 tables)
+## Data model (63 tables)
 
 ```mermaid
 erDiagram
@@ -132,7 +132,7 @@ Key decisions:
 
 ## Final-product modules
 
-Added in the final PR, each as its own module under `backend/app/modules` with an additive migration (`0003` to `0008`):
+Added in the final PR, each as its own module under `backend/app/modules` with an additive migration (`0003` to `0009`):
 
 | Module | What it owns | Key rules |
 |---|---|---|
@@ -142,6 +142,9 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 | `hub`, `assistant`, `expert_dashboard` | Project Hub resources, the support assistant, the expert home summary | Hub access by membership and audience; assistant over allowlisted read-only functions ([ADR 0004](adr/0004-read-only-support-assistant.md)) |
 | `earnings` | Work records, payouts, performance feedback, payment policy per project, `TaskPlatformProvider` | Four-eyes approval, rate snapshots, per-currency totals, simulated data labelled ([ADR 0005](adr/0005-earnings-and-mock-task-platform.md)) |
 | `interviews` | Templates, sessions, written and recorded answers, AI suggestions, human decisions | Text-only AI evaluation on separate dimensions, no voice inference ([ADR 0006](adr/0006-reduced-scope-async-interviewer.md)) |
+| `compliance` (policy service) | Platform-mandatory policies, versioned project policies, recorded declarations, dry-run checks, integration status | One hierarchy (platform > project > assessment > proposal); a lower level cannot weaken a protected rule; outcomes allowed / warning / human_review / blocked with structured findings ([ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md)) |
+| `proposals` | Versioned proposal forms (steps, roles, categories, limits, declarations), server-side drafts, profile prefill, ops decisions | Two open proposals per expert per form by default; approving a proposal never awards a qualification ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)) |
+| `integrity` | Submission signals (duplicate files, similar answers, profile inconsistency, detector), reviewer notes, follow-ups, expert responses, decisions | Signals are evidence for a person, never a score; no automatic penalty; detector disabled by default |
 | `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
 
 The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
@@ -182,6 +185,10 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   completed project. An expert removed from one project usually keeps their accepted offer and so stays internal; that
   is intended, since removal is about one project, not the platform relationship.
 
+- **Similarity** is 5-word shingle overlap, so paraphrased copying is not caught; embedding similarity is deferred.
+- **Ashby, Deel and Pangram** are disabled adapters only. The local identity check and typed-name signature are not Deel.
+- **Task-platform hours** are treated as unverified; finance must confirm them before approving an hourly record.
+
 ## Migrations
 
 - `0001` initial schema.
@@ -191,6 +198,10 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
 - `0003` to `0008` (final product, all additive): assessment intelligence and compliance, workforce, sourcing (existing
   jobs stay public; existing applications are attributed as inbound), Project Hub, earnings (existing projects default to
   weekly payment) and interviews.
+- `0009` (refinement, additive and reversible): `project_policies`, `submission_declarations`, `submission_signals`,
+  `proposal_forms`, `proposals`, `assessment_attempts.draft_saved_at`; widens `payouts.period_key` to 64 characters and
+  lets `projects.payment_frequency` be `on_acceptance`. Existing projects have no project policy (platform rules apply) and
+  existing attempts have no declarations recorded.
 
 ## Next steps (ordered backlog, one PR each)
 
