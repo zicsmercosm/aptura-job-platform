@@ -31,9 +31,11 @@ def _start_lease(event_id: uuid.UUID) -> int | None:
     this delivery must not run: no outbox row (e.g. after a reset), already processed, or another delivery
     already holds the lease (a duplicate SQS message) or the event was taken back by stale recovery."""
     with SessionLocal() as db:
-        ev = get_locked(db, OutboxEvent, event_id)
+        # skip_locked: if a handler holds the row, this delivery is a duplicate; drop it at once instead of
+        # waiting behind a slow AI call (and stalling the rest of this consumer's batch).
+        ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
         if ev is None:
-            log.warning("ignoring delivery %s with no outbox row (e.g. after a reset)", event_id)
+            log.info("ignoring delivery %s: no outbox row (e.g. after a reset) or another delivery holds it", event_id)
             return None
         if ev.status != "dispatched" or db.get(ProcessedEvent, event_id):
             log.info("skipping delivery %s: event is %s", event_id, ev.status)
@@ -54,7 +56,7 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
             # Hold the outbox row lock for the whole handler transaction. Every path that touches an event locks
             # the outbox row before any domain row, so the stale sweep and a live handler can't deadlock; the
             # sweep skips locked rows, so a handler that is still alive is never reclaimed under it.
-            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update()
+            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True)
                            .execution_options(populate_existing=True))
             if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
                 log.warning("discarding delivery of %s: lease superseded", event_id)
