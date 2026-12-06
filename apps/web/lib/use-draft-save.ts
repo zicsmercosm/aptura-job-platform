@@ -39,6 +39,7 @@ export function useDraftSave<T>(url: string, value: T, enabled: boolean, dirty: 
     if (!alive.current) return;
     if (inFlight.current) { pending.current = true; return; }
     const snapshot = reader.current ? reader.current() : latest.current;
+    const sent = latest.current;  // the editor's value at send time: only a later edit triggers a follow-up save
     pending.current = false;
     if (snapshot === null) return;  // everything was acknowledged meanwhile
     inFlight.current = true;
@@ -53,7 +54,7 @@ export function useDraftSave<T>(url: string, value: T, enabled: boolean, dirty: 
         inFlight.current = false;
         if (!alive.current) return;  // an abandoned editor never sends again
         setSaving(false);
-        if (pending.current || latest.current !== snapshot) flush();
+        if (pending.current || latest.current !== sent) flush();  // a failed save waits for an edit or retry()
       });
   }, [url]);
 

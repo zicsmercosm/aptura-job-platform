@@ -295,10 +295,15 @@ def membership_credit(db: Session, membership) -> dict:
     ops user who sent the project invitation is credited. An application made after the membership never replaces it."""
     from app.modules.auth.models import User
 
-    row = db.execute(select(Attribution, Job).join(Job, Job.id == Attribution.job_id).where(
+    from app.modules.applications.models import Application
+
+    # Event times from the application clock, not transaction-start defaults: an application submitted while the
+    # invitation request was running still counts as before it.
+    invited_at = membership.invited_at or membership.created_at
+    row = db.execute(select(Attribution, Job).join(Job, Job.id == Attribution.job_id)
+        .join(Application, Application.id == Attribution.application_id).where(
         Attribution.expert_id == membership.expert_id, Job.project_id == membership.project_id,
-        Attribution.application_id.is_not(None), Attribution.created_at <= membership.created_at)
-        .order_by(Attribution.created_at).limit(1)).first()
+        Application.submitted_at <= invited_at).order_by(Application.submitted_at).limit(1)).first()
     if row is not None:
         a, _job = row
         out = {"channel": a.channel, "via": "application", "credited_to": None}

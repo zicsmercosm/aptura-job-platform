@@ -4,7 +4,7 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { Breakdown, hrs, sourceLabel, type Capacity } from "@/components/availability";
 import { Badge, Button, Card, Empty, Field, Input, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
-import { ApiError, api, post } from "@/lib/api";
+import { ApiError, api, post, type Finding } from "@/lib/api";
 
 type Req = {
   id: string; week_start: string; mode: "incremental" | "target"; required_minutes: number; project_allocated_minutes: number;
@@ -79,6 +79,8 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
   // Per expert: the violation ids shown with the review request (the reason covers exactly these), or absent.
   const [needsReason, setNeedsReason] = useState<Record<string, string[]>>({});
   const [reasons, setReasons] = useState<Record<string, string>>({});
+  // The findings the reason attests to, shown beside it so the reviewer sees exactly what they are confirming.
+  const [reviewOf, setReviewOf] = useState<Record<string, Finding[]>>({});
   const offer = useMutation({
     mutationFn: (b: { expert_id: string; hours: number; review_reason?: string; reviewed_violation_ids?: string[] }) => post(`/ops/staffing-requests/${id}/offers`, b),
     onSuccess: () => { refresh(); toast.success("Offer sent; capacity reserved until it's answered or expires"); },
@@ -89,6 +91,7 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
         // A refusal for findings the reason didn't cover clears it: ops must write (or re-confirm) a reason for these.
         if (vars.review_reason) setReasons((r) => ({ ...r, [vars.expert_id]: "" }));
         setNeedsReason((m) => ({ ...m, [vars.expert_id]: refs }));
+        setReviewOf((m) => ({ ...m, [vars.expert_id]: review }));
       }
       err(e);
     },
@@ -108,6 +111,13 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
             <div className="mb-2 flex flex-wrap items-center gap-2"><span className="font-medium">{c.name}</span><Badge tone={c.capacity.confirmed ? "success" : "warning"}>{sourceLabel(c.capacity.source)}</Badge>
               {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</div>
             <Breakdown c={c.capacity} />
+            {isOpen && reviewOf[c.expert_id] && (
+              <ul className="mt-2 space-y-1 rounded-md border border-warning/40 p-2 text-xs" aria-label={`Findings to review for ${c.name}`}>
+                {reviewOf[c.expert_id].map((f) => (
+                  <li key={f.code}><span className="font-medium">{f.explanation}</span>{f.refs?.length ? ` (${f.refs.length} record${f.refs.length > 1 ? "s" : ""}: open the expert's integrity history before confirming)` : ""} {f.resolution}</li>
+                ))}
+              </ul>
+            )}
             {isOpen && (
               <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Input type="number" min={0.5} step={0.5} className="w-24" placeholder="hours" value={hours[c.expert_id] ?? ""} onChange={(e) => setHours({ ...hours, [c.expert_id]: e.target.value })} />

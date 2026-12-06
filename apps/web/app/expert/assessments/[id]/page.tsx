@@ -70,6 +70,8 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   // Questions edited here since the server last acknowledged them. Recovery is decided by these, never by comparing
   // clocks, and autosave sends only these, so a stale tab can't overwrite answers it never touched.
   const edited = useRef<Set<string>>(new Set());
+  // Questions this tab has edited at all (even once saved): another tab's idle record never overrides them.
+  const touched = useRef<Set<string>>(new Set());
   const [recovered, setRecovered] = useState(false);
   type Local = { answers: Record<string, string | string[]>; edited: string[]; at: number };
   const persist = useCallback((current: Record<string, string | string[]>) => {
@@ -137,17 +139,22 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     const t = setInterval(() => {
       const adopted: Record<string, string | string[]> = {};
       const keys: string[] = [];
+      const idle: Local[] = [];
       for (let i = 0; i < localStorage.length; i++) {
         const key = localStorage.key(i);
         if (!key || !key.startsWith(prefix) || key === prefix + "tab" || key === tabKey.current) continue;
         try {
           const rec = JSON.parse(localStorage.getItem(key) ?? "null") as Local | null;
           if (!rec || !Array.isArray(rec.edited) || !rec.answers || Date.now() - (rec.at ?? 0) <= STALE_MS) continue;
-          for (const q of rec.edited) if (rec.answers[q] !== undefined && !edited.current.has(q)) adopted[q] = rec.answers[q];
+          idle.push(rec);
           keys.push(key);
         } catch { /* ignore a corrupt record */ }
       }
       if (!keys.length) return;
+      idle.sort((x, y) => (x.at ?? 0) - (y.at ?? 0));  // oldest first, so the newest unsaved answer wins
+      for (const rec of idle) for (const q of rec.edited) {
+        if (rec.answers[q] !== undefined && !edited.current.has(q) && !touched.current.has(q)) adopted[q] = rec.answers[q];
+      }
       for (const q of Object.keys(adopted)) edited.current.add(q);
       const next = { ...latestAnswers.current, ...adopted };
       persist(next);  // copied into this tab's record before the idle records are removed
@@ -185,7 +192,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
 
   if (isLoading) return <Spinner />;
   if (!a) return <ErrorBox error={error} />;
-  const set = (qid: string, v: string | string[]) => { edited.current.add(qid); setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
+  const set = (qid: string, v: string | string[]) => { edited.current.add(qid); touched.current.add(qid); setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
   const answered = a.questions.filter((q) => { const v = answers[q.id]; return Array.isArray(v) ? v.length > 0 : !!v?.toString().trim(); }).length;
 
   if (a.status !== "in_progress") {
