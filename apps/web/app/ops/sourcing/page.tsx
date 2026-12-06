@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { FunnelTable, LinkList, type Funnel, type LinkRow } from "@/components/sourcing-panel";
-import { Button, Card, Field, Input, PageHeader, Select, Spinner } from "@/components/ui";
+import { Button, Card, ErrorBox, Field, Input, PageHeader, Select, Spinner } from "@/components/ui";
 import { api, post } from "@/lib/api";
 
 export default function SourcingPage() {
@@ -19,7 +19,7 @@ export default function SourcingPage() {
   return (
     <>
       <PageHeader title="Sourcing" subtitle="Where experts come from: inbound, outbound invitations, referrals and agencies. No external ATS or agency integration." />
-      {q.isLoading || !q.data ? <Spinner /> : (
+      {q.isError ? <ErrorBox error={q.error} /> : q.isLoading || !q.data ? <Spinner /> : (
         <div className="space-y-6">
           <Card><p className="mb-2 font-semibold">All jobs</p><FunnelTable f={q.data.funnel} /></Card>
           <Card className="space-y-3">

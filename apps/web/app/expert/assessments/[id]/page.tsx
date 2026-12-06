@@ -2,15 +2,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { use, useEffect, useMemo, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useState } from "react";
 import { Badge, Button, Card, ErrorBox, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 
-function FileAnswer({ attemptId, q, files, onUploaded }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void }) {
+function FileAnswer({ attemptId, q, files, onUploaded, onBusy }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void; onBusy: (id: string, busy: boolean) => void }) {
   const up = useMutation({
     mutationFn: (file: File) => { const form = new FormData(); form.append("question_id", q.id); form.append("file", file); return api<FileRef>(`/me/attempts/${attemptId}/files`, { method: "POST", form }); },
     onSuccess: onUploaded,
   });
+  useEffect(() => onBusy(q.id, up.isPending), [q.id, up.isPending, onBusy]);  // submit waits for a replacement upload
   const mine = files.filter((f) => f.question_id === q.id);
   return (
     <div className="space-y-2 text-sm">
@@ -56,6 +57,9 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   });
   const storageKey = `attempt-${id}`;
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
+  const onBusy = useCallback((qid: string, b: boolean) => setUploading((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
+  const anyUploading = Object.values(uploading).some(Boolean);
   useEffect(() => {
     if (!a) return;
     const saved = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
@@ -115,7 +119,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
               <legend className="mb-3 font-medium"><span className="text-muted">{i + 1}.</span> {q.prompt}{q.required && <span className="text-danger"> *</span>}</legend>
               {q.type === "numeric" && <Input type="number" step="any" aria-label={`Answer to question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
               {q.type === "url" && <Input type="url" placeholder="https://" aria-label={`Link for question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
-              {q.type === "file" && <FileAnswer attemptId={a.id} q={q} files={a.files} onUploaded={(f) => { qc.setQueryData(["attempt", id], { ...a, files: [...a.files, f] }); set(q.id, f.id); }} />}
+              {q.type === "file" && <FileAnswer attemptId={a.id} q={q} files={a.files} onUploaded={(f) => { qc.setQueryData(["attempt", id], { ...a, files: [...a.files, f] }); set(q.id, f.id); }} onBusy={onBusy} />}
               {q.type === "mcq" && q.options?.map((o) => (
                 <label key={o.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-surface-2">
                   <input type="radio" name={q.id} value={o.id} checked={answers[q.id] === o.id} onChange={() => set(q.id, o.id)} />
@@ -148,7 +152,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         <ErrorBox error={submit.error} />
         <div className="flex items-center justify-between">
           <p className="text-sm text-muted">{answered} of {a.questions.length} answered · answers are saved on this device</p>
-          <Button type="submit" loading={submit.isPending}>Submit answers</Button>
+          <Button type="submit" loading={submit.isPending} disabled={anyUploading} title={anyUploading ? "Wait for the upload to finish" : undefined}>Submit answers</Button>
         </div>
       </form>
     </>

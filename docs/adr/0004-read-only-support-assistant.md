@@ -14,7 +14,7 @@ Project Hub text or CVs, or help during an assessment.
   page and question keywords. Each takes the expert resolved from the session and returns a small snapshot of that
   expert's own records, without contact details, ID documents, banking data, ops notes, AI analyses or answer keys.
 - The system prompt treats all context as data; answers must cite the snippet ids they used, links are kept only when
-  they match an allowlisted in-app route, and every answer offers a person (Support). No transcript is stored.
+  they match an allowlisted in-app route or a URL in a Project Hub resource the answer cites, and every answer offers a person (Support). No transcript is stored.
 - While an assessment attempt is in progress, the assistant runs in **restricted mode**: help topics only.
 - Fixture mode answers from the same snippets with a template and is labelled as such.
 

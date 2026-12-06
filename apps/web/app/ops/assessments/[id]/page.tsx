@@ -17,21 +17,28 @@ type Version = {
 type Detail = { id: string; name: string; description: string; kind: string; skill_tags: string[]; versions_full: Version[] };
 type TalentRow = { id: string; full_name: string; headline: string | null };
 
-function DraftEditor({ v, onSaved }: { v: Version; onSaved: () => void }) {
+function DraftEditor({ v, onSaved, onDirtyChange }: { v: Version; onSaved: () => void; onDirtyChange: (dirty: boolean) => void }) {
   const [form, setForm] = useState({ instructions: v.instructions, deliverables: v.deliverables.join("\n"), passing_score: v.passing_score,
     max_attempts: v.max_attempts, validity_days: v.validity_days, time_limit_minutes: v.time_limit_minutes ?? "",
     permitted_tools: v.policy.permitted_tools ?? "", confidentiality: v.policy.confidentiality ?? "", adjustments: v.policy.adjustments ?? "" });
   const [qs, setQs] = useState<EditQ[]>(v.questions.map(normaliseQ));
   useEffect(() => setQs(v.questions.map(normaliseQ)), [v.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
-    mutationFn: () => put(`/ops/assessment-versions/${v.id}`, {
+    mutationFn: (_snap: string) => put(`/ops/assessment-versions/${v.id}`, {
       instructions: form.instructions, deliverables: form.deliverables.split("\n").map((d) => d.trim()).filter(Boolean),
       policy: { permitted_tools: form.permitted_tools, confidentiality: form.confidentiality, adjustments: form.adjustments },
       passing_score: Number(form.passing_score), max_attempts: Number(form.max_attempts), validity_days: Number(form.validity_days),
       time_limit_minutes: form.time_limit_minutes ? Number(form.time_limit_minutes) : null, auto_decide: v.auto_decide, questions: toPayload(qs),
     }),
-    onSuccess: onSaved,
+    onSuccess: (_d, snap) => { setBaseline(snap); onSaved(); },  // the state that was sent, not later edits
   });
+  // Unsaved edits (or a save in flight) block publishing, so a version is never published without what's on screen.
+  const snapshot = JSON.stringify({ form, qs });
+  const [baseline, setBaseline] = useState(snapshot);
+  useEffect(() => setBaseline(JSON.stringify({ form, qs: v.questions.map(normaliseQ) })), [v.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const dirty = snapshot !== baseline || save.isPending;
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
   return (
     <div className="space-y-4">
       <Card className="space-y-3">
@@ -50,7 +57,7 @@ function DraftEditor({ v, onSaved }: { v: Version; onSaved: () => void }) {
       </Card>
       <QuestionEditor qs={qs} onChange={setQs} />
       <ErrorBox error={save.error} />
-      <Button loading={save.isPending} onClick={() => save.mutate()}>Save draft</Button>
+      <Button loading={save.isPending} onClick={() => save.mutate(snapshot)}>Save draft</Button>
       {save.isSuccess && <span className="ml-3 text-sm text-success">Saved</span>}
     </div>
   );
@@ -62,6 +69,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
   const { data, isLoading, error } = useQuery({ queryKey: ["assessment", id], queryFn: () => api<Detail>(`/ops/assessments/${id}`) });
   const refresh = () => { qc.invalidateQueries({ queryKey: ["assessment", id] }); qc.invalidateQueries({ queryKey: ["assessments"] }); };
   const [vIdx, setVIdx] = useState<number | null>(null);
+  const [editorDirty, setEditorDirty] = useState(false);
   const [q, setQ] = useState("");
   const talent = useQuery({ queryKey: ["pilot-search", q], queryFn: () => api<TalentRow[]>(`/ops/talent?q=${encodeURIComponent(q)}`), enabled: q.length > 1 });
   const v = data ? data.versions_full[vIdx ?? data.versions_full.length - 1] : undefined;
@@ -88,7 +96,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
           <Select aria-label="Version" value={data.versions_full.indexOf(v)} onChange={(e) => setVIdx(Number(e.target.value))}>
             {data.versions_full.map((x, i) => <option key={x.id} value={i}>v{x.version} · {x.status}</option>)}
           </Select>
-          {draft ? <Button loading={publish.isPending} onClick={() => publish.mutate()}><CheckCircle2 className="size-4" /> Approve and publish</Button>
+          {draft ? <Button loading={publish.isPending} disabled={editorDirty} title={editorDirty ? "Save the draft first" : undefined} onClick={() => publish.mutate()}><CheckCircle2 className="size-4" /> {editorDirty ? "Save before publishing" : "Approve and publish"}</Button>
             : !data.versions_full.some((x) => x.status === "draft") && <Button variant="secondary" loading={newDraft.isPending} onClick={() => newDraft.mutate()}>New draft version</Button>}
         </div>} />
       <ErrorBox error={publish.error ?? newDraft.error} />
@@ -98,7 +106,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
         {!!v.generation?.dropped_questions && <Badge tone="warning">{v.generation.dropped_questions} invalid AI question(s) dropped</Badge>}
         {data.skill_tags.map((t) => <Badge key={t}>{t}</Badge>)}
       </div>
-      {draft ? <DraftEditor key={v.id} v={v} onSaved={refresh} /> : (
+      {draft ? <DraftEditor key={v.id} v={v} onSaved={refresh} onDirtyChange={setEditorDirty} /> : (
         <Card className="space-y-3 text-sm">
           <p className="whitespace-pre-wrap">{v.instructions}</p>
           {v.deliverables.length > 0 && <p><span className="font-medium">Deliverables:</span> {v.deliverables.join("; ")}</p>}

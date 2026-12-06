@@ -21,7 +21,8 @@ processor agreements still have to be settled by Aptura's privacy and legal owne
 |---|---|---|
 | Accept or reject an application | Ops | Nothing; AI output is shown as a labelled suggestion |
 | Written assessment answer | Ops reviewer (AI score is a suggestion; auto-pass only on objective questions) | Suggest a score and rubric evidence |
-| Uploaded files, URLs, numeric deliverables | Ops reviewer, always | Nothing; files are never sent to a model |
+| Uploaded files and URL deliverables | Ops reviewer, always | Nothing; files are never sent to a model |
+| Numeric answers | Scored against the ops-set key and tolerance; ops review the attempt | Nothing |
 | Interview outcome | Ops reviewer, with a written reason | Suggest scores on four separate dimensions from **written** answers |
 | Assignment and staffing | Ops (409 with `blocked_by` when rules fail) | Nothing |
 | Work records and payouts | Two different ops users (four-eyes) | Nothing |
@@ -49,7 +50,8 @@ Further rules enforced in code:
 - The expert is always resolved from the session. No endpoint or model output can name another expert id; the
   assistant's request schema rejects unknown fields.
 - The assistant has no database access of its own: it can only receive the output of the allowlisted functions. Links in
-  its answers are stripped unless they point to an allowlisted in-app route, it cites its sources, offers a person on
+  its answers are stripped unless they point to an allowlisted in-app route or appear in a Project Hub resource it
+  cited, it cites its sources, offers a person on
   every answer, is rate limited (30 questions per 10 minutes), does not store transcripts, and switches to a restricted
   mode (help topics only, no answers about content) while the expert has an assessment in progress.
 - Model answers are validated against a strict schema; evidence quotes that do not appear in the source text are dropped.
@@ -69,7 +71,8 @@ Further rules enforced in code:
 ## Files and uploads
 
 - Type is checked against both the extension and the content (magic bytes for PDF, PNG, JPEG, Office files and ZIP;
-  UTF-8 checks for text and code; WebM, WAV, MP3, M4A and Ogg headers for interview audio) with size caps; filenames are sanitised; downloads use `Content-Disposition: attachment` and `nosniff`.
+  UTF-8 checks for text and code; WebM, WAV, MP3, M4A and Ogg headers for interview audio) with size caps; filenames are sanitised; assessment, Project Hub and interview-audio downloads use `Content-Disposition: attachment` (with an RFC 5987
+  filename) and `nosniff`; CV previews for the owner and ops are served inline.
 - Identity documents are downloadable by ops only and are reviewed by a person (no KYC provider).
 - Work files uploaded for assessments are never sent to a model and are never auto-graded.
 

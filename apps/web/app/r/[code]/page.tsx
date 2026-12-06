@@ -31,7 +31,7 @@ export default function LinkLanding({ params }: { params: Promise<{ code: string
             {state === "sign_in" && <p>This opportunity is for existing Aptura experts. Sign in to see whether it&apos;s open to you.</p>}
             {state === "general" && <p>Welcome to Aptura. Create a profile once and use it for every role.</p>}
             <div className="flex justify-center gap-2">
-              {state === "sign_in" ? <LinkButton href="/login">Sign in</LinkButton> : <LinkButton href="/register">Create a profile</LinkButton>}
+              {state === "sign_in" ? <LinkButton href={`/login?next=${encodeURIComponent(`/r/${code}`)}`}>Sign in</LinkButton> : <LinkButton href="/register">Create a profile</LinkButton>}
               <LinkButton variant="secondary" href="/">Browse work</LinkButton>
             </div>
           </Card>

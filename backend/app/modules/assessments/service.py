@@ -1,4 +1,5 @@
 """Assessment engine: attempts, limits, grading and carry-over of valid passes."""
+import math
 import uuid
 from datetime import timedelta
 
@@ -329,11 +330,19 @@ def _validated_answers(db: Session, attempt: AssessmentAttempt, questions: list[
             continue
         if q["type"] == "numeric":
             try:
-                out[qid] = float(a)
+                val = float(a)
             except (TypeError, ValueError):
+                val = None
+            if val is None or not math.isfinite(val):
                 problems.append(f"{qid} must be a number")
+            else:
+                out[qid] = val
         elif q["type"] == "url":
-            u = urlparse(str(a).strip()) if isinstance(a, str) else None
+            try:
+                u = urlparse(str(a).strip()) if isinstance(a, str) else None
+                _ = u.port if u else None  # raises on a malformed port
+            except ValueError:
+                u = None
             if not (u and u.scheme in ("http", "https") and u.netloc and len(str(a)) <= MAX_URL_CHARS):
                 problems.append(f"{qid} must be an http(s) link")
             else:

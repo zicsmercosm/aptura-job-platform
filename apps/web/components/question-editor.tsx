@@ -6,7 +6,7 @@ export type QType = "mcq" | "multi_select" | "short_text" | "long_text" | "numer
 export type EditQ = {
   id: string; type: QType; prompt: string; points: number; required: boolean;
   options: { id: string; text: string }[]; correct: string[]; correct_value: number | null; tolerance: number;
-  allowed_types: string[]; rubric: { criterion: string; weight: number; guidance: string }[];
+  allowed_types: string[]; rubric: { criterion: string; weight: number; guidance: string }[]; max_words?: number | null;
 };
 
 const TYPES: [QType, string][] = [["mcq", "Single choice"], ["multi_select", "Multiple selection"], ["short_text", "Short text"],
@@ -21,15 +21,26 @@ export function normaliseQ(q: Partial<EditQ> & { id: string; type: QType; prompt
   return { points: 1, required: false, options: [], correct: [], correct_value: null, tolerance: 0, allowed_types: [], rubric: [], ...q } as EditQ;
 }
 
+/** First letter id (a, b, …, then o27, o28 …) not used by an existing option, so ids never collide. */
+function nextOptionId(options: { id: string }[]): string {
+  const used = new Set(options.map((o) => o.id));
+  for (let c = 0; c < 26; c++) { const id = String.fromCharCode(97 + c); if (!used.has(id)) return id; }
+  let n = options.length + 1;
+  while (used.has(`o${n}`)) n++;
+  return `o${n}`;
+}
+
 /** Payload the API validates: only the fields each type uses. */
 export function toPayload(qs: EditQ[]) {
   return qs.map((q, i) => ({
     id: `q${i + 1}`, type: q.type, prompt: q.prompt, points: Number(q.points) || 1, required: q.required,
     options: q.type === "mcq" || q.type === "multi_select" ? q.options : [],
     correct: q.type === "mcq" || q.type === "multi_select" ? q.correct : [],
-    correct_value: q.type === "numeric" ? Number(q.correct_value) : null, tolerance: q.type === "numeric" ? Number(q.tolerance) || 0 : 0,
+    // An empty key stays null (the API rejects it); an explicit 0 stays 0.
+    correct_value: q.type === "numeric" && q.correct_value !== null && q.correct_value !== undefined ? Number(q.correct_value) : null, tolerance: q.type === "numeric" ? Number(q.tolerance) || 0 : 0,
     allowed_types: q.type === "file" ? q.allowed_types : [],
     rubric: ["short_text", "long_text", "url", "file"].includes(q.type) ? q.rubric : [],
+    max_words: q.type === "short_text" || q.type === "long_text" ? q.max_words ?? null : null,
   }));
 }
 
@@ -56,7 +67,7 @@ export function QuestionEditor({ qs, onChange }: { qs: EditQ[]; onChange: (qs: E
                   <Input aria-label={`Option ${o.id}`} value={o.text} onChange={(e) => upd(i, { options: q.options.map((x, m) => (m === k ? { ...x, text: e.target.value } : x)) })} />
                 </div>
               ))}
-              <Button type="button" size="sm" variant="secondary" onClick={() => upd(i, { options: [...q.options, { id: String.fromCharCode(97 + q.options.length), text: "" }] })}><Plus className="size-4" /> Option</Button>
+              <Button type="button" size="sm" variant="secondary" onClick={() => upd(i, { options: [...q.options, { id: nextOptionId(q.options), text: "" }] })}><Plus className="size-4" /> Option</Button>
             </div>
           )}
           {q.type === "numeric" && (

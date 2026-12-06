@@ -6,6 +6,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import clock
+from app.core.db import get_locked
 from app.core.errors import DomainError, conflict, not_found
 from app.modules.audit import service as audit
 from app.modules.auth.models import User
@@ -26,10 +27,10 @@ def has_ack(db: Session, user_id: uuid.UUID, kind: str, version: str, subject_id
 def acknowledge(db: Session, user: User, kind: str, version: str, text: str, subject_id: uuid.UUID | None = None) -> None:
     if has_ack(db, user.id, kind, version, subject_id):
         return
-    db.add(Acknowledgement(user_id=user.id, kind=kind, version=version, subject_id=subject_id, text_sha256=sha(text),
-                           acknowledged_at=clock.now()))
     try:
-        with db.begin_nested():
+        with db.begin_nested():  # the row lives only inside the savepoint, so a duplicate leaves nothing pending
+            db.add(Acknowledgement(user_id=user.id, kind=kind, version=version, subject_id=subject_id, text_sha256=sha(text),
+                                   acknowledged_at=clock.now()))
             db.flush()
     except IntegrityError:
         pass  # a concurrent request recorded the same acknowledgement
@@ -71,7 +72,7 @@ def create_support_request(db: Session, expert, category: str, message: str, con
 def resolve_support_request(db: Session, request_id: uuid.UUID, resolution: str, actor: User) -> SupportRequest:
     from app.modules.experts.models import ExpertProfile
 
-    r = db.get(SupportRequest, request_id)
+    r = get_locked(db, SupportRequest, request_id)  # a concurrent resolution waits, then sees 'resolved'
     if r is None:
         raise not_found("Support request")
     if r.status == "resolved":

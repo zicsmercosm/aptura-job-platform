@@ -43,7 +43,7 @@ export function LinkList({ links, onDeactivate }: { links: LinkRow[]; onDeactiva
             {!l.active && <Badge tone="neutral">Inactive</Badge>}
             <span className="text-xs text-muted">{l.visits} visits · {l.signups} sign-ups · {l.applications} applications</span>
             <span className="ml-auto flex gap-1">
-              <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(url); toast.success("Link copied", { description: url }); }}><Copy className="size-3.5" /> Copy</Button>
+              <Button size="sm" variant="ghost" onClick={() => { navigator.clipboard?.writeText(url).then(() => toast.success("Link copied", { description: url }), () => toast.error("Couldn't copy: select the link and copy it manually", { description: url })) ?? toast.error("Copying isn't available here", { description: url }); }}><Copy className="size-3.5" /> Copy</Button>
               {l.active && onDeactivate && <Button size="sm" variant="ghost" onClick={() => onDeactivate(l.id)}>Deactivate</Button>}
             </span>
           </li>
@@ -81,7 +81,7 @@ export function SourcingPanel({ jobId, published }: { jobId: string; published: 
       <Card className="space-y-3">
         <p className="font-semibold">Invite experts</p>
         {!published && <p className="text-sm text-warning">Publish the job before inviting.</p>}
-        {sugg.isLoading ? <Spinner /> : !sugg.data?.length ? <p className="text-sm text-muted">No matching experts who haven&apos;t applied or been invited.</p> : (
+        {sugg.isLoading ? <Spinner /> : sugg.isError ? <p className="text-sm text-danger">Couldn&apos;t load suggestions. <button className="underline" onClick={() => sugg.refetch()}>Try again</button></p> : !sugg.data?.length ? <p className="text-sm text-muted">No matching experts who haven&apos;t applied or been invited.</p> : (
           <ul className="max-h-72 space-y-1 overflow-y-auto text-sm">
             {sugg.data.map((s) => (
               <li key={s.expert_id}><label className="flex items-start gap-2">

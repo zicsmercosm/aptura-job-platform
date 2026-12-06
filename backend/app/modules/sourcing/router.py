@@ -74,7 +74,8 @@ def job_funnel(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = 
 @router.get("/ops/sourcing")
 def sourcing_overview(_: User = Depends(require_ops), db: Session = Depends(get_db)):
     links = db.scalars(select(CampaignLink).order_by(CampaignLink.created_at.desc()).limit(200)).all()
-    return {"funnel": service.funnel(db), "links": [service.link_out(db, x) for x in links]}
+    stats = service.link_stats(db, [x.id for x in links])
+    return {"funnel": service.funnel(db), "links": [service.link_out(db, x, stats[x.id]) for x in links]}
 
 
 @router.get("/ops/campaign-links")
@@ -82,7 +83,9 @@ def list_links(job_id: uuid.UUID | None = None, _: User = Depends(require_ops), 
     stmt = select(CampaignLink).order_by(CampaignLink.created_at.desc())
     if job_id:
         stmt = stmt.where(CampaignLink.job_id == job_id)
-    return [service.link_out(db, x) for x in db.scalars(stmt).all()]
+    links = db.scalars(stmt.limit(500)).all()
+    stats = service.link_stats(db, [x.id for x in links])
+    return [service.link_out(db, x, stats[x.id]) for x in links]
 
 
 @router.post("/ops/campaign-links", status_code=201)

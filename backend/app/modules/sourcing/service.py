@@ -5,12 +5,13 @@ import secrets
 import uuid
 from datetime import datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.core.config import get_settings
+from app.core.db import get_locked
 from app.core.errors import DomainError, conflict, not_found
 from app.modules.applications.models import Application
 from app.modules.audit import service as audit
@@ -65,7 +66,7 @@ def invite(db: Session, job: Job, expert_ids: list[uuid.UUID], message: str, act
 
 
 def revoke(db: Session, invitation_id: uuid.UUID, actor: User) -> JobInvitation:
-    inv = db.get(JobInvitation, invitation_id)
+    inv = get_locked(db, JobInvitation, invitation_id)
     if inv is None:
         raise not_found("Invitation")
     if inv.status == "applied":
@@ -77,7 +78,7 @@ def revoke(db: Session, invitation_id: uuid.UUID, actor: User) -> JobInvitation:
 
 
 def decline(db: Session, expert: ExpertProfile, invitation_id: uuid.UUID) -> JobInvitation:
-    inv = db.get(JobInvitation, invitation_id)
+    inv = get_locked(db, JobInvitation, invitation_id)  # serialised with revoke: a revocation is never overwritten
     if inv is None or inv.expert_id != expert.id or inv.status == "revoked":
         raise not_found("Invitation")
     if inv.status == "applied":
@@ -89,10 +90,9 @@ def decline(db: Session, expert: ExpertProfile, invitation_id: uuid.UUID) -> Job
 def mark_viewed(db: Session, job: Job, expert_id: uuid.UUID | None) -> None:
     if expert_id is None:
         return
-    inv = db.scalar(select(JobInvitation).where(JobInvitation.job_id == job.id, JobInvitation.expert_id == expert_id,
-                                                JobInvitation.status == "sent"))
-    if inv is not None:
-        inv.status = "viewed"
+    # Conditional write: applies only while the row is still 'sent', so a concurrent revocation is never overwritten.
+    db.execute(update(JobInvitation).where(JobInvitation.job_id == job.id, JobInvitation.expert_id == expert_id,
+                                           JobInvitation.status == "sent").values(status="viewed"))
 
 
 def my_invitations(db: Session, expert: ExpertProfile) -> list[dict]:
@@ -128,7 +128,7 @@ def suggested_experts(db: Session, job: Job, limit: int = 20) -> list[dict]:
             continue
         out.append({"expert_id": str(e.id), "name": e.full_name, "headline": e.headline, "matched_skills": matched,
                     "missing_skills": sorted(wanted - set(matched)), "internal": access.is_internal(db, e.id)})
-    out.sort(key=lambda r: (-len(r["matched_skills"]), not r["internal"], r["name"]))
+    out.sort(key=lambda r: (-len(r["matched_skills"]), not r["internal"], r["expert_id"]))  # stable, name-independent
     return out[:limit]
 
 
@@ -253,8 +253,9 @@ def attribute_application(db: Session, expert: ExpertProfile, job: Job, applicat
     """Precedence: a live invitation (outbound) > a valid link for this job or a general link > the sign-up
     source > inbound. A self-referral counts as inbound. Decided once, server-side."""
     inv = db.scalar(select(JobInvitation).where(JobInvitation.job_id == job.id, JobInvitation.expert_id == expert.id,
-                                                JobInvitation.status.in_(("sent", "viewed"))))
+                                                JobInvitation.status.in_(("sent", "viewed"))).with_for_update())
     link = live_link(db, ref)
+    self_referral = bool(link and link.referrer_expert_id == expert.id)
     if link and link.job_id not in (None, job.id):
         link = None
     if link and link.referrer_expert_id == expert.id:
@@ -269,8 +270,9 @@ def attribute_application(db: Session, expert: ExpertProfile, job: Job, applicat
         channel, link = (signup.channel, db.get(CampaignLink, signup.link_id) if signup.link_id else None) if signup else ("inbound", None)
         if link and link.referrer_expert_id == expert.id:
             channel, link = "inbound", None
-    _record(db, expert.id, job.id, channel, link=link, invitation=inv, application_id=application.id,
-            note="first touch at sign-up" if inv is None and ref is None and link else None)
+    note = "self-referral counted as inbound" if self_referral and inv is None else (
+        "first touch at sign-up" if inv is None and ref is None and link else None)
+    _record(db, expert.id, job.id, channel, link=link, invitation=inv, application_id=application.id, note=note)
     return channel
 
 
@@ -313,12 +315,21 @@ def funnel(db: Session, job_id: uuid.UUID | None = None) -> dict:
             "note": "Visits are unique browsers per link per day. Applications without a link or invitation count as inbound."}
 
 
-def link_out(db: Session, link: CampaignLink) -> dict:
-    visits = db.scalar(select(func.count(LinkVisit.id)).where(LinkVisit.link_id == link.id)) or 0
-    apps = db.scalar(select(func.count(Attribution.id)).where(Attribution.link_id == link.id,
-                                                              Attribution.application_id.is_not(None))) or 0
-    signups = db.scalar(select(func.count(Attribution.id)).where(Attribution.link_id == link.id,
-                                                                 Attribution.job_id.is_(None))) or 0
+def link_stats(db: Session, link_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[int, int, int]]:
+    """(visits, signups, applications) per link, in two grouped queries."""
+    if not link_ids:
+        return {}
+    visits = dict(db.execute(select(LinkVisit.link_id, func.count()).where(LinkVisit.link_id.in_(link_ids))
+                             .group_by(LinkVisit.link_id)).all())
+    attr = db.execute(select(Attribution.link_id, func.count().filter(Attribution.job_id.is_(None)),
+                             func.count().filter(Attribution.application_id.is_not(None)))
+                      .where(Attribution.link_id.in_(link_ids)).group_by(Attribution.link_id)).all()
+    by_link = {lid: (su, ap) for lid, su, ap in attr}
+    return {lid: (visits.get(lid, 0), *by_link.get(lid, (0, 0))) for lid in link_ids}
+
+
+def link_out(db: Session, link: CampaignLink, stats: tuple[int, int, int] | None = None) -> dict:
+    visits, signups, apps = stats if stats is not None else link_stats(db, [link.id])[link.id]
     referrer = db.get(ExpertProfile, link.referrer_expert_id).full_name if link.referrer_expert_id else None
     return {"id": str(link.id), "code": link.code, "path": f"/r/{link.code}", "job_id": str(link.job_id) if link.job_id else None,
             "channel": link.channel, "label": link.label, "agency_name": link.agency_name, "referrer": referrer,

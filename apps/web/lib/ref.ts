@@ -14,5 +14,8 @@ export function visitorId(): string {
     let v = localStorage.getItem(VISITOR);
     if (!v) { v = crypto.randomUUID(); localStorage.setItem(VISITOR, v); }
     return v;
-  } catch { return "anonymous-visitor"; }
+  } catch {
+    // No storage (private mode): a per-page-load id, so unrelated browsers never share one visitor id.
+    return (globalThis as { __apturaVisitor?: string }).__apturaVisitor ??= `ephemeral-${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
+  }
 }

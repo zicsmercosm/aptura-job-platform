@@ -45,7 +45,10 @@ def run(db: Session, capability: str, prompt_version: str, system: str, user: st
                           "Nothing was changed.", 502) from None
     if res is None:
         return None
-    db.add(_row(capability, prompt_version, "ok", {"model": res.model_id, **res.usage}, subject_type, subject_id))
+    # Billed usage is kept even if the caller later rejects the output and rolls back its own transaction.
+    with SessionLocal() as other:
+        other.add(_row(capability, prompt_version, "ok", {"model": res.model_id, **res.usage}, subject_type, subject_id))
+        other.commit()
     return res
 
 

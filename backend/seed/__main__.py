@@ -286,14 +286,21 @@ def final_product_demo(ops: "Client", pools: dict, *, swe, atlas, meridian, atla
     # Earnings: Atlas and Meridian started three weeks ago; import two closed weeks from the simulated task platform.
     backdate_assignments([daniel_m["id"], priya_m["id"]], days=21)
     week = calendar.current_week()
-    for w in (week - timedelta(days=14), week - timedelta(days=7)):
+    first = week - timedelta(days=14)
+    for w in (first, week - timedelta(days=7)):
         ops.post("/ops/task-platform/import", {"week_start": w.isoformat()})
+    # The mock provider has no data for some membership-weeks (shown as unavailable). Make sure Daniel's demo has a
+    # paid week: if the simulated platform had nothing for his first week, ops records it by hand.
+    if not any(r["membership_id"] == daniel_m["id"] and r["week_start"] == first.isoformat() for r in ops.get("/ops/work-records")):
+        ops.post("/ops/work-records", {"membership_id": daniel_m["id"], "week_start": first.isoformat(), "minutes": 14 * 60,
+                                       "note": "Entered from the reviewer's timesheet (demo)"})
     for r in ops.get("/ops/work-records"):
         if r["status"] == "submitted":
             finance.post(f"/ops/work-records/{r['id']}/decide", {"approve": True})  # four eyes: entered by Olivia
-    for i, p in enumerate(ops.post("/ops/payouts/prepare", {})):
+    ops.post("/ops/payouts/prepare", {})
+    for p in ops.get("/ops/payouts", params={"status": "pending"}):
         finance.post(f"/ops/payouts/{p['id']}/advance", {"status": "approved"})
-        if i == 0:
+        if p["expert_id"] == daniel.id and p["period"] == f"week:{first.isoformat()}":
             ops.post(f"/ops/payouts/{p['id']}/advance", {"status": "processing"})
             ops.post(f"/ops/payouts/{p['id']}/advance", {"status": "paid", "payment_reference": "DEMO-TRANSFER-0001"})
     ops.post("/ops/performance-feedback", {"membership_id": daniel_m["id"], "rating": 5, "visible_to_expert": True,

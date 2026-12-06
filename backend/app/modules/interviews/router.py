@@ -1,5 +1,5 @@
 import uuid
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, UploadFile
 from pydantic import BaseModel, Field
@@ -47,7 +47,7 @@ class TextIn(BaseModel):
 class DecideIn(BaseModel):
     outcome: Literal["passed", "failed", "follow_up"]
     reason: str = Field(min_length=5, max_length=4000)
-    scores: dict[str, int] | None = None
+    scores: dict[str, Annotated[int, Field(ge=1, le=5)]] | None = None  # human scores, 1 to 5 per dimension
 
 
 def _tpl(t: InterviewTemplate) -> dict:
@@ -146,9 +146,11 @@ def save_text(session_id: uuid.UUID, question_id: str, body: TextIn, user: User 
 
 
 @router.post("/me/interviews/{session_id}/answers/{question_id}/audio")
-async def save_audio(session_id: uuid.UUID, question_id: str, file: UploadFile = File(...), user: User = Depends(require_expert),
-                     db: Session = Depends(get_db)):
-    s = service.save_audio(db, experts.profile_for_user(db, user), session_id, question_id, file.filename or "recording.webm", await file.read())
+def save_audio(session_id: uuid.UUID, question_id: str, file: UploadFile = File(...), user: User = Depends(require_expert),
+               db: Session = Depends(get_db)):
+    # Synchronous handler (runs in the threadpool): the DB transaction and storage upload never block the event loop.
+    data = file.file.read(service.MAX_AUDIO + 1)
+    s = service.save_audio(db, experts.profile_for_user(db, user), session_id, question_id, file.filename or "recording.webm", data)
     db.commit()
     return service.expert_view(db, s)
 

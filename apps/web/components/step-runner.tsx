@@ -66,7 +66,7 @@ export function StepRow({ step, canStart = true }: { step: StepLike; canStart?: 
             {policy.deliverables.length > 0 && <div><p className="font-medium">You will submit</p><ul className="list-disc pl-5">{policy.deliverables.map((d) => <li key={d}>{d}</li>)}</ul></div>}
             <pre className="whitespace-pre-wrap rounded-lg bg-surface-2 p-3 font-sans">{policy.policy_text}</pre>
             {policy.reference_files.length > 0 && <p>Reference files: {policy.reference_files.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/assessment-files/${f.id}/download`}>{f.filename}</a>)}</p>}
-            <p className="text-muted">Need an adjustment (extra time, another format)? <a className="text-primary underline" href="/expert/support?category=assessment_adjustment">Ask Support</a> before starting.</p>
+            <p className="text-muted">Need an adjustment (extra time, another format)? <a className="text-primary underline" href={`/expert/support?category=assessment_adjustment&assessment_requirement_id=${step.requirement_id}`}>Ask Support</a> before starting.</p>
             <label className="flex items-center gap-2"><input type="checkbox" checked={agreed} onChange={(e) => setAgreed(e.target.checked)} /> I have read these rules (version {policy.version})</label>
             <Button disabled={!agreed} loading={start.isPending} onClick={() => start.mutate(true)}>Start assessment</Button>
           </div>

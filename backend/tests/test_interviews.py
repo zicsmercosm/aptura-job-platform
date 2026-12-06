@@ -85,7 +85,8 @@ def test_evaluation_dimensions_evidence_and_human_decision(ops, monkeypatch):
 
     # The expert never sees the AI evaluation; a person decides.
     assert "evaluation" not in e.ok("GET", f"{API}/me/interviews/{s['id']}")
-    assert ops.post(f"{API}/ops/interviews/{s['id']}/decide", json={"outcome": "passed", "reason": "Good", "scores": {"voice_confidence": 5}}).status_code == 422
+    assert ops.post(f"{API}/ops/interviews/{s['id']}/decide", json={"outcome": "passed", "reason": "Clear, specific answer to q1.", "scores": {"voice_confidence": 5}}).status_code == 422
+    assert ops.post(f"{API}/ops/interviews/{s['id']}/decide", json={"outcome": "passed", "reason": "Clear, specific answer to q1.", "scores": {"relevance": 9}}).status_code == 422
     d = ops.ok("POST", f"{API}/ops/interviews/{s['id']}/decide", json={"outcome": "follow_up", "reason": "Strong on q1; listen to the q2 recording in a live call.",
                                                                      "scores": {"technical_accuracy": 4}})
     assert d["status"] == "decided" and d["outcome"] == "follow_up"

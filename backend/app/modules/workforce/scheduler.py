@@ -97,7 +97,7 @@ def run_due(db: Session, now: datetime | None = None) -> list[dict]:
     ran += _rollover(db, now)
     ran += _availability_prompts(db, now)
     ran += _profile_refresh(db, now)
-    expired = staffing.expire_offers(db)
+    expired = staffing.expire_offers(db, now)
     if expired:
         ran.append({"job": "expire_offers", "result": {"expired": expired}})
     return ran
@@ -111,6 +111,8 @@ def main() -> None:
     p.add_argument("--at", help="ISO-8601 instant to run as (demo); defaults to now")
     args = p.parse_args()
     if args.at:
+        if get_settings().environment not in ("local", "test", "demo"):
+            raise SystemExit("--at simulates time and writes to the database: only allowed in local, test and demo environments")
         at = datetime.fromisoformat(args.at.replace("Z", "+00:00"))
         if at.tzinfo is None:
             raise SystemExit("--at needs a timezone, e.g. 2026-12-11T09:00:00Z")
