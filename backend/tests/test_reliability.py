@@ -392,7 +392,7 @@ def test_billed_failures_keep_their_usage_per_attempt(monkeypatch):
         assert all(r.meta["cost_usd"] == 0.001 and r.meta["prompt_tokens"] == 10 for r in rows)
 
 
-def test_expired_pass_blocks_acceptance_and_a_refused_retake_still_reopens(ops, expert):
+def test_expired_pass_with_no_attempts_left_fails_the_step_instead_of_waiting(ops, expert):
     quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json={**QUIZ, "version": {**QUIZ["version"], "max_attempts": 1}})
     job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": "Pool", "assessment_version_ids": [quiz["latest"]["id"]]})
     ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
@@ -410,8 +410,10 @@ def test_expired_pass_blocks_acceptance_and_a_refused_retake_still_reopens(ops, 
     assert shown["status"] == "under_review" and shown["steps"][0]["status"] == "expired"  # the page offers a retake
 
     r = expert.post(f"/api/v1/assessment-requirements/{req}/start")  # the only attempt is used up
-    assert r.status_code == 409 and r.json()["error"]["code"] == "attempts_exhausted"
-    assert expert.ok("GET", f"/api/v1/me/applications/{app['id']}")["status"] == "assessing"  # reopening was kept
+    assert r.status_code == 409 and r.json()["error"]["code"] == "parent_closed"
+    # The repair is kept, and with no retake possible the step fails and the application closes, not left assessing.
+    shown = expert.ok("GET", f"/api/v1/me/applications/{app['id']}")
+    assert shown["status"] == "rejected" and shown["steps"][0]["status"] == "failed"
 
 
 def test_unstarted_claim_is_released_after_the_short_backoff():

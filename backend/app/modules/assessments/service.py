@@ -48,8 +48,15 @@ def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
     from app.modules.applications.service import refresh_application
     from app.modules.projects.service import refresh_membership
 
-    prior = valid_pass(db, _parent_expert(db, req), req.version_id)
-    req.status = "satisfied" if prior else "pending"
+    expert_id = _parent_expert(db, req)
+    prior = valid_pass(db, expert_id, req.version_id)
+    if prior:
+        req.status = "satisfied"
+    else:
+        # With no attempts left the step can't be retaken, so it fails (the parent then closes the usual way) rather
+        # than sitting pending, waiting for a retake that could never start.
+        version = db.get(AssessmentVersion, req.version_id)
+        req.status = "failed" if attempts_used(db, expert_id, req.version_id) >= version.max_attempts else "pending"
     req.satisfying_attempt_id = prior.id if prior else None
     req.carried_over = bool(prior)
     db.flush()
@@ -118,35 +125,41 @@ def _require_open_parent(db: Session, req: AssessmentRequirement, lock: bool = F
         raise conflict("parent_closed", f"This step belongs to something that is now {status}; it can't be taken")
 
 
-def _has_open_parent(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> bool:
-    """Whether any application or membership of this expert that needs this version is still in progress."""
+def _lock_open_parent(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> bool:
+    """Lock every application and membership of this expert that needs this version, then say whether any is still
+    in progress. The locks are held until the transaction ends, so none can close between this check and the work
+    it guards."""
     from app.modules.applications.models import Application
     from app.modules.projects.models import ProjectMembership
 
-    via_app = select(AssessmentRequirement.id).join(Application, Application.id == AssessmentRequirement.application_id).where(
-        AssessmentRequirement.version_id == version_id, Application.expert_id == expert_id, Application.status.in_(OPEN_APPLICATION)
-    )
-    via_membership = select(AssessmentRequirement.id).join(
-        ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id
-    ).where(
-        AssessmentRequirement.version_id == version_id,
-        ProjectMembership.expert_id == expert_id,
-        ProjectMembership.status.in_(OPEN_MEMBERSHIP),
-    )
-    return db.scalar(select(via_app.union_all(via_membership).subquery().c.id).limit(1)) is not None
+    statuses = db.execute(
+        select(Application.status).join(AssessmentRequirement, AssessmentRequirement.application_id == Application.id)
+        .where(AssessmentRequirement.version_id == version_id, Application.expert_id == expert_id)
+        .order_by(Application.id).with_for_update(of=Application)
+    ).scalars().all()
+    if any(st in OPEN_APPLICATION for st in statuses):
+        return True
+    statuses = db.execute(
+        select(ProjectMembership.status).join(AssessmentRequirement, AssessmentRequirement.membership_id == ProjectMembership.id)
+        .where(AssessmentRequirement.version_id == version_id, ProjectMembership.expert_id == expert_id)
+        .order_by(ProjectMembership.id).with_for_update(of=ProjectMembership)
+    ).scalars().all()
+    return any(st in OPEN_MEMBERSHIP for st in statuses)
 
 
 def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: User) -> AssessmentAttempt:
     # Lock the expert row so two concurrent "start" clicks cannot both pass the attempt-limit check.
-    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())
+    # FOR NO KEY UPDATE: serialises start requests without blocking foreign-key checks (e.g. a pool membership
+    # inserted while ops accepts an application), which would otherwise deadlock against the parent lock below.
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update(key_share=True))
     req = _owned_requirement(db, req_id, expert)
-    _require_open_parent(db, req)
+    _require_open_parent(db, req, lock=True)  # locked, so it can't close while the repair below is written
     if req.status == "satisfied" and not _still_valid(db, req):
         # Persist the repair (re-pointed at another valid pass, or reopened with its parent moved back) before any
         # refusal below (already_satisfied, awaiting_result, attempts_exhausted) rolls the request back.
         _reopen_expired(db, req)
         db.commit()
-        db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())  # re-take the lock
+        db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update(key_share=True))  # re-take
         db.refresh(req)
     # Re-check under a parent row lock held until the attempt is created: a withdrawal or removal that committed since
     # the first check (or during the repair commit above) is seen, and none can commit before this request does.
@@ -198,7 +211,7 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
     if attempt is None or attempt.expert_id != expert.id:
         raise not_found("Attempt")
     ATTEMPT.assert_can(attempt.status, "submitted")
-    if not _has_open_parent(db, expert.id, attempt.version_id):
+    if not _lock_open_parent(db, expert.id, attempt.version_id):
         # Everything this attempt was for has since been withdrawn, removed or decided: don't grade (or bill) it.
         raise conflict("parent_closed", "The application or project this test was for is no longer in progress")
     now = clock.now()
@@ -344,8 +357,8 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
     exhausted = attempts_used(db, attempt.expert_id, attempt.version_id) >= attempt.version.max_attempts
     for req in reqs:
         parent_expert = _parent_expert(db, req)
-        if parent_expert != attempt.expert_id:
-            continue
+        if parent_expert != attempt.expert_id or not _parent_open(db, req):
+            continue  # another expert's step, or one whose application/membership has closed: leave its record as is
         if attempt.status == "passed" and (req.status != "satisfied" or not _still_valid(db, req)):
             # Also re-point a satisfied step whose linked pass has expired (e.g. a sibling requirement on the same
             # version, while the retake happened through another one).
@@ -362,6 +375,15 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
             refresh_application(db, req.application_id)
         else:
             refresh_membership(db, req.membership_id)
+
+
+def _parent_open(db: Session, req: AssessmentRequirement) -> bool:
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    if req.application_id:
+        return db.scalar(select(Application.status).where(Application.id == req.application_id)) in OPEN_APPLICATION
+    return db.scalar(select(ProjectMembership.status).where(ProjectMembership.id == req.membership_id)) in OPEN_MEMBERSHIP
 
 
 def _parent_expert(db: Session, req: AssessmentRequirement) -> uuid.UUID:
