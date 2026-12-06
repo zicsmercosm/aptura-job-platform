@@ -389,3 +389,23 @@ def test_billed_failures_keep_their_usage_per_attempt(monkeypatch):
         rows = db.scalars(select(AuditEvent).where(AuditEvent.action == "ai_call_failed").order_by(AuditEvent.created_at)).all()
         assert [r.meta["attempt"] for r in rows] == [1, 2]
         assert all(r.meta["cost_usd"] == 0.001 and r.meta["prompt_tokens"] == 10 for r in rows)
+
+
+def test_expired_pass_blocks_acceptance_and_a_refused_retake_still_reopens(ops, expert):
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json={**QUIZ, "version": {**QUIZ["version"], "max_attempts": 1}})
+    job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": "Pool", "assessment_version_ids": [quiz["latest"]["id"]]})
+    ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
+    req = app["steps"][0]["requirement_id"]
+    answer_quiz(expert, req)
+    clock.set_now(clock.now() + timedelta(days=400))
+    for client, email in ((ops, "ops@test.dev"), (expert, "ada@test.dev")):
+        client.ok("POST", "/api/v1/auth/login", json={"email": email, "password": "password123"})
+
+    r = ops.post(f"/api/v1/ops/applications/{app['id']}/decision", json={"decision": "accept"})
+    assert r.status_code == 409 and codes(r) == {"assessment_expired"}
+
+    r = expert.post(f"/api/v1/assessment-requirements/{req}/start")  # the only attempt is used up
+    assert r.status_code == 409 and r.json()["error"]["code"] == "attempts_exhausted"
+    assert expert.ok("GET", f"/api/v1/me/applications/{app['id']}")["status"] == "assessing"  # reopening was kept

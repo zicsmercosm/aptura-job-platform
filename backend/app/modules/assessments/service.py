@@ -103,11 +103,12 @@ def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: 
     db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())
     req = _owned_requirement(db, req_id, expert)
     if req.status == "satisfied" and not _still_valid(db, req):
+        # Persist the repair (re-pointed at another valid pass, or reopened with its parent moved back) before any
+        # refusal below (already_satisfied, awaiting_result, attempts_exhausted) rolls the request back.
         _reopen_expired(db, req)
-        if req.status == "satisfied":
-            # Re-pointed at another valid pass: keep that repair even though this request is refused,
-            # so project and application views stop reporting the expired attempt.
-            db.commit()
+        db.commit()
+        db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())  # re-take the lock
+        db.refresh(req)
     if req.status == "satisfied":
         raise conflict("already_satisfied", "You have already passed this step")
     version = req.version
