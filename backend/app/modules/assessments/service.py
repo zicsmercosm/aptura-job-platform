@@ -371,13 +371,12 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
         select(AssessmentRequirement).where(AssessmentRequirement.version_id == attempt.version_id)
     ).all()
     exhausted = attempts_used(db, attempt.expert_id, attempt.version_id) >= attempt.version.max_attempts
+    reqs = [r for r in reqs if _parent_expert(db, r) == attempt.expert_id]
+    # Parents first, then requirements (as start/accept do before the expiry repair writes a requirement), and all
+    # parents in one fixed order (applications, then memberships, each by id), as submission locks them, so none of
+    # these paths can deadlock on another.
+    _lock_parents(db, reqs)
     for req in reqs:
-        parent_expert = _parent_expert(db, req)
-        if parent_expert != attempt.expert_id:
-            continue
-        # Parent row first, then the requirement: the same order as start/accept (which lock the parent before the
-        # expiry repair writes the requirement), so the two paths can't deadlock on each other.
-        _lock_parent(db, req)
         db.refresh(req)
         if attempt.status == "passed" and (
             req.status != "satisfied" or (not _still_valid(db, req) and _parent_open(db, req))
@@ -400,12 +399,14 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
             refresh_membership(db, req.membership_id)
 
 
-def _lock_parent(db: Session, req: AssessmentRequirement) -> None:
+def _lock_parents(db: Session, reqs: list[AssessmentRequirement]) -> None:
     from app.modules.applications.models import Application
     from app.modules.projects.models import ProjectMembership
 
-    model, ident = (Application, req.application_id) if req.application_id else (ProjectMembership, req.membership_id)
-    db.execute(select(model.id).where(model.id == ident).with_for_update())
+    for model, ids in ((Application, {r.application_id for r in reqs if r.application_id}),
+                       (ProjectMembership, {r.membership_id for r in reqs if r.membership_id})):
+        if ids:
+            db.execute(select(model.id).where(model.id.in_(ids)).order_by(model.id).with_for_update())
 
 
 def _parent_open(db: Session, req: AssessmentRequirement) -> bool:

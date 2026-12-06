@@ -222,7 +222,11 @@ def assign(db: Session, membership_id: uuid.UUID, actor: User, override: Overrid
         raise not_found("Membership")
     # Lock the project row: concurrent assignments serialise here, so capacity can't be exceeded.
     project = get_project(db, m.project_id, lock=True)
+    # Share-lock the expert row so the eligibility check reads one committed profile revision (a profile save takes
+    # this row first). Taken before the membership lock: start_attempt locks expert, then membership, too.
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == m.expert_id).with_for_update(read=True))
     m = get_locked(db, ProjectMembership, m.id)
+    db.expire(db.get(ExpertProfile, m.expert_id))  # re-read the profile (and its skills) under the share lock
     blockers = assignment_blockers(db, m, project)
     hard = [b for b in blockers if not b.overridable]
     soft = [b for b in blockers if b.overridable]

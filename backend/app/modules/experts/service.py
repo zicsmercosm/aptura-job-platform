@@ -128,6 +128,10 @@ def retry_cv(db: Session, doc: ExpertDocument, actor: User) -> None:
 
 
 def save_profile(db: Session, p: ExpertProfile, body: ProfileIn, actor: User) -> ExpertProfile:
+    # Take the expert row before changing anything (FOR NO KEY UPDATE), so an assignment's eligibility check, which
+    # share-locks this row, sees either the whole old profile or the whole new one, never a mix.
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == p.id).with_for_update(key_share=True))
+    db.refresh(p)
     p.full_name = body.full_name.strip()
     for field in ("phone", "country", "timezone", "headline", "summary", "years_experience", "hourly_rate_expectation", "weekly_availability_hours"):
         setattr(p, field, getattr(body, field))
