@@ -7,7 +7,7 @@ import logging
 import time
 import traceback
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
@@ -24,6 +24,7 @@ MAX_ATTEMPTS = 5
 # A 'running' event older than this is assumed to have crashed its worker and is charged an attempt; a 'dispatched'
 # event older than this was never picked up (lost message, queue outage) and is re-queued without charge.
 STALE_AFTER = timedelta(minutes=30)
+RELEASE_BACKOFF = timedelta(seconds=30)  # before retrying an event whose lease could not be taken
 
 
 def _start_lease(event_id: uuid.UUID) -> int | None:
@@ -120,26 +121,32 @@ def run_db_once(batch: int = 10) -> int:
             .order_by(OutboxEvent.created_at).limit(batch).with_for_update(skip_locked=True)
         ).all()
         claimed = [(e.id, e.topic, e.payload) for e in rows]
+        claimed_at = clock.now()
         for e in rows:
-            e.status, e.available_at = "dispatched", clock.now()
+            e.status, e.available_at = "dispatched", claimed_at
         db.commit()
+    processed = 0
     for event_id, topic, payload in claimed:
         try:
             _deliver(event_id, topic, payload)
-        except Exception:  # e.g. a transient DB error taking the lease: don't strand the rest of the batch
+            processed += 1
+        except Exception:  # e.g. a DB error taking the lease: don't strand the rest of the batch
             log.exception("delivery %s failed outside its handler; continuing with the batch", event_id)
-            _release_unstarted(event_id)
-    return len(claimed)
+            _release_unstarted(event_id, claimed_at)
+    # Events that could not be delivered are not counted, so a drain loop stops instead of spinning on them.
+    return processed
 
 
-def _release_unstarted(event_id: uuid.UUID) -> None:
-    """Best effort: hand a claimed event that never got its lease back to normal polling, free of charge.
+def _release_unstarted(event_id: uuid.UUID, claimed_at: datetime) -> None:
+    """Best effort: hand a claimed event that never got its lease back to polling, free of charge but after a
+    backoff, so a persistent failure isn't retried in a tight loop. Only our own claim is released: a row the
+    stale sweep requeued and another worker re-claimed carries a different claim time.
     If this fails too, the stale sweep requeues it (dispatched rows are requeued without an attempt)."""
     try:
         with SessionLocal() as db:
             ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
-            if ev is not None and ev.status == "dispatched":
-                ev.status, ev.available_at = "pending", clock.now()
+            if ev is not None and ev.status == "dispatched" and ev.available_at == claimed_at:
+                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
                 db.commit()
     except Exception:
         log.exception("could not release %s; the stale sweep will requeue it", event_id)
