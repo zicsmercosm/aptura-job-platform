@@ -52,7 +52,13 @@ def require_policy_acknowledgement(db: Session, user: User, version, acknowledge
     if has_ack(db, user.id, "assessment_policy", str(version.version), version.id):
         return
     if not acknowledge_now:
-        raise conflict("acknowledgement_required", "Read and acknowledge the assessment rules before starting")
+        from app.modules.compliance.policy import Finding
+
+        err = conflict("acknowledgement_required", "Read and acknowledge the assessment rules before starting")
+        err.findings = [Finding("acknowledgement_required", f"assessment:{version.id}", str(version.version), "blocked",
+                                "The assessment rules for this version haven't been acknowledged",
+                                "Read the rules and tick the acknowledgement to start", "acknowledge_policy").out()]
+        raise err
     acknowledge(db, user, "assessment_policy", str(version.version), text, version.id)
 
 
@@ -90,3 +96,32 @@ def support_out(r: SupportRequest, expert_name: str | None = None) -> dict:
             "resolution": r.resolution, "created_at": r.created_at.isoformat() if r.created_at else None,
             "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None,
             **({"expert_id": str(r.expert_id), "expert_name": expert_name} if expert_name is not None else {})}
+
+
+# --- Project policies (versioned) ---------------------------------------------------------------------------------------
+
+def save_project_policy(db: Session, project_id: uuid.UUID, rules: dict, declarations: list[dict], notes: str, actor: User):
+    """A new project policy version. Earlier versions are kept; experts re-declare against the new one."""
+    from app.modules.compliance import policy as cp
+    from app.modules.compliance.models import ProjectPolicy
+    from app.modules.projects.models import Project
+
+    if get_locked(db, Project, project_id) is None:  # serialises version numbers per project
+        raise not_found("Project")
+    current = cp.current_project_policy(db, project_id)
+    version = (current.version + 1) if current else 1
+    cp.enforce(cp.validate_level("project", f"project:{project_id}", str(version), rules, declarations),
+               message="This project policy can't be saved until the findings are fixed")
+    pp = ProjectPolicy(project_id=project_id, version=version, rules=rules, declarations=declarations, notes=notes.strip(),
+                       created_by=actor.id)
+    db.add(pp)
+    db.flush()
+    audit.record(db, actor_id=actor.id, entity_type="project_policy", entity_id=pp.id, action="project_policy_versioned",
+                 meta={"project_id": str(project_id), "version": version, "rules": rules,
+                       "declarations": [d["id"] for d in declarations]})
+    return pp
+
+
+def project_policy_out(pp) -> dict:
+    return {"id": str(pp.id), "version": pp.version, "rules": pp.rules, "declarations": pp.declarations, "notes": pp.notes,
+            "created_at": pp.created_at.isoformat() if pp.created_at else None}

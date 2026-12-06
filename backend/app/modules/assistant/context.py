@@ -3,6 +3,7 @@
 Each takes the expert resolved from the session (never an id from the browser or the model) and returns a small
 snapshot of that expert's own records. None of them returns contact details, identity documents, banking data,
 internal ops notes, AI analyses of the expert, answer keys, or anything about other experts."""
+import re
 import uuid
 
 from sqlalchemy import select
@@ -147,6 +148,33 @@ def active_attempt(db: Session, e: ExpertProfile) -> AssessmentAttempt | None:
     late), so the assistant stays restricted until the attempt is closed."""
     return db.scalar(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == e.id,
                                                      AssessmentAttempt.status == "in_progress").limit(1))
+
+
+def independent_work_restriction(db: Session, e: ExpertProfile) -> str | None:
+    """Server-side, from the database, so it holds across pages, tabs and sessions: 'assessment' while any attempt is
+    in progress (independent work is platform-mandatory), 'proposal' while the expert has a draft proposal for a
+    project or form that prohibits AI-written briefs."""
+    if active_attempt(db, e) is not None:
+        return "assessment"
+    from app.modules.compliance import policy as cp
+    from app.modules.proposals.models import Proposal
+
+    for p in db.scalars(select(Proposal).where(Proposal.expert_id == e.id, Proposal.status == "draft")).all():
+        pp = cp.current_project_policy(db, p.project_id)
+        if cp.effective_rules(pp.rules if pp else None, (p.form.policy or {}).get("rules")).get("ai_written_briefs_prohibited"):
+            return "proposal"
+    return None
+
+
+_WRITE_REQUEST = re.compile(
+    r"\b(write|draft|rewrite|re-write|compose|generate|improve|polish|paraphrase|complete|solve|answer)\b.{0,40}"
+    r"\b(my|the|this|an?)\b.{0,30}\b(answer|brief|proposal|essay|response|submission|question|assessment|test|code|solution)s?\b",
+    re.I | re.S)
+
+
+def is_write_request(message: str) -> bool:
+    """Requests to produce assessment or proposal content are refused on every page (independent work)."""
+    return bool(_WRITE_REQUEST.search(message))
 
 
 def gather(db: Session, e: ExpertProfile, route_key: str, message: str, project_id: uuid.UUID | None) -> list[dict]:

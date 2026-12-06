@@ -10,7 +10,7 @@ from app.core.security import hash_password
 from app.modules.auth.models import User, UserRole
 from app.modules.earnings.provider import MockTaskPlatformProvider
 from app.modules.projects.models import EngagementTerms
-from tests.conftest import Api
+from tests.conftest import Api, accept_invitation
 from tests.test_workforce import ready_expert
 
 API = "/api/v1"
@@ -37,7 +37,7 @@ def engaged(ops, email, name, currency="USD", rate=40, unit_project=None):
     e, eid = ready_expert(ops, email, name)
     p = unit_project or ops.ok("POST", f"{API}/ops/projects", 201, json={"name": f"{name} project", "capacity": 5})
     m = ops.ok("POST", f"{API}/ops/projects/{p['id']}/invitations", 201, json={"expert_id": eid, "rate": rate, "currency": currency, "weekly_hours": 10})
-    e.ok("POST", f"{API}/me/invitations/{m['id']}/respond", json={"accept": True})
+    accept_invitation(e, m['id'])
     ops.ok("POST", f"{API}/ops/memberships/{m['id']}/assign")
     return e, eid, p, m
 
@@ -49,7 +49,7 @@ def test_records_snapshot_rates_and_never_mix_currencies():
     e, eid, p_usd, m_usd = engaged(ops, "earn@test.dev", "Earner Person")
     p_gbp = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "UK project", "capacity": 5})
     m_gbp = ops.ok("POST", f"{API}/ops/projects/{p_gbp['id']}/invitations", 201, json={"expert_id": eid, "rate": 30, "currency": "GBP", "weekly_hours": 5})
-    e.ok("POST", f"{API}/me/invitations/{m_gbp['id']}/respond", json={"accept": True})
+    accept_invitation(e, m_gbp['id'])
     ops.ok("POST", f"{API}/ops/memberships/{m_gbp['id']}/assign")
     assert e.ok("GET", f"{API}/me/earnings")["summary"] == {"available": False, "reason": "No work has been recorded for you yet"}
 

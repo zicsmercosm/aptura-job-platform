@@ -18,7 +18,7 @@ function PaymentPolicy({ projectId }: { projectId: string }) {
   return (
     <Card className="flex flex-wrap items-end gap-3 lg:col-span-2">
       <p className="mr-auto font-semibold">Payment policy</p>
-      <Field label="Frequency" htmlFor="pf"><Select id="pf" value={v.payment_frequency} onChange={(e) => setF({ ...v, payment_frequency: e.target.value })}><option value="weekly">Weekly</option><option value="monthly">Monthly</option></Select></Field>
+      <Field label="Frequency" htmlFor="pf"><Select id="pf" value={v.payment_frequency} onChange={(e) => setF({ ...v, payment_frequency: e.target.value })}><option value="weekly">Weekly</option><option value="monthly">Monthly</option><option value="on_acceptance">On acceptance (each approved record)</option></Select></Field>
       {v.payment_frequency === "monthly" && <Field label="Monthly cutoff day" htmlFor="pc"><Input id="pc" type="number" min={1} max={28} value={v.monthly_cutoff_day} onChange={(e) => setF({ ...v, monthly_cutoff_day: Number(e.target.value) })} /></Field>}
       <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
     </Card>

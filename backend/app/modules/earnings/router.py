@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/v1", tags=["earnings"])
 
 
 class PolicyIn(BaseModel):
-    payment_frequency: Literal["weekly", "monthly"]
+    payment_frequency: Literal["weekly", "monthly", "on_acceptance"]
     monthly_cutoff_day: int = Field(25, ge=1, le=28)
 
 
@@ -43,6 +43,7 @@ class CorrectIn(BaseModel):
 class DecideIn(BaseModel):
     approve: bool
     reason: str | None = Field(None, max_length=2000)
+    confirm_hours: bool = False  # required to approve hourly records whose hours came from the task platform
 
 
 class ImportIn(BaseModel):
@@ -108,7 +109,7 @@ def correct(record_id: uuid.UUID, body: CorrectIn, user: User = Depends(require_
 
 @router.post("/ops/work-records/{record_id}/decide")
 def decide(record_id: uuid.UUID, body: DecideIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    r = service.decide(db, record_id, body.approve, body.reason, user)
+    r = service.decide(db, record_id, body.approve, body.reason, user, body.confirm_hours)
     db.commit()
     return service.record_out(db, r)
 

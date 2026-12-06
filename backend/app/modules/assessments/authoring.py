@@ -35,12 +35,30 @@ def _version_fields(body: VersionIn) -> dict:
     return data
 
 
+def policy_decision(body_policy: dict, version_label: str, version_id: str = "new"):
+    """Publication checkpoint of the shared compliance policy service: an assessment policy can add rules and
+    declarations but never switch off a platform-mandatory safeguard."""
+    from app.modules.compliance import policy as cp
+
+    return cp.validate_level("assessment", f"assessment:{version_id}", version_label, (body_policy or {}).get("rules"),
+                             (body_policy or {}).get("declarations"))
+
+
+def _enforce_policy(body_policy: dict, version_label: str, version_id: str = "new") -> None:
+    from app.modules.compliance import policy as cp
+
+    cp.enforce(policy_decision(body_policy, version_label, version_id),
+               message="This assessment can't be published until the policy findings are fixed")
+
+
 def create(db: Session, body: AssessmentIn, user: User, generation: dict | None = None) -> AssessmentDefinition:
+    draft = body.draft or generation is not None
+    if not draft:
+        _enforce_policy(body.version.policy.model_dump(), "1")
     d = AssessmentDefinition(name=body.name, description=body.description, kind=kind_of(body.version),
                              skill_tags=body.skill_tags, created_by=user.id)
     db.add(d)
     db.flush()
-    draft = body.draft or generation is not None
     v = AssessmentVersion(definition_id=d.id, version=1, status="draft" if draft else "published",
                           published_at=None if draft else clock.now(), published_by=None if draft else user.id,
                           generation=generation, **_version_fields(body.version))
@@ -55,6 +73,8 @@ def create(db: Session, body: AssessmentIn, user: User, generation: dict | None 
 def new_version(db: Session, d: AssessmentDefinition, body: VersionIn, user: User, draft: bool) -> AssessmentVersion:
     if any(v.status == "draft" for v in d.versions):
         raise conflict("draft_exists", "This assessment already has a draft; edit or publish it first")
+    if not draft:
+        _enforce_policy(body.policy.model_dump(), str((d.latest.version + 1) if d.latest else 1))
     v = AssessmentVersion(definition_id=d.id, version=(d.latest.version + 1) if d.latest else 1,
                           status="draft" if draft else "published", published_at=None if draft else clock.now(),
                           published_by=None if draft else user.id, **_version_fields(body))
@@ -101,6 +121,7 @@ def publish(db: Session, version_id: uuid.UUID, user: User) -> AssessmentVersion
     VersionIn.model_validate({**{k: getattr(v, k) for k in ("instructions", "deliverables", "policy", "questions",
                                                                "passing_score", "max_attempts", "validity_days",
                                                                "time_limit_minutes", "auto_decide")}})
+    _enforce_policy(v.policy or {}, str(v.version), str(v.id))
     v.status, v.published_at, v.published_by = "published", clock.now(), user.id
     audit.record(db, actor_id=user.id, entity_type="assessment", entity_id=v.definition_id, action="assessment_published",
                  meta={"version": v.version, "pilot_reviews": len(pilot_reviews(db, v.id))})

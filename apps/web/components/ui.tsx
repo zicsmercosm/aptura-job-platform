@@ -104,7 +104,7 @@ const STATUS_TONES: Record<string, keyof typeof tones> = {
   rejected: "danger", failed: "danger", removed: "danger", grading_failed: "danger",
   paid: "success", approved: "success", filled: "success", awaiting_approval: "warning", offered: "warning",
   partially_filled: "info", viewed: "info", applied: "success", revoked: "neutral", released: "neutral", resolved: "success",
-  cancelled: "neutral",
+  cancelled: "neutral", shared: "warning", responded: "info", dismissed: "neutral", confirmed_violation: "danger",
 };
 
 const STATUS_TEXT: Record<string, string> = {
@@ -112,6 +112,7 @@ const STATUS_TEXT: Record<string, string> = {
   requirements_pending: "Project test pending", ready_to_staff: "Ready to staff", qualified_not_ready: "Onboarding incomplete",
   manual_required: "Needs your input", in_progress: "In progress", satisfied: "Passed",
   awaiting_approval: "Awaiting approval", pending: "Pending", partially_filled: "Partially filled",
+  shared: "Shared with expert", responded: "Expert responded", confirmed_violation: "Confirmed violation",
 };
 
 export function StatusBadge({ status }: { status: string }) {
@@ -136,16 +137,60 @@ export function Empty({ title, children, action }: { title: string; children?: R
   );
 }
 
+type FindingLike = { code: string; policy_id: string; policy_version: string; severity: string; field: string | null; explanation: string; resolution: string };
+const SEVERITY: Record<string, { label: string; tone: keyof typeof tones }> = {
+  blocked: { label: "Blocked", tone: "danger" }, human_review: { label: "Needs human review", tone: "warning" },
+  warning: { label: "Warning", tone: "warning" },
+};
+
+/** Structured compliance findings: what is wrong, which policy (and version) says so, and how to fix it. */
+export function FindingList({ findings }: { findings: FindingLike[] }) {
+  if (!findings.length) return null;
+  return (
+    <ul className="mt-2 space-y-1.5">
+      {findings.map((f, i) => (
+        <li key={f.code + (f.field ?? "") + i} className="rounded-md bg-surface/60 p-2 text-foreground">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={SEVERITY[f.severity]?.tone ?? "neutral"}>{SEVERITY[f.severity]?.label ?? f.severity}</Badge>
+            <span>{f.explanation}</span>
+          </div>
+          <p className="mt-1 text-xs text-muted">Fix: {f.resolution} · Policy {f.policy_id} v{f.policy_version} · <code>{f.code}</code></p>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 export function ErrorBox({ error }: { error: unknown }) {
   if (!error) return null;
-  const e = error as { message?: string; blockedBy?: { code: string; message: string }[] };
+  const e = error as { message?: string; blockedBy?: { code: string; message: string }[]; findings?: FindingLike[] };
   return (
     <div role="alert" className="rounded-lg border border-danger/30 bg-danger-soft p-3 text-sm text-danger">
       <p className="font-medium">{e.message ?? "Something went wrong"}</p>
       {e.blockedBy && e.blockedBy.length > 0 && (
         <ul className="mt-1 list-disc pl-5">{e.blockedBy.map((b) => <li key={b.code + b.message}>{b.message}</li>)}</ul>
       )}
+      {e.findings && <FindingList findings={e.findings} />}
     </div>
+  );
+}
+
+export type Declaration = { key: string; id: string; policy_id: string; policy_version: string; text: string };
+
+/** Required declarations as checkboxes. Each names the policy and version it belongs to. */
+export function DeclarationChecklist({ items, checked, onChange }: { items: Declaration[]; checked: string[]; onChange: (keys: string[]) => void }) {
+  if (!items.length) return null;
+  return (
+    <fieldset className="space-y-2">
+      <legend className="mb-1 text-sm font-medium">Declarations</legend>
+      {items.map((d) => (
+        <label key={d.key} className="flex items-start gap-3 rounded-lg border border-border p-3 text-sm">
+          <input type="checkbox" className="mt-0.5" checked={checked.includes(d.key)} aria-label={d.text}
+            onChange={(e) => onChange(e.target.checked ? [...checked, d.key] : checked.filter((k) => k !== d.key))} />
+          <span>{d.text}<span className="mt-0.5 block text-xs text-muted">{d.policy_id} · version {d.policy_version}</span></span>
+        </label>
+      ))}
+    </fieldset>
   );
 }
 

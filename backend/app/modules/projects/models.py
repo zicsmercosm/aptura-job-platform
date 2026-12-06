@@ -30,7 +30,7 @@ class Project(IdMixin, TimestampMixin, Base):
     default_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     currency: Mapped[str] = mapped_column(String(3), default="USD")
     weekly_hours: Mapped[int | None] = mapped_column(Integer)
-    payment_frequency: Mapped[str] = mapped_column(String(16), default="weekly")  # weekly | monthly
+    payment_frequency: Mapped[str] = mapped_column(String(16), default="weekly")  # weekly | monthly | on_acceptance
     monthly_cutoff_day: Mapped[int] = mapped_column(Integer, default=25)  # used when monthly
     start_date: Mapped[date | None] = mapped_column(Date)
     end_date: Mapped[date | None] = mapped_column(Date)

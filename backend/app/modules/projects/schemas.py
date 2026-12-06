@@ -28,6 +28,8 @@ class InviteIn(BaseModel):
     rate: Decimal = Field(ge=0)
     currency: str = Field("USD", min_length=3, max_length=3)
     weekly_hours: int | None = Field(None, ge=1, le=80)
+    # How pay is calculated, separate from how often it is paid (the project's payment frequency).
+    rate_unit: Literal["hour", "task", "fixed"] = "hour"
     role: str = Field("expert", max_length=64)
     notes: str = Field("", max_length=4000)
 

@@ -44,6 +44,7 @@ class OfferIn(BaseModel):
     expert_id: uuid.UUID
     hours: float = Field(gt=0, le=80)
     expires_in_hours: int | None = Field(default=None, ge=1, le=168)
+    review_reason: str | None = Field(default=None, max_length=2000)  # needed when a compliance finding asks for review
 
 
 class RespondIn(BaseModel):
@@ -187,7 +188,7 @@ def request_detail(request_id: uuid.UUID, _: User = Depends(require_ops), db: Se
 
 @router.post("/ops/staffing-requests/{request_id}/offers", status_code=201)
 def make_offer(request_id: uuid.UUID, body: OfferIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    res = staffing.offer(db, request_id, body.expert_id, body.hours, user, body.expires_in_hours)
+    res = staffing.offer(db, request_id, body.expert_id, body.hours, user, body.expires_in_hours, body.review_reason)
     db.commit()
     return {"id": str(res.id), "status": res.status, "expires_at": res.expires_at.isoformat()}
 

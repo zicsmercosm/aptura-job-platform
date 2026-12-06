@@ -65,3 +65,25 @@ MEMBERSHIP = StateMachine(
         "declined": set(),
     },
 )
+
+PROPOSAL = StateMachine(
+    "Proposal",
+    {
+        "draft": {"submitted", "withdrawn"},
+        "submitted": {"accepted", "rejected", "withdrawn"},
+        "accepted": set(),
+        "rejected": set(),
+        "withdrawn": set(),
+    },
+)
+
+SIGNAL = StateMachine(
+    "Integrity signal",
+    {
+        "open": {"shared", "dismissed"},
+        "shared": {"responded", "dismissed", "confirmed_violation"},
+        "responded": {"dismissed", "confirmed_violation"},
+        "dismissed": set(),
+        "confirmed_violation": {"dismissed"},  # a person can reverse it on appeal, with a reason
+    },
+)

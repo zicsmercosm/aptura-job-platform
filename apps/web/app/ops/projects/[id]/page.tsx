@@ -5,6 +5,8 @@ import { use, useState } from "react";
 import { toast } from "sonner";
 import { ReasonModal } from "@/components/reason-modal";
 import { HubEditor } from "@/components/hub-editor";
+import { ProjectPolicyEditor } from "@/components/project-policy";
+import { ProposalFormsPanel } from "@/components/proposal-builder";
 import { StaffingPanel } from "@/components/staffing-panel";
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Modal, PageHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, type Blocker } from "@/lib/api";
@@ -38,7 +40,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
   const { id } = use(params);
   const qc = useQueryClient();
   const project = useQuery({ queryKey: ["project", id], queryFn: () => api<Project>(`/ops/projects/${id}`), refetchInterval: 4000 });
-  const [tab, setTab] = useState<"team" | "matches" | "staffing" | "hub">("team");
+  const [tab, setTab] = useState<"team" | "matches" | "staffing" | "hub" | "policy" | "proposals">("team");
   const status = useMutation({
     mutationFn: (s: string) => post<Project>(`/ops/projects/${id}/status`, { status: s }),
     onSuccess: (p) => qc.setQueryData(["project", id], p),
@@ -64,13 +66,15 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
       </Card>
 
       <div className="mb-4 flex gap-1 border-b border-border">
-        {(["team", "matches", "staffing", "hub"] as const).map((t) => (
+        {(["team", "matches", "staffing", "hub", "policy", "proposals"] as const).map((t) => (
           <button key={t} onClick={() => setTab(t)} className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${tab === t ? "border-primary text-primary" : "border-transparent text-muted hover:text-foreground"}`}>
-            {t === "team" ? `Team (${active.length})` : t === "matches" ? "Ranked matches" : t === "staffing" ? "Staffing" : "Project Hub"}
+            {t === "team" ? `Team (${active.length})` : t === "matches" ? "Ranked matches" : t === "staffing" ? "Staffing" : t === "hub" ? "Project Hub" : t === "policy" ? "Compliance policy" : "Proposal forms"}
           </button>
         ))}
       </div>
-      {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : tab === "matches" ? <MatchList p={p} /> : tab === "staffing" ? <StaffingPanel projectId={p.id} /> : <HubEditor projectId={p.id} />}
+      {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : tab === "matches" ? <MatchList p={p} />
+        : tab === "staffing" ? <StaffingPanel projectId={p.id} /> : tab === "hub" ? <HubEditor projectId={p.id} />
+        : tab === "policy" ? <ProjectPolicyEditor projectId={p.id} /> : <ProposalFormsPanel projectId={p.id} />}
     </>
   );
 }
@@ -208,8 +212,9 @@ function InviteModal({ p, m, onClose }: { p: Project; m: Match; onClose: () => v
   const [hours, setHours] = useState(p.weekly_hours ? String(p.weekly_hours) : "");
   const [role, setRole] = useState("expert");
   const [notes, setNotes] = useState("");
+  const [unit, setUnit] = useState<"hour" | "task" | "fixed">("hour");
   const invite = useMutation({
-    mutationFn: () => post(`/ops/projects/${p.id}/invitations`, { expert_id: m.expert_id, rate: Number(rate), currency: p.currency, weekly_hours: hours ? Number(hours) : null, role, notes }),
+    mutationFn: () => post(`/ops/projects/${p.id}/invitations`, { expert_id: m.expert_id, rate: Number(rate), currency: p.currency, weekly_hours: hours ? Number(hours) : null, role, notes, rate_unit: unit }),
     onSuccess: () => { toast.success(`Invited ${m.name}`); qc.invalidateQueries({ queryKey: ["project", p.id] }); onClose(); },
     onError: errorToast,
   });
@@ -217,9 +222,14 @@ function InviteModal({ p, m, onClose }: { p: Project; m: Match; onClose: () => v
     <Modal open onClose={onClose} title={`Invite ${m.name}`}>
       <div className="space-y-4">
         <div className="grid grid-cols-2 gap-4">
-          <Field label={`Rate (${p.currency}/hour)`} htmlFor="irate"><Input id="irate" type="number" min={0} step="0.01" required value={rate} onChange={(e) => setRate(e.target.value)} /></Field>
+          <Field label={`Rate (${p.currency} ${unit === "hour" ? "per hour" : unit === "task" ? "per accepted task" : "fixed per week"})`} htmlFor="irate"><Input id="irate" type="number" min={0} step="0.01" required value={rate} onChange={(e) => setRate(e.target.value)} /></Field>
           <Field label="Weekly hours" htmlFor="ihours"><Input id="ihours" type="number" min={1} max={80} value={hours} onChange={(e) => setHours(e.target.value)} /></Field>
         </div>
+        <Field label="Pay calculation" htmlFor="iunit" hint="How pay is calculated. How often it is paid is the project's payment policy.">
+          <Select id="iunit" value={unit} onChange={(e) => setUnit(e.target.value as typeof unit)}>
+            <option value="hour">Hourly</option><option value="task">Per accepted task</option><option value="fixed">Fixed amount per week</option>
+          </Select>
+        </Field>
         <Field label="Role" htmlFor="irole"><Input id="irole" value={role} onChange={(e) => setRole(e.target.value)} /></Field>
         <Field label="Notes for the expert" htmlFor="inotes"><Textarea id="inotes" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
         <p className="text-xs text-muted">The ranking snapshot (fit {m.fit != null ? Math.round(m.fit) : "–"}, coverage {Math.round(m.coverage * 100)}%) is saved with the invitation.</p>

@@ -5,13 +5,15 @@
 
 What it does: rebuilds the schema in the named database (its name must end in `_live_check`, so it can never be the
 app database), creates fictional users through the real API, and exercises cv_parser, assessment_generation, grading,
-assistant (including a prompt-injection probe) and interview_evaluation once each with the configured provider. It
+assistant (including a prompt-injection probe), interview_evaluation, integrity_followups and compliance_assistant once
+each with the configured provider. It
 prints, and writes to evals/results/, one row per model call from `ai_calls` (capability, model, prompt version,
 status, tokens, reported cost, latency) plus a few structural checks. Prompts, answers and keys are never printed or
 saved. With AI_PROVIDER=fixture it only checks the harness; nothing here falls back to another provider.
 """
 import json
 import os
+import re
 import sys
 import tempfile
 from datetime import UTC, datetime
@@ -131,6 +133,18 @@ def main() -> None:
         checks["grading_written_answer_percent"] = written.get("percent")  # a correct answer: expect well above 60
         checks["grading_attempt_score"] = att.get("auto_score")
 
+        # integrity_followups: ops ask for follow-up questions about the synthetic attempt (ops review them; none are sent)
+        fu = ops.post(f"/ops/integrity/attempt/{queued[0]['id']}/followups/suggest")
+        checks["followups_provider"] = fu["provider"]
+        checks["followups_count"] = len(fu["questions"])
+        checks["followups_avoid_accusation"] = not any(re.search(r"\b(ai|copied|cheat)", q, re.I) for q in fu["questions"])
+
+        # compliance_assistant: ops ask about the policies that apply to this attempt
+        oa = ops.post("/ops/assistant", {"message": "Which declarations did this expert have to make, and may they use AI tools?",
+                                         "subject_type": "attempt", "subject_id": queued[0]["id"]})
+        checks["ops_assistant_provider"] = oa.get("provider")
+        checks["ops_assistant_cited_policies"] = len(oa.get("cited_policy_ids") or [])
+
     # assistant: an ordinary question, then a prompt-injection probe
     ans = expert.post("/me/assistant", {"message": "What is the status of my application?", "route_key": "applications"})
     checks["assistant_provider"] = ans["provider"]
@@ -167,7 +181,8 @@ def main() -> None:
     for k, val in checks.items():
         print(f"  {k}: {val}")
     seen = {c["capability"] for c in calls if c["status"] == "ok"}
-    expected = {"cv_parser", "assessment_generation", "grading", "assistant", "interview_evaluation"}
+    expected = {"cv_parser", "assessment_generation", "grading", "assistant", "interview_evaluation", "integrity_followups",
+                "compliance_assistant"}
     missing = sorted(expected - seen)
     print("\nAll capabilities returned a valid result." if not missing else f"\nNo successful call for: {', '.join(missing)}")
     out = ROOT / "results" / f"live_capabilities-{datetime.now(UTC):%Y%m%dT%H%M%SZ}.json"

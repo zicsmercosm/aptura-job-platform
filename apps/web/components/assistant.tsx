@@ -8,7 +8,7 @@ import { Badge, Button, Textarea } from "@/components/ui";
 import { post } from "@/lib/api";
 
 type Answer = {
-  mode: "normal" | "restricted"; provider: "ai" | "fixture" | "rules"; model?: string | null; answer: string;
+  mode: "normal" | "restricted"; restriction?: "assessment" | "proposal" | "independent_work"; provider: "ai" | "fixture" | "rules"; model?: string | null; answer: string;
   sources: { id: string; title: string; link: string }[];
   handoff: { suggested: boolean; category: string | null; link: string };
 };
@@ -73,7 +73,7 @@ export function AssistantLauncher() {
                     <p className="whitespace-pre-line">{t.a.answer}</p>
                     {t.a.sources.length > 0 && <p className="text-xs text-muted">Sources: {t.a.sources.map((s, j) => <span key={s.id}>{j > 0 && ", "}<Link className="text-primary hover:underline" href={s.link}>{s.title}</Link></span>)}</p>}
                     <div className="flex flex-wrap items-center gap-2">
-                      <Badge tone={t.a.provider === "ai" ? "info" : "neutral"}>{t.a.mode === "restricted" ? "Restricted during assessment" : t.a.provider === "ai" ? "AI answer" : "Fixture answer (no AI configured)"}</Badge>
+                      <Badge tone={t.a.provider === "ai" ? "info" : "neutral"}>{t.a.mode === "restricted" ? (t.a.restriction === "proposal" ? "Restricted while drafting" : t.a.restriction === "independent_work" ? "Independent work" : "Restricted during assessment") : t.a.provider === "ai" ? "AI answer" : "Fixture answer (no AI configured)"}</Badge>
                       {t.a.handoff.suggested ? <Link className="text-xs font-medium text-primary hover:underline" href={t.a.handoff.link}>Contact a person</Link>
                         : <Link className="text-xs text-muted hover:underline" href={t.a.handoff.link}>Not helpful? Ask a person</Link>}
                     </div>

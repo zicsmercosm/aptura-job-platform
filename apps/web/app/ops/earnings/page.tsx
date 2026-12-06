@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { Badge, Button, Card, Empty, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge } from "@/components/ui";
 import { api, post } from "@/lib/api";
 
-type Rec = { id: string; expert_name: string; project_name: string; week_start: string; minutes: number | null; units: number | null; currency: string;
+type Rec = { hours_unverified?: boolean; id: string; expert_name: string; project_name: string; week_start: string; minutes: number | null; units: number | null; currency: string;
   rate: string; rate_unit: string; amount: string; status: string; payment_status: string; source: string; simulated: boolean; period: string };
 type Payout = { id: string; expert_name: string; currency: string; period: string; amount: string; status: string; payment_reference: string | null };
 type Fb = { id: string; expert_name: string; week_start: string | null; rating: number | null; quality_score: number | null; comments: string; source: string; simulated: boolean; status: string };
@@ -31,7 +31,8 @@ export default function OpsEarnings() {
   const payouts = useQuery({ queryKey: ["payouts"], queryFn: () => api<Payout[]>("/ops/payouts") });
   const fb = useQuery({ queryKey: ["feedback", "draft"], queryFn: () => api<Fb[]>("/ops/performance-feedback?status=draft") });
   const refresh = () => ["work-records", "payouts", "feedback"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
-  const decide = useMutation({ mutationFn: (b: { id: string; approve: boolean }) => post(`/ops/work-records/${b.id}/decide`, { approve: b.approve, reason: b.approve ? null : "Rejected on review" }), onSuccess: refresh, onError: err });
+  // Hours reported by the task platform are not verified: approving one confirms the hours were checked.
+  const decide = useMutation({ mutationFn: (b: { id: string; approve: boolean; confirmHours?: boolean }) => post(`/ops/work-records/${b.id}/decide`, { approve: b.approve, reason: b.approve ? null : "Rejected on review", confirm_hours: !!b.confirmHours }), onSuccess: refresh, onError: err });
   const importWeek = useMutation({
     mutationFn: () => post<{ created: number; already_recorded: number; unavailable: number; failed: { code: string; message: string }[] }>("/ops/task-platform/import", { week_start: week }),
     onSuccess: (r) => { refresh(); toast.success(`Simulated import: ${r.created} new, ${r.already_recorded} already recorded, ${r.unavailable} unavailable`);
@@ -58,11 +59,11 @@ export default function OpsEarnings() {
               <tbody>{recs.data.map((r) => (
                 <tr key={r.id} className="border-t border-border">
                   <td className="py-1 pr-3">{r.expert_name}</td><td className="py-1 pr-3">{r.project_name}</td><td className="py-1 pr-3">{r.week_start}</td>
-                  <td className="py-1 pr-3">{r.rate_unit === "task" ? `${r.units} tasks` : `${(r.minutes ?? 0) / 60}h`}</td>
+                  <td className="py-1 pr-3">{r.rate_unit === "task" ? `${r.units} tasks` : r.rate_unit === "fixed" ? "Fixed fee" : `${(r.minutes ?? 0) / 60}h`}{r.hours_unverified && <Badge tone="warning" className="ml-1">Hours unverified</Badge>}</td>
                   <td className="py-1 pr-3">{r.currency} {r.amount}</td>
                   <td className="py-1 pr-3">{r.simulated ? <Badge tone="warning">Simulated</Badge> : <Badge>manual</Badge>}</td>
                   <td className="py-1 pr-3"><StatusBadge status={r.status === "approved" ? r.payment_status : r.status} /></td>
-                  <td className="py-1">{r.status === "submitted" && <span className="flex gap-1"><Button size="sm" onClick={() => decide.mutate({ id: r.id, approve: true })}>Approve</Button><Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: r.id, approve: false })}>Reject</Button></span>}</td>
+                  <td className="py-1">{r.status === "submitted" && <span className="flex gap-1"><Button size="sm" title={r.hours_unverified ? "Check these platform-reported hours against the timesheet first" : undefined} onClick={() => decide.mutate({ id: r.id, approve: true, confirmHours: r.hours_unverified })}>{r.hours_unverified ? "Confirm hours and approve" : "Approve"}</Button><Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: r.id, approve: false })}>Reject</Button></span>}</td>
                 </tr>
               ))}</tbody>
             </table></div>

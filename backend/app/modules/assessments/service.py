@@ -246,7 +246,54 @@ def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: 
     return attempt
 
 
-def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, answers: dict, actor: User) -> AssessmentAttempt:
+def attempt_project_id(db: Session, attempt: AssessmentAttempt) -> uuid.UUID | None:
+    """The project whose policy also applies, when this version is a project test for this expert."""
+    from app.modules.projects.models import ProjectMembership
+
+    return db.scalar(select(ProjectMembership.project_id).join(
+        AssessmentRequirement, AssessmentRequirement.membership_id == ProjectMembership.id).where(
+        AssessmentRequirement.version_id == attempt.version_id, ProjectMembership.expert_id == attempt.expert_id)
+        .order_by(ProjectMembership.created_at.desc()).limit(1))
+
+
+def required_declarations(db: Session, attempt: AssessmentAttempt):
+    from app.modules.compliance import policy as cp
+
+    return cp.assessment_declarations(db, attempt.version, attempt_project_id(db, attempt))
+
+
+def _draft_answers(questions: list[dict], answers: dict) -> dict:
+    known = {q["id"] for q in questions}
+    out = {}
+    for k, v in answers.items():
+        if k not in known:
+            continue
+        if isinstance(v, str):
+            v = v[:MAX_ANSWER_CHARS + 1000]
+        elif isinstance(v, list):
+            v = [str(x)[:40] for x in v[:30]]
+        elif isinstance(v, float) and not math.isfinite(v):
+            v = None
+        out[k] = v
+    return out
+
+
+def save_draft(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, answers: dict) -> AssessmentAttempt:
+    """Server-side draft of an in-progress attempt (also past its deadline: a late attempt is still submittable)."""
+    attempt = get_locked(db, AssessmentAttempt, attempt_id)
+    if attempt is None or attempt.expert_id != expert.id:
+        raise not_found("Attempt")
+    if attempt.status != "in_progress":
+        raise conflict("not_in_progress", "This attempt has already been submitted")
+    attempt.answers = {**(attempt.answers or {}), **_draft_answers(attempt.version.questions, answers)}
+    attempt.draft_saved_at = clock.now()
+    return attempt
+
+
+def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, answers: dict, actor: User,
+                   declarations: list[str] | None = None) -> AssessmentAttempt:
+    from app.modules.compliance import policy as cp
+
     attempt = get_locked(db, AssessmentAttempt, attempt_id)
     if attempt is None or attempt.expert_id != expert.id:
         raise not_found("Attempt")
@@ -258,6 +305,17 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
     late = bool(attempt.deadline_at and now > attempt.deadline_at + GRACE)
     questions = attempt.version.questions
     known = {q["id"] for q in questions}
+    # Submission checkpoint of the shared compliance policy service: required declarations at this version, and no
+    # banking or identity numbers in written answers. When blocked, the answers are kept as the server-side draft.
+    required = required_declarations(db, attempt)
+    texts = {f"answers.{q['id']}": str(answers.get(q["id"]) or "") for q in questions
+             if q["type"] in WRITTEN_TYPES and isinstance(answers.get(q["id"]), str)}
+    decision = cp.submission_check(required, declarations, texts)
+    if decision.outcome == "blocked":
+        attempt.answers = {**(attempt.answers or {}), **_draft_answers(questions, answers)}
+        attempt.draft_saved_at = now
+        db.commit()
+        raise cp.policy_error(decision, "Your answers are saved. Fix the highlighted items, then submit again.")
     too_long = [q["id"] for q in questions if q["type"] in WRITTEN_TYPES and len(str(answers.get(q["id"]) or "")) > MAX_ANSWER_CHARS]
     if too_long:
         # Graders only ever see an answer in full, so an answer longer than they accept is refused here rather
@@ -295,9 +353,14 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
         attempt.auto_score = total_percent(breakdown)
         attempt.grading_source = "deterministic"
         attempt.status = "auto_graded"
+    cp.record_declarations(db, actor.id, "attempt", attempt.id, required)
+    meta["declarations"] = [d.key for d in required]
     audit.record(db, actor_id=actor.id, entity_type="attempt", entity_id=attempt.id, expert_id=expert.id,
                  action="attempt_submitted", to_state=attempt.status, meta=meta)
     db.flush()
+    from app.modules.integrity import service as integrity
+
+    integrity.check_attempt(db, attempt)  # review signals only: nothing below reads them
     if attempt.status == "auto_graded" and attempt.version.auto_decide:
         passed = attempt.auto_score >= attempt.version.passing_score
         _decide(db, attempt, "passed" if passed else "failed", attempt.auto_score, None, None)

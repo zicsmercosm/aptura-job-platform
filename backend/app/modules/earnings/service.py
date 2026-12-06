@@ -53,8 +53,10 @@ def amount_for(minutes: int | None, units: int | None, rate: Decimal, unit: str)
         if minutes is None:
             raise DomainError("minutes_required", "Give the hours worked", 422)
         return _q(Decimal(minutes) / Decimal(60) * rate)
-    raise DomainError("unsupported_unit", f"Work records can't be computed for '{unit}' rates (only hourly or per-task); "
-                      "this engagement needs its pay handled outside the platform", 422)
+    if unit == "fixed":
+        return _q(rate)  # one fixed amount per approved weekly record; minutes/units are kept for information only
+    raise DomainError("unsupported_unit", f"Work records can't be computed for '{unit}' rates (only hourly, per-task or "
+                      "fixed); this engagement needs its pay handled outside the platform", 422)
 
 
 def _create(db: Session, m: ProjectMembership, week: date, minutes, units, source, external_ref, provenance, note, actor) -> WorkRecord:
@@ -118,9 +120,12 @@ def import_week(db: Session, week: date, actor: User) -> dict:
         # One membership's problem (unsupported rate unit, a concurrent manual entry) is reported, not fatal.
         try:
             with db.begin_nested():
+                # The task platform reports accepted tasks; its time figures are not verified hours. Hourly records
+                # from it therefore need ops to confirm the hours before approval.
                 rec = _create(db, m, week, ext.minutes, ext.units, provider.name, ext.external_ref,
                               {"provider": provider.name, "simulated": ext.simulated, "fetched_at": clock.now().isoformat(),
-                               "quality_score": ext.quality_score}, "Imported from the (simulated) task platform", actor)
+                               "quality_score": ext.quality_score, "hours_verified": False},
+                              "Imported from the (simulated) task platform", actor)
         except IntegrityError:
             skipped.append(str(m.id))
             continue
@@ -137,7 +142,12 @@ def import_week(db: Session, week: date, actor: User) -> dict:
             "already_recorded": len(skipped), "unavailable": len(unavailable), "failed": failed}
 
 
-def decide(db: Session, record_id: uuid.UUID, approve: bool, reason: str | None, actor: User) -> WorkRecord:
+def hours_unverified(rec: WorkRecord) -> bool:
+    return rec.rate_unit == "hour" and (rec.provenance or {}).get("hours_verified") is False
+
+
+def decide(db: Session, record_id: uuid.UUID, approve: bool, reason: str | None, actor: User,
+           confirm_hours: bool = False) -> WorkRecord:
     rec = get_locked(db, WorkRecord, record_id)
     if rec is None:
         raise not_found("Work record")
@@ -147,6 +157,12 @@ def decide(db: Session, record_id: uuid.UUID, approve: bool, reason: str | None,
         raise DomainError("self_approval", "Someone other than the person who entered this record must approve it", 403)
     if not approve and not (reason or "").strip():
         raise DomainError("reason_required", "Give a reason for rejecting", 422)
+    if approve and hours_unverified(rec):
+        if not confirm_hours:
+            raise conflict("hours_unverified", "These hours come from the task platform and aren't verified. Check them "
+                           "against the engagement (or correct them), then confirm the hours to approve.")
+        rec.provenance = {**rec.provenance, "hours_verified": True, "hours_confirmed_by": str(actor.id),
+                          "hours_confirmed_at": clock.now().isoformat()}
     rec.status = "approved" if approve else "rejected"
     rec.decided_by, rec.decided_at, rec.decision_reason = actor.id, clock.now(), reason
     audit.record(db, actor_id=actor.id, entity_type="work_record", entity_id=rec.id, expert_id=rec.expert_id,
@@ -179,6 +195,10 @@ def period_of(rec: WorkRecord) -> tuple[str, date]:
     """(period key, the last local date included). Monthly: a week belongs to the month whose cutoff day falls on or
     after the week's Friday; later weeks roll into the following month."""
     friday = rec.week_start + timedelta(days=6)
+    if rec.payment_frequency == "on_acceptance":
+        # Paid once the record is approved (accepted work): its own period, payable from the day of approval.
+        decided = calendar.local(rec.decided_at).date() if rec.decided_at else friday
+        return f"accepted:{rec.week_start.isoformat()}:{rec.id}", decided - timedelta(days=1)
     if rec.payment_frequency == "weekly":
         return f"week:{rec.week_start.isoformat()}", friday
     cutoff = rec.monthly_cutoff_day or 28
@@ -258,7 +278,8 @@ def record_out(db: Session, r: WorkRecord) -> dict:
             "units": r.units, "rate": str(r.rate), "currency": r.currency, "rate_unit": r.rate_unit, "terms_version": r.terms_version,
             "amount": str(r.amount), "payment_frequency": r.payment_frequency, "period": period, "source": r.source,
             "simulated": bool(r.provenance.get("simulated")), "provenance": r.provenance, "status": r.status,
-            "payment_status": record_payment_status(db, r), "note": r.note, "decision_reason": r.decision_reason}
+            "payment_status": record_payment_status(db, r), "note": r.note, "decision_reason": r.decision_reason,
+            "hours_unverified": hours_unverified(r)}
 
 
 def payout_out(p: Payout) -> dict:

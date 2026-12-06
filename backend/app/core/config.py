@@ -33,6 +33,8 @@ LLM_CAPABILITIES: dict[str, str] = {
     "assessment_generation": "assessment_generation_model",
     "assistant": "assistant_model",
     "interview_evaluation": "interview_evaluation_model",
+    "integrity_followups": "integrity_followups_model",
+    "compliance_assistant": "compliance_assistant_model",
 }
 _OPENROUTER_ID = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._:~-]+$")
 
@@ -92,6 +94,8 @@ class Settings(BaseSettings):
     assessment_generation_model: str | None = None
     assistant_model: str | None = None
     interview_evaluation_model: str | None = None
+    integrity_followups_model: str | None = None
+    compliance_assistant_model: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: int = 1024
     ai_timeout_seconds: int = 60          # per HTTP call (read timeout); connect timeout is 10 s
@@ -115,11 +119,15 @@ class Settings(BaseSettings):
     # Optional reasoning effort for models that reason by default (e.g. "low"); unset = model default.
     openrouter_reasoning_effort: str | None = None
 
-    operational_timezone: str = "Europe/London"
     max_upload_mb: int = 10
+    # External AI-content detection is off by default. "fixture" gives labelled, simulated results for demos and
+    # tests; a real provider (e.g. Pangram) is a documented extension point only, never enabled without a validated
+    # contract and a shadow-mode evaluation (docs/COMPLIANCE.md).
+    ai_content_detector: Literal["disabled", "fixture"] = "disabled"
 
     @field_validator("llm_provider", "embedding_provider", "cv_parser_model", "grading_model", "embedding_model",
                      "assessment_generation_model", "assistant_model", "interview_evaluation_model",
+                     "integrity_followups_model", "compliance_assistant_model",
                      "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", "ai_temperature",
                      mode="before")
     @classmethod

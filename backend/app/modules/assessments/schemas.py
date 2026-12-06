@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -59,13 +59,22 @@ class Question(BaseModel):
         return self
 
 
+class PolicyDeclaration(BaseModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
+    text: str = Field(min_length=10, max_length=500)
+
+
 class Policy(BaseModel):
     permitted_tools: str = Field("", max_length=2000)
     confidentiality: str = Field("", max_length=2000)  # confidentiality, ownership and permitted use of submitted work
     adjustments: str = Field("", max_length=1000)  # how to ask for an adjustment or support
+    # Assessment-level rules and extra declarations. Checked by the compliance policy service on publication: they can
+    # add to, but never switch off, platform-mandatory safeguards.
+    rules: dict[str, Any] = Field(default_factory=dict)
+    declarations: list[PolicyDeclaration] = Field(default_factory=list, max_length=5)
 
     def is_empty(self) -> bool:
-        return not (self.permitted_tools or self.confidentiality or self.adjustments)
+        return not (self.permitted_tools or self.confidentiality or self.adjustments or self.rules or self.declarations)
 
 
 class VersionIn(BaseModel):
@@ -158,3 +167,8 @@ class ReviewIn(BaseModel):
 
 class SubmitIn(BaseModel):
     answers: dict[str, str | list[str] | float | int]
+    declarations: list[str] = Field(default_factory=list, max_length=20)  # keys of the required declarations ticked
+
+
+class DraftIn(BaseModel):
+    answers: dict[str, str | list[str] | float | int | None]

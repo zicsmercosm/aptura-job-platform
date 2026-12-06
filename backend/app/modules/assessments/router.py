@@ -16,7 +16,7 @@ from app.modules.assessments.grading import candidate_questions
 from app.modules.assessments.models import (AssessmentAttempt, AssessmentDefinition, AssessmentFile, AssessmentVersion,
                                             AttemptFile, AttemptGrant, PilotReview)
 from app.modules.assessments.schemas import (AssessmentIn, AssessmentOut, GenerateIn, GrantIn, PilotFeedbackIn, PilotInviteIn,
-                                             ReviewIn, StartIn, SubmitIn, VersionIn, VersionSummary)
+                                             DraftIn, ReviewIn, StartIn, SubmitIn, VersionIn, VersionSummary)
 from app.modules.compliance.notices import policy_text
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
@@ -234,7 +234,8 @@ def _candidate_view(db: Session, a: AssessmentAttempt) -> dict:
         "started_at": a.started_at.isoformat(), "deadline_at": a.deadline_at.isoformat() if a.deadline_at else None,
         "server_now": clock.now().isoformat(), "questions": candidate_questions(a.version.questions),
         "answers": a.answers, "final_score": a.final_score if decided else None, "passing_score": a.version.passing_score,
-        "feedback": feedback,
+        "feedback": feedback, "draft_saved_at": a.draft_saved_at.isoformat() if a.draft_saved_at else None,
+        "required_declarations": [d.out() for d in service.required_declarations(db, a)] if a.status == "in_progress" else [],
     }
 
 
@@ -303,9 +304,16 @@ def submit_pilot(review_id: uuid.UUID, body: PilotFeedbackIn, user: User = Depen
     return {"id": str(r.id), "status": r.status}
 
 
+@router.put("/me/attempts/{attempt_id}/draft")
+def save_draft(attempt_id: uuid.UUID, body: DraftIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    a = service.save_draft(db, experts.profile_for_user(db, user), attempt_id, body.answers)
+    db.commit()
+    return {"draft_saved_at": a.draft_saved_at.isoformat()}
+
+
 @router.post("/me/attempts/{attempt_id}/submit")
 def submit(attempt_id: uuid.UUID, body: SubmitIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    a = service.submit_attempt(db, experts.profile_for_user(db, user), attempt_id, body.answers, user)
+    a = service.submit_attempt(db, experts.profile_for_user(db, user), attempt_id, body.answers, user, body.declarations)
     db.commit()
     db.refresh(a)
     return _candidate_view(db, a)

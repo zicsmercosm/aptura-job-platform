@@ -122,14 +122,23 @@ def answer(db: Session, expert: ExpertProfile, message: str, route_key: str, pro
 
         raise DomainError("rate_limited", "You've asked a lot of questions in a short time. Try again in a few minutes, "
                           "or contact Support.", 429)
-    if context.active_attempt(db, expert) is not None:
+    restriction = context.independent_work_restriction(db, expert)
+    if restriction is not None or context.is_write_request(message):
+        # Enforced here, before any model call or context lookup, whatever page or session the question comes from.
         help_src = next(h for h in context.HELP if h["id"] == "help:support")
+        text = {
+            "assessment": "You have an assessment in progress, so I can't help with its questions or content. For a "
+                          "technical problem or an adjustment, contact a person on the ops team; your timer keeps running.",
+            "proposal": "You're drafting a proposal for a project that requires briefs written without AI help, so I can't "
+                        "help with proposals until it is submitted or withdrawn. For anything else, contact the ops team.",
+        }.get(restriction, "Assessments and proposals must be your own work, so I can't write or improve answers, briefs "
+                           "or solutions. I can explain how the process works or put you in touch with a person.")
         return {
-            "mode": "restricted", "provider": "rules",
-            "answer": "You have an assessment in progress, so I can't help with its questions or content. For a technical "
-                      "problem or an adjustment, contact a person on the ops team; your timer keeps running.",
+            "mode": "restricted", "provider": "rules", "restriction": restriction or "independent_work",
+            "answer": text,
             "sources": [{"id": help_src["id"], "title": help_src["title"], "link": help_src["link"]}],
-            "handoff": {"suggested": True, "category": "technical", "link": "/expert/support?category=technical"},
+            "handoff": {"suggested": True, "category": "technical" if restriction == "assessment" else "other",
+                        "link": f"/expert/support?category={'technical' if restriction == 'assessment' else 'other'}"},
         }
     if route_key not in context.ROUTES:
         route_key = "dashboard"

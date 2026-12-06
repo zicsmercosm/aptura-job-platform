@@ -126,7 +126,7 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
     m = ProjectMembership(project_id=project.id, expert_id=expert.id, status="invited", invited_by=actor.id,
                           invited_at=clock.now(), match_snapshot=match_snapshot)
     m.terms = [EngagementTerms(version=1, role=body.role, rate=body.rate, currency=body.currency.upper(),
-                               weekly_hours=body.weekly_hours, notes=body.notes)]
+                               weekly_hours=body.weekly_hours, rate_unit=body.rate_unit, notes=body.notes)]
     db.add(m)
     try:
         db.flush()
@@ -141,7 +141,17 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
     return m
 
 
-def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept: bool, actor: User) -> ProjectMembership:
+def own_membership(db: Session, expert: ExpertProfile, membership_id: uuid.UUID) -> ProjectMembership:
+    m = db.get(ProjectMembership, membership_id)
+    if m is None or m.expert_id != expert.id:
+        raise not_found("Membership")
+    return m
+
+
+def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept: bool, actor: User,
+            declarations: list[str] | None = None) -> ProjectMembership:
+    from app.modules.compliance import policy as cp
+
     m = get_locked(db, ProjectMembership, membership_id)
     if m is None or m.expert_id != expert.id:
         raise not_found("Invitation")
@@ -150,6 +160,11 @@ def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept
     if not accept:
         _transition(db, m, "declined", actor.id)
     else:
+        # Onboarding checkpoint: the project's declarations (confidentiality and the project's own) at the current
+        # project policy version.
+        required = cp.project_declarations(db, m.project_id)
+        cp.enforce(cp.Decision(cp.missing_declarations(required, declarations)))
+        cp.record_declarations(db, actor.id, "membership", m.id, required)
         m.current_terms.accepted_at = clock.now()
         reqs = _requirements(db, m)
         _transition(db, m, "ready" if all(r.status == "satisfied" for r in reqs) else "requirements_pending", actor.id)
@@ -211,6 +226,12 @@ def assignment_blockers(db: Session, m: ProjectMembership, project: Project) -> 
     expert = db.get(ExpertProfile, m.expert_id)
     blockers.extend(evaluate(project, expert).blockers)
     blockers.extend(readiness(db, m.expert_id).blockers)
+    # Shared compliance policy service: project declarations at the current policy version (blocked) and a confirmed
+    # integrity violation on record (human review: an admin can proceed with a reason, like other eligibility checks).
+    from app.modules.compliance.policy import membership_findings
+
+    for f in membership_findings(db, m, stage="assignment"):
+        blockers.append(Blocker(f.code, f.explanation, overridable=f.severity == "human_review"))
     assigned = db.scalar(select(func.count()).where(ProjectMembership.project_id == project.id, ProjectMembership.status == "assigned")) or 0
     if m.status != "assigned" and assigned >= project.capacity:
         blockers.append(Blocker("capacity_full", f"Project is at capacity ({assigned}/{project.capacity})"))

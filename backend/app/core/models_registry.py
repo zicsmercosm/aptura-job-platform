@@ -17,3 +17,5 @@ from app.modules.sourcing import models as _sourcing  # noqa: F401
 from app.modules.hub import models as _hub  # noqa: F401
 from app.modules.earnings import models as _earnings  # noqa: F401
 from app.modules.interviews import models as _interviews  # noqa: F401
+from app.modules.integrity import models as _integrity  # noqa: F401
+from app.modules.proposals import models as _proposals  # noqa: F401

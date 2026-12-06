@@ -1,6 +1,9 @@
 """Typed domain errors rendered as a consistent JSON shape.
 
-{"error": {"code": "...", "message": "...", "blocked_by": [{"code": "...", "message": "...", "overridable": false}]}}
+{"error": {"code": "...", "message": "...", "blocked_by": [{"code": "...", "message": "...", "overridable": false}],
+           "findings": [{"code", "policy_id", "policy_version", "severity", "field", "explanation", "resolution"}]}}
+
+`findings` comes from the compliance policy service (app/modules/compliance/policy.py) and is empty otherwise.
 """
 from dataclasses import dataclass, field
 
@@ -22,6 +25,7 @@ class DomainError(Exception):
     message: str
     status: int = 400
     blocked_by: list[Blocker] = field(default_factory=list)
+    findings: list[dict] = field(default_factory=list)
 
 
 def not_found(what: str) -> DomainError:
@@ -46,6 +50,7 @@ def register_error_handlers(app: FastAPI) -> None:
                     "code": exc.code,
                     "message": exc.message,
                     "blocked_by": [b.__dict__ for b in exc.blocked_by],
+                    "findings": exc.findings,
                 }
             },
         )

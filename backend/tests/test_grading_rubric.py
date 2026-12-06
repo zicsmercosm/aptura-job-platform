@@ -9,7 +9,7 @@ from app.integrations.ai.base import GradeResult
 from app.integrations.ai.schemas import CriterionScore, GradeOutput
 from app.modules.ai_usage.models import AiCall
 from app.modules.assessments.grading import match_criteria, rubric_score
-from tests.conftest import drain
+from tests.conftest import drain, decl
 from tests.test_journey import profile_body
 
 RUBRIC = [{"criterion": "Identifies shared mutable default", "weight": 2}, {"criterion": "Correct fix", "weight": 2},
@@ -45,7 +45,7 @@ def _submit_written(ops, expert):
     expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
     app_ = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", json={})
     att = expert.ok("POST", f"/api/v1/assessment-requirements/{app_['steps'][0]['requirement_id']}/start")
-    expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"q1": "The default list is shared; use None."}})
+    expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"q1": "The default list is shared; use None."}})
     return att["id"]
 
 

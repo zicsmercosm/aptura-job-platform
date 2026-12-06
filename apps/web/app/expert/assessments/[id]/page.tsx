@@ -3,8 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card, ErrorBox, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
-import { api, post } from "@/lib/api";
+import { Badge, Button, Card, DeclarationChecklist, type Declaration, ErrorBox, FindingList, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { api, findingsFor, post, put } from "@/lib/api";
 
 function FileAnswer({ attemptId, q, files, onUploaded, onBusy }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void; onBusy: (id: string, busy: boolean) => void }) {
   const up = useMutation({
@@ -32,6 +32,7 @@ type Attempt = {
   deliverables: string[]; reference_files: FileRef[]; files: FileRef[];
   deadline_at: string | null; server_now: string; questions: Q[]; answers: Record<string, string | string[]>;
   final_score: number | null; passing_score: number; feedback: string[];
+  draft_saved_at: string | null; required_declarations: Declaration[];
 };
 
 function useCountdown(deadline: string | null, serverNow: string | undefined) {
@@ -60,16 +61,31 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
   const onBusy = useCallback((qid: string, b: boolean) => setUploading((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
   const anyUploading = Object.values(uploading).some(Boolean);
+  const [declared, setDeclared] = useState<string[]>([]);
+  const [reviewing, setReviewing] = useState(false);
+  const [savedAt, setSavedAt] = useState<string | null>(null);
   useEffect(() => {
     if (!a) return;
+    // This device's copy wins (it may be newer than the last server save); otherwise the server-side draft.
     const saved = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
     setAnswers(saved ? JSON.parse(saved) : a.answers ?? {});
+    setSavedAt(a.draft_saved_at);
   }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (Object.keys(answers).length) localStorage.setItem(storageKey, JSON.stringify(answers)); }, [answers, storageKey]);
+  // Server-side draft: saved a moment after each change, so answers survive a new device or a cleared browser.
+  const inProgress = a?.status === "in_progress";
+  useEffect(() => {
+    if (!inProgress || !Object.keys(answers).length) return;
+    const t = setTimeout(() => {
+      put<{ draft_saved_at: string }>(`/me/attempts/${id}/draft`, { answers }).then((r) => setSavedAt(r.draft_saved_at)).catch(() => undefined);
+    }, 1500);
+    return () => clearTimeout(t);
+  }, [answers, id, inProgress]);
   const left = useCountdown(a?.deadline_at ?? null, a?.server_now);
   const submit = useMutation({
-    mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers }),
+    mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers, declarations: declared }),
     onSuccess: (res) => { localStorage.removeItem(storageKey); qc.setQueryData(["attempt", id], res); qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "attempt" }); },
+    onError: () => setReviewing(true),  // show the findings next to the declarations and answers
   });
   useEffect(() => { if (left === 0 && a?.status === "in_progress" && !submit.isPending) submit.mutate(); }, [left]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -112,7 +128,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
           {a.reference_files.length > 0 && <p>Reference files: {a.reference_files.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/assessment-files/${f.id}/download`}>{f.filename}</a>)}</p>}
         </Card>
       )}
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submit.mutate(); }}>
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (reviewing) submit.mutate(); else setReviewing(true); }}>
         {a.questions.map((q, i) => (
           <Card key={q.id}>
             <fieldset>
@@ -146,13 +162,27 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
                   <Textarea aria-label={`Answer to question ${i + 1}`} rows={q.type === "long_text" ? 8 : 3} value={(answers[q.id] as string) ?? ""} maxLength={20000} onChange={(e) => set(q.id, e.target.value)} />
                 </>
               )}
+              <FindingList findings={findingsFor(submit.error, `answers.${q.id}`)} />
             </fieldset>
           </Card>
         ))}
+        {reviewing && (
+          <Card className="space-y-3" aria-label="Review and confirm">
+            <h2 className="font-semibold">Review and confirm</h2>
+            <p className="text-sm">{answered} of {a.questions.length} questions answered.
+              {a.questions.filter((q) => q.required && !answers[q.id]?.toString().trim()).length > 0 && <span className="text-danger"> Some required questions are still empty.</span>}</p>
+            <DeclarationChecklist items={a.required_declarations} checked={declared} onChange={setDeclared} />
+            <p className="text-xs text-muted">Declarations are recorded with the policy version shown. They are not consent to data processing.</p>
+          </Card>
+        )}
         <ErrorBox error={submit.error} />
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · answers are saved on this device</p>
-          <Button type="submit" loading={submit.isPending} disabled={anyUploading} title={anyUploading ? "Wait for the upload to finish" : undefined}>Submit answers</Button>
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {savedAt ? `draft saved ${new Date(savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>
+          <div className="flex gap-2">
+            {reviewing && <Button type="button" variant="secondary" onClick={() => setReviewing(false)}>Back to answers</Button>}
+            <Button type="submit" loading={submit.isPending} disabled={anyUploading || (reviewing && declared.length < a.required_declarations.length)}
+              title={anyUploading ? "Wait for the upload to finish" : undefined}>{reviewing ? "Confirm and submit" : "Review and submit"}</Button>
+          </div>
         </div>
       </form>
     </>

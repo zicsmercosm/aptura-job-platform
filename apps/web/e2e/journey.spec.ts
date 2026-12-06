@@ -45,7 +45,11 @@ test("expert applies, ops accepts, onboards and staffs them", async ({ browser }
   await expert.getByLabel("[0, 2, 4]").check();
   await expert.getByLabel("yield").check();
   await expert.getByLabel("Created once and shared between calls").check();
-  await expert.getByRole("button", { name: "Submit answers" }).click();
+  await expert.getByRole("button", { name: "Review and submit" }).click();
+  // Confirm step: every required declaration (independent work, confidentiality) is ticked before submitting.
+  const confirm = expert.getByLabel("Review and confirm");
+  for (const box of await confirm.getByRole("checkbox").all()) await box.check();
+  await expert.getByRole("button", { name: "Confirm and submit" }).click();
   await expect(expert.getByText(/100%/).first()).toBeVisible();
 
   // Ops: accept and send an offer
@@ -89,6 +93,8 @@ test("expert applies, ops accepts, onboards and staffs them", async ({ browser }
 
   // Expert: accept terms (Python quiz carries over as the project test)
   await expert.goto("/expert/projects");
+  await expect(expert.getByRole("button", { name: "Accept terms" })).toBeDisabled();  // declarations first
+  for (const box of await expert.getByRole("checkbox").all()) await box.check();
   await expert.getByRole("button", { name: "Accept terms" }).click();
 
   // Ops: assign

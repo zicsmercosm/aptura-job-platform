@@ -66,6 +66,7 @@ class AssessmentAttempt(IdMixin, TimestampMixin, Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    draft_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # server-side draft of answers
     answers: Mapped[dict] = mapped_column(JSONB, default=dict)
     auto_score: Mapped[int | None] = mapped_column(Integer)  # percent, as recommended by grader
     breakdown: Mapped[list] = mapped_column(JSONB, default=list)  # per question / criterion with evidence

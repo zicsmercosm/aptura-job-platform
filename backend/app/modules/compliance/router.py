@@ -1,4 +1,5 @@
 import uuid
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -8,6 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.security import current_user, require_expert, require_ops
 from app.modules.auth.models import User
+from app.modules.compliance import policy as cp
 from app.modules.compliance import service
 from app.modules.compliance.models import SupportRequest
 from app.modules.compliance.notices import NOTICES
@@ -71,3 +73,63 @@ def resolve(request_id: uuid.UUID, body: ResolveIn, user: User = Depends(require
     r = service.resolve_support_request(db, request_id, body.resolution, user)
     db.commit()
     return service.support_out(r)
+
+
+# --- Shared compliance policies --------------------------------------------------------------------------------------
+
+class PolicyDeclarationIn(BaseModel):
+    id: str = Field(pattern=r"^[a-z][a-z0-9_]{0,39}$")
+    text: str = Field(min_length=10, max_length=500)
+
+
+class ProjectPolicyIn(BaseModel):
+    rules: dict[str, Any] = Field(default_factory=dict)
+    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
+    notes: str = Field("", max_length=2000)
+
+
+class CheckIn(BaseModel):
+    level: Literal["project", "assessment", "proposal"]
+    project_id: uuid.UUID | None = None
+    rules: dict[str, Any] = Field(default_factory=dict)
+    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
+
+
+@router.get("/compliance/policies")
+def platform_policies(_: User = Depends(current_user)):
+    return {"levels": list(cp.LEVELS), "outcomes": list(cp.OUTCOMES), "rules": cp.RULE_LABELS, "platform": cp.platform_out()}
+
+
+@router.get("/ops/projects/{project_id}/policy")
+def project_policy(project_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    from app.modules.compliance.models import ProjectPolicy
+
+    rows = db.scalars(select(ProjectPolicy).where(ProjectPolicy.project_id == project_id).order_by(ProjectPolicy.version.desc())).all()
+    current = rows[0] if rows else None
+    return {"current": service.project_policy_out(current) if current else None,
+            "history": [service.project_policy_out(r) for r in rows],
+            "effective_rules": cp.effective_rules(current.rules if current else None),
+            "declarations": [d.out() for d in cp.project_declarations(db, project_id)]}
+
+
+@router.post("/ops/projects/{project_id}/policy", status_code=201)
+def save_project_policy(project_id: uuid.UUID, body: ProjectPolicyIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    pp = service.save_project_policy(db, project_id, body.rules, [d.model_dump() for d in body.declarations], body.notes, user)
+    db.commit()
+    return service.project_policy_out(pp)
+
+
+@router.post("/ops/compliance/check")
+def dry_run(body: CheckIn, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    """Builder preview: the same validation that runs on save and publication, without saving anything."""
+    pp = cp.current_project_policy(db, body.project_id) if body.level != "project" else None
+    return cp.validate_level(body.level, f"{body.level}:preview", "preview", body.rules, [d.model_dump() for d in body.declarations],
+                             parent=pp.rules if pp else None,
+                             parent_declaration_ids={d["id"] for d in (pp.declarations if pp else [])}).out()
+
+
+@router.get("/ops/integrations")
+def integrations(_: User = Depends(require_ops)):
+    from app.integrations.external import integration_status
+
+    return integration_status()

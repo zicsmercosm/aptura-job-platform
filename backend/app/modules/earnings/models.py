@@ -28,7 +28,7 @@ class WorkRecord(IdMixin, TimestampMixin, Base):
     rate_unit: Mapped[str] = mapped_column(String(16))
     terms_version: Mapped[int] = mapped_column(Integer)
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
-    payment_frequency: Mapped[str] = mapped_column(String(16))  # weekly | monthly (snapshot)
+    payment_frequency: Mapped[str] = mapped_column(String(16))  # weekly | monthly | on_acceptance (snapshot)
     monthly_cutoff_day: Mapped[int | None] = mapped_column(Integer)  # snapshot, monthly only
     source: Mapped[str] = mapped_column(String(32))  # manual | mock_task_platform
     external_ref: Mapped[str | None] = mapped_column(String(120), unique=True)
@@ -48,7 +48,7 @@ class Payout(IdMixin, TimestampMixin, Base):
     expert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expert_profiles.id"), index=True)
     currency: Mapped[str] = mapped_column(String(3))
     frequency: Mapped[str] = mapped_column(String(16))
-    period_key: Mapped[str] = mapped_column(String(32))  # e.g. week:2026-12-05 or month:2026-12
+    period_key: Mapped[str] = mapped_column(String(64))  # week:2026-12-05 | month:2026-12 | accepted:<week>:<record>
     amount: Mapped[Decimal] = mapped_column(Numeric(12, 2))
     status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | approved | processing | paid
     prepared_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))

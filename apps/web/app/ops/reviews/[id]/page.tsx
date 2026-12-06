@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { use, useState } from "react";
 import { toast } from "sonner";
+import { IntegrityPanel } from "@/components/integrity-panel";
 import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { dateTime } from "@/lib/format";
@@ -144,6 +145,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
           )}
         </Card>
       </div>
+      {a.submitted_at && <div className="mt-6"><IntegrityPanel subjectType="attempt" subjectId={a.id} /></div>}
     </>
   );
 }

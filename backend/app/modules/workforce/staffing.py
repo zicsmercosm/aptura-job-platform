@@ -119,7 +119,7 @@ def candidates(db: Session, r: StaffingRequest) -> dict:
 
 
 def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float, actor: User,
-          expires_in_hours: int | None = None) -> AllocationReservation:
+          expires_in_hours: int | None = None, review_reason: str | None = None) -> AllocationReservation:
     r = get_locked(db, StaffingRequest, request_id)
     if r is None:
         raise not_found("Staffing request")
@@ -156,6 +156,11 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
         blockers.append(Blocker("exceeds_request", f"Only {remaining / 60:g}h of this request remain unfilled or unoffered"))
     if blockers:
         raise conflict("offer_blocked", "This offer can't be made", blockers)
+    # Staffing checkpoint of the shared compliance policy service.
+    from app.modules.compliance import policy as cp
+
+    reviewed = cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing")), override_reason=review_reason,
+                          message="Compliance review needed before this offer")
     expires = clock.now() + timedelta(hours=expires_in_hours or get_settings().staffing_offer_hours)
     res = AllocationReservation(staffing_request_id=r.id, membership_id=m.id, expert_id=expert_id, week_start=r.week_start,
                                 minutes=minutes, status="offered", expires_at=expires, offered_by=actor.id)
@@ -165,7 +170,8 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     notify(db, e.user_id, "staffing_offer", f"Extra hours offered: {r.project.name}",
            f"{minutes / 60:g}h in the week of {r.week_start}. Accept or decline before {expires:%a %d %b %H:%M} UTC.", "/expert")
     audit.record(db, actor_id=actor.id, entity_type="allocation_reservation", entity_id=res.id, expert_id=expert_id,
-                 action="staffing_offer_made", meta={"request_id": str(r.id), "minutes": minutes})
+                 action="staffing_offer_made", reason=(review_reason or "").strip() or None if reviewed else None,
+                 meta={"request_id": str(r.id), "minutes": minutes, "compliance_findings": [f["code"] for f in reviewed]})
     return res
 
 

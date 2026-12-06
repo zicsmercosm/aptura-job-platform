@@ -13,7 +13,7 @@ from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.notifications.models import Notification
 from app.modules.workforce import calendar, scheduler, staffing
-from tests.conftest import make_expert
+from tests.conftest import make_expert, accept_invitation
 from tests.test_journey import profile_body
 
 API = "/api/v1"
@@ -37,7 +37,7 @@ def ready_expert(ops, email: str, name: str):
 
 def assign(ops, e, eid, project_id, hours=20):
     m = ops.ok("POST", f"{API}/ops/projects/{project_id}/invitations", 201, json={"expert_id": eid, "rate": 40, "weekly_hours": hours})
-    e.ok("POST", f"{API}/me/invitations/{m['id']}/respond", json={"accept": True})
+    accept_invitation(e, m['id'])
     return ops.ok("POST", f"{API}/ops/memberships/{m['id']}/assign")
 
 

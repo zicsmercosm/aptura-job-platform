@@ -202,7 +202,9 @@ class Expert(Client):
 
     def take(self, requirement_id: str, answers: dict):
         att = self.post(f"/assessment-requirements/{requirement_id}/start")
-        res = self.post(f"/me/attempts/{att['id']}/submit", {"answers": answers})
+        # The expert ticks every required declaration (platform, assessment and project ones) on the confirm step.
+        keys = [d["key"] for d in att["required_declarations"]]
+        res = self.post(f"/me/attempts/{att['id']}/submit", {"answers": answers, "declarations": keys})
         drain()
         return res
 
@@ -296,7 +298,8 @@ def final_product_demo(ops: "Client", pools: dict, *, swe, atlas, meridian, atla
                                        "note": "Entered from the reviewer's timesheet (demo)"})
     for r in ops.get("/ops/work-records"):
         if r["status"] == "submitted":
-            finance.post(f"/ops/work-records/{r['id']}/decide", {"approve": True})  # four eyes: entered by Olivia
+            # Four eyes: entered by Olivia. Platform-reported hours are confirmed against the timesheet first.
+            finance.post(f"/ops/work-records/{r['id']}/decide", {"approve": True, "confirm_hours": r["hours_unverified"]})
     ops.post("/ops/payouts/prepare", {})
     for p in ops.get("/ops/payouts", params={"status": "pending"}):
         finance.post(f"/ops/payouts/{p['id']}/advance", {"status": "approved"})
@@ -313,6 +316,40 @@ def final_product_demo(ops: "Client", pools: dict, *, swe, atlas, meridian, atla
         {"id": "q2", "prompt": "How do you decide whether an AI-written solution is 'good enough' versus needs a rewrite?"},
     ]})
     ops.post("/ops/interviews", {"template_id": tpl["id"], "expert_id": tom.id})
+
+    # Compliance and proposals: a project that prohibits AI-written briefs, with a versioned policy, a published
+    # multi-step proposal form, and two submitted proposals whose briefs overlap (an integrity signal for review).
+    lexicon = ops.post("/ops/projects", {"name": "Lexicon legal briefs", "description": "Experts propose and write legal "
+                                         "reasoning briefs for model evaluation.", "capacity": 6, "mandatory_skills": [],
+                                         "default_rate": 60, "currency": "USD", "weekly_hours": 8})
+    ops.post(f"/ops/projects/{lexicon['id']}/policy", {
+        "rules": {"ai_written_briefs_prohibited": True},
+        "declarations": [{"id": "client_nda", "text": "I will treat the client's prompts and examples as confidential."}],
+        "notes": "Client requires briefs written without AI assistance."})
+    form = ops.post(f"/ops/projects/{lexicon['id']}/proposal-forms", {
+        "title": "Lexicon brief proposal", "instructions": "Propose one reasoning brief. Two open proposals per expert at most.",
+        "sections": [
+            {"id": "about", "title": "About you", "fields": [
+                {"id": "name", "type": "short_text", "label": "Your name", "required": True, "prefill": "full_name"},
+                {"id": "years", "type": "numeric", "label": "Years of relevant experience", "min": 0, "max": 60, "prefill": "years_experience"},
+                {"id": "profile_link", "type": "url", "label": "Professional profile (optional)", "prefill": "linkedin_url"}]},
+            {"id": "brief", "title": "Your brief", "fields": [
+                {"id": "area", "type": "single_select", "label": "Area of law", "required": True,
+                 "options": [{"id": "contract", "text": "Contract law"}, {"id": "employment", "text": "Employment law"}]},
+                {"id": "pitch", "type": "long_text", "label": "Brief outline", "required": True, "max_words": 400,
+                 "help": "What should the model reason about, and what would a strong answer include?"}]}],
+        "roles": [{"id": "writer", "label": "Brief writer"}, {"id": "reviewer", "label": "Brief reviewer"}],
+        "categories": [{"id": "contract", "label": "Contract law", "quota": 3}, {"id": "employment", "label": "Employment law", "quota": 3}],
+        "max_open_per_expert": 2})
+    ops.post(f"/ops/proposal-forms/{form['id']}/publish")
+    outline = ("The model should decide whether a late delivery clause excuses the supplier when the delay was caused by a "
+               "subcontractor strike. A strong answer identifies the force majeure clause, checks whether strikes are "
+               "listed, distinguishes the supplier's own workforce from a subcontractor, considers whether the supplier "
+               "took reasonable steps to mitigate, and explains the remedies available to the buyer if the clause does not apply.")
+    for who, answer in ((maya, outline), (priya, outline.replace("A strong answer", "A good answer"))):
+        prop = who.post(f"/me/proposal-forms/{form['id']}/proposals", {"role": "writer", "category": "contract"})
+        keys = [d["key"] for d in who.get(f"/me/proposals/{prop['id']}")["required_declarations"]]
+        who.post(f"/me/proposals/{prop['id']}/submit", {"answers": {"area": "contract", "pitch": answer}, "declarations": keys})
 
 
 def seed_state() -> str:
@@ -421,7 +458,8 @@ def seed() -> None:
 
     def invite_assign(e: Expert, proj: dict, rate):
         m = ops.post(f"/ops/projects/{proj['id']}/invitations", {"expert_id": e.id, "rate": rate, "currency": "USD", "weekly_hours": proj.get("weekly_hours")})
-        e.post(f"/me/invitations/{m['id']}/respond", {"accept": True})
+        keys = [d["key"] for d in e.get(f"/me/memberships/{m['id']}/declarations")]
+        e.post(f"/me/invitations/{m['id']}/respond", {"accept": True, "declarations": keys})
         drain()
         ops.post(f"/ops/memberships/{m['id']}/assign")
         return m

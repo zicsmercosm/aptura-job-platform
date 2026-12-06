@@ -9,7 +9,7 @@ from app.core.db import SessionLocal
 from app.integrations.ai.base import AIOutputError, StructuredResult
 from app.modules.ai_usage.models import AiCall
 from app.modules.assessments.generation import GeneratedAssessment
-from tests.conftest import make_expert
+from tests.conftest import make_expert, decl
 from tests.test_journey import QUIZ, answer_quiz, profile_body
 
 PRACTICAL = {
@@ -119,7 +119,7 @@ def test_practical_submission_validation_storage_and_human_review(ops, expert):
     att = expert.ok("POST", f"/api/v1/assessment-requirements/{req}/start", json={"acknowledge_policy": True})
     assert "correct_value" not in str(att["questions"]) and att["questions"][2]["allowed_types"] == ["pdf"]
     # Required answers and file checks
-    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"q2": "not a link"}})
+    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"q2": "not a link"}})
     assert r.status_code == 422 and "q1 is required" in r.json()["error"]["message"] and "q3 is required" in r.json()["error"]["message"]
     up = f"/api/v1/me/attempts/{att['id']}/files"
     r = expert.post(up, data={"question_id": "q3"}, files={"file": ("deck.docx", PDF, "application/pdf")})
@@ -131,7 +131,7 @@ def test_practical_submission_validation_storage_and_human_review(ops, expert):
     other = make_expert("eve@test.dev", "Eve")
     assert other.get(f"/api/v1/attempt-files/{f['id']}/download").status_code == 404
     assert ops.get(f"/api/v1/attempt-files/{f['id']}/download").content == PDF
-    res = expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"q1": "3", "q2": "https://example.com/deck"}})
+    res = expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"q1": "3", "q2": "https://example.com/deck"}})
     assert res["status"] == "awaiting_review"  # practical work always waits for a person
     detail = ops.ok("GET", f"/api/v1/ops/attempts/{att['id']}")
     assert detail["answers"]["q3"] == f["id"] and detail["breakdown"][0]["earned"] == 1 and detail["files"][0]["filename"] == "deck.pdf"

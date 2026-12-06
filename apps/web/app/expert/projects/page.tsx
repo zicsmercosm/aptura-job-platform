@@ -1,16 +1,25 @@
 "use client";
 import Link from "next/link";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { StepRow } from "@/components/step-runner";
-import { Button, Card, Empty, ErrorBox, PageHeader, Spinner, StatusBadge } from "@/components/ui";
-import { post } from "@/lib/api";
+import { Button, Card, DeclarationChecklist, type Declaration, Empty, ErrorBox, PageHeader, Spinner, StatusBadge } from "@/components/ui";
+import { api, post } from "@/lib/api";
 import { date } from "@/lib/format";
 import { useMyProjects } from "@/lib/expert-queries";
 import type { Membership } from "@/lib/types";
 
 function ProjectCard({ m }: { m: Membership }) {
   const qc = useQueryClient();
-  const respond = useMutation({ mutationFn: (accept: boolean) => post(`/me/invitations/${m.id}/respond`, { accept }), onSuccess: () => qc.invalidateQueries() });
+  const [declared, setDeclared] = useState<string[]>([]);
+  // Project declarations at the current project policy version (onboarding checkpoint); re-asked after a policy change.
+  const decl = useQuery({
+    queryKey: ["membership-declarations", m.id], enabled: ["invited", "assigned", "ready", "requirements_pending"].includes(m.status),
+    queryFn: () => api<(Declaration & { declared: boolean })[]>(`/me/memberships/${m.id}/declarations`),
+  });
+  const outstanding = (decl.data ?? []).filter((d) => !d.declared);
+  const respond = useMutation({ mutationFn: (accept: boolean) => post(`/me/invitations/${m.id}/respond`, { accept, declarations: declared }), onSuccess: () => qc.invalidateQueries() });
+  const redeclare = useMutation({ mutationFn: () => post(`/me/memberships/${m.id}/declarations`, { declarations: declared }), onSuccess: () => { setDeclared([]); qc.invalidateQueries(); } });
   const t = m.terms;
   return (
     <Card>
@@ -31,9 +40,20 @@ function ProjectCard({ m }: { m: Membership }) {
         </dl>
       )}
       {m.status === "invited" && (
-        <div className="mt-4 flex gap-2">
-          <Button size="sm" loading={respond.isPending} onClick={() => respond.mutate(true)}>Accept terms</Button>
-          <Button size="sm" variant="secondary" onClick={() => respond.mutate(false)}>Decline</Button>
+        <div className="mt-4 space-y-3">
+          <DeclarationChecklist items={outstanding} checked={declared} onChange={setDeclared} />
+          <div className="flex gap-2">
+            <Button size="sm" loading={respond.isPending} disabled={declared.length < outstanding.length} onClick={() => respond.mutate(true)}>Accept terms</Button>
+            <Button size="sm" variant="secondary" onClick={() => respond.mutate(false)}>Decline</Button>
+          </div>
+        </div>
+      )}
+      {m.status !== "invited" && outstanding.length > 0 && (
+        <div className="mt-4 space-y-3 rounded-lg border border-warning/40 p-3">
+          <p className="text-sm">The project policy changed. Confirm the updated declarations to keep receiving work.</p>
+          <DeclarationChecklist items={outstanding} checked={declared} onChange={setDeclared} />
+          <Button size="sm" loading={redeclare.isPending} disabled={declared.length < outstanding.length} onClick={() => redeclare.mutate()}>Confirm declarations</Button>
+          <ErrorBox error={redeclare.error} />
         </div>
       )}
       {m.steps.length > 0 && ["requirements_pending", "ready", "invited"].includes(m.status) && (
