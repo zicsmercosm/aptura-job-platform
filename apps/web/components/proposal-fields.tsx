@@ -7,10 +7,11 @@ export function ProposalField({ f, value, onChange, prefilled, findings, disable
   f: FormField; value: Answer | undefined; onChange: (v: Answer) => void; prefilled?: boolean; findings?: Finding[]; disabled?: boolean;
 }) {
   const id = `field-${f.id}`;
+  const select = f.type === "single_select" || f.type === "multi_select";
   const words = typeof value === "string" ? value.trim().split(/\s+/).filter(Boolean).length : 0;
   return (
     <div className="space-y-1.5">
-      <label htmlFor={id} className="block text-sm font-medium">{f.label}{f.required && <span className="text-danger"> *</span>}
+      <label id={`${id}-label`} htmlFor={select ? undefined : id} className="block text-sm font-medium">{f.label}{f.required && <span className="text-danger"> *</span>}
         {prefilled && <span className="ml-2 text-xs font-normal text-muted">(from your profile, edit if needed)</span>}</label>
       {f.help && <p className="text-xs text-muted">{f.help}</p>}
       {f.type === "short_text" && <Input id={id} disabled={disabled} value={(value as string) ?? ""} onChange={(e) => onChange(e.target.value)} />}
@@ -24,7 +25,7 @@ export function ProposalField({ f, value, onChange, prefilled, findings, disable
         value={value === null || value === undefined ? "" : String(value)} onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />}
       {f.type === "url" && <Input id={id} type="url" placeholder="https://" disabled={disabled} value={(value as string) ?? ""} onChange={(e) => onChange(e.target.value)} />}
       {f.type === "single_select" && (
-        <div role="radiogroup" aria-labelledby={id} className="space-y-1">
+        <div role="radiogroup" aria-labelledby={`${id}-label`} className="space-y-1">
           {f.options?.map((o) => (
             <label key={o.id} className="flex items-center gap-2 text-sm">
               <input type="radio" name={id} disabled={disabled} checked={value === o.id} onChange={() => onChange(o.id)} /> {o.text}
@@ -33,7 +34,7 @@ export function ProposalField({ f, value, onChange, prefilled, findings, disable
         </div>
       )}
       {f.type === "multi_select" && (
-        <div className="space-y-1">
+        <div role="group" aria-labelledby={`${id}-label`} className="space-y-1">
           {f.options?.map((o) => {
             const cur = Array.isArray(value) ? value : [];
             return (

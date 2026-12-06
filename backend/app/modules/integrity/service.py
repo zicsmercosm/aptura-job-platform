@@ -77,15 +77,22 @@ def check_attempt(db: Session, attempt) -> None:
     from app.modules.assessments.grading import WRITTEN_TYPES
     from app.modules.assessments.models import AssessmentAttempt, AttemptFile
 
-    files = db.scalars(select(AttemptFile).where(AttemptFile.attempt_id == attempt.id)).all()
+    # Only files that a submitted answer actually selected count, on both sides: an abandoned or replaced upload is
+    # not "submitted by another candidate".
+    def selected(a, f) -> bool:
+        return str((a.answers or {}).get(f.question_id) or "") == str(f.id)
+
+    files = [f for f in db.scalars(select(AttemptFile).where(AttemptFile.attempt_id == attempt.id)).all() if selected(attempt, f)]
     for f in files:
-        dup = db.execute(select(AttemptFile.id, AssessmentAttempt.id).join(AssessmentAttempt, AssessmentAttempt.id == AttemptFile.attempt_id)
-                         .where(AttemptFile.sha256 == f.sha256, AssessmentAttempt.expert_id != attempt.expert_id).limit(1)).first()
+        candidates = db.execute(select(AttemptFile, AssessmentAttempt).join(AssessmentAttempt, AssessmentAttempt.id == AttemptFile.attempt_id)
+                                .where(AttemptFile.sha256 == f.sha256, AssessmentAttempt.expert_id != attempt.expert_id,
+                                       AssessmentAttempt.submitted_at.is_not(None)).limit(50)).all()
+        dup = next(((of, oa) for of, oa in candidates if selected(oa, of)), None)
         if dup:
             _add(db, "attempt", attempt.id, attempt.expert_id, "duplicate_file", "rule",
-                 f"The file uploaded for {f.question_id} is byte-identical to a file submitted by another candidate.",
-                 {"question_id": f.question_id, "file_id": str(f.id), "matching_file_id": str(dup[0]),
-                  "matching_attempt_id": str(dup[1])})
+                 f"The file submitted for {f.question_id} is byte-identical to a file submitted by another candidate.",
+                 {"question_id": f.question_id, "file_id": str(f.id), "matching_file_id": str(dup[0].id),
+                  "matching_attempt_id": str(dup[1].id)})
     written = {q["id"]: str(attempt.answers.get(q["id"]) or "") for q in attempt.version.questions if q["type"] in WRITTEN_TYPES}
     written = {k: v for k, v in written.items() if len(v.split()) >= MIN_WORDS_FOR_SIMILARITY}
     if written:
@@ -224,11 +231,13 @@ def respond(db: Session, expert: ExpertProfile, signal_id: uuid.UUID, text: str,
     if s.status == "responded":
         raise conflict("already_responded", "You've already responded; contact Support to add more")
     SIGNAL.assert_can(s.status, "responded")
+    if len(text.strip()) < 2:  # checked before the state changes, so a blank reply doesn't use up the response
+        raise DomainError("response_required", "Write a response before sending", 422)
     s.status, s.expert_response, s.responded_at = "responded", text.strip()[:4000], clock.now()
     audit.record(db, actor_id=actor.id, entity_type="integrity_signal", entity_id=s.id, expert_id=s.expert_id,
                  action="integrity_signal_responded", from_state="shared", to_state="responded")
     notify_ops(db, "integrity_response", "An expert responded to an integrity review", s.summary[:120],
-               f"/ops/integrity?subject={s.subject_type}:{s.subject_id}")
+               f"/ops/reviews/{s.subject_id}" if s.subject_type == "attempt" else f"/ops/proposals/{s.subject_id}")
     return s
 
 
@@ -296,19 +305,21 @@ def suggest_followups(db: Session, subject_type: str, subject_id: uuid.UUID) -> 
     _subject_expert(db, subject_type, subject_id)
     sigs = [s for s in for_subject(db, subject_type, subject_id) if s.kind not in ("reviewer_note", "follow_up")]
     focus = {s.details.get("question_id") or s.details.get("field") for s in sigs} - {None}
-    items = []
+    # Written answers only. Prefilled proposal fields (name, headline, years and the like come from the profile) are
+    # never sent. A signal about a file or a profile value has no written focus: then any written answer may be used.
+    candidates = []
     if subject_type == "attempt":
         a = db.get(AssessmentAttempt, subject_id)
         for q in a.version.questions:
-            if q["type"] in WRITTEN_TYPES and (not focus or q["id"] in focus):
-                items.append({"id": q["id"], "question": q["prompt"][:800], "answer": str(a.answers.get(q["id"]) or "")[:3000]})
+            if q["type"] in WRITTEN_TYPES:
+                candidates.append({"id": q["id"], "question": q["prompt"][:800], "answer": str(a.answers.get(q["id"]) or "")[:3000]})
     else:
         p = db.get(Proposal, subject_id)
         for sec in p.form.sections:
             for f in sec["fields"]:
-                if f["type"] in ("short_text", "long_text") and (not focus or f["id"] in focus):
-                    items.append({"id": f["id"], "question": f["label"][:300], "answer": str(p.answers.get(f["id"]) or "")[:3000]})
-    items = items[:3]
+                if f["type"] in ("short_text", "long_text") and not f.get("prefill"):
+                    candidates.append({"id": f["id"], "question": f["label"][:300], "answer": str(p.answers.get(f["id"]) or "")[:3000]})
+    items = ([c for c in candidates if c["id"] in focus] or candidates)[:3]
     if not items:
         raise conflict("nothing_to_ask", "This submission has no written answers to ask about")
     import json
@@ -321,7 +332,7 @@ def suggest_followups(db: Session, subject_type: str, subject_id: uuid.UUID) -> 
         tmpl = FIXTURE_FOLLOWUPS.get(kind, FIXTURE_FOLLOWUPS["ai_content_detector"])
         return {"provider": "fixture", "model": None, "questions": [tmpl.format(q=items[0]["id"])],
                 "note": "Fixture suggestion (no model configured). Edit before sending."}
-    banned = re.compile(r"\b(ai|chatgpt|gpt|llm|copied|plagiari[sz]|cheat)", re.I)
+    banned = re.compile(r"\b(ai|chatgpt|gpt|llm)\b|\b(copied|copying|plagiari[sz]|cheat)", re.I)
     qs = [q.strip()[:400] for q in res.output.questions if q.strip() and not banned.search(q)]
     return {"provider": "ai", "model": res.model_id, "questions": qs,
             "note": "AI-suggested. Edit before sending; questions that mentioned AI or copying were dropped."}

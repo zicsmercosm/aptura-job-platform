@@ -134,7 +134,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
               <p className="text-xs text-muted">Passing or failing against the score's direction counts as an override and needs a reason.</p>
             </>
           )}
-          {a.status === "failed" && (
+          {(a.status === "failed" || a.status === "passed") && (
             <div className="space-y-2 border-t border-border pt-3" data-testid="grant-attempt">
               <p className="text-sm font-medium">Grant an extra attempt</p>
               <p className="text-xs text-muted">Allowed {a.max_attempts} attempt(s). Earlier attempts stay on record; the grant is audited.</p>

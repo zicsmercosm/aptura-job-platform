@@ -18,6 +18,7 @@ import uuid
 from dataclasses import asdict, dataclass, field
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import clock
@@ -36,7 +37,8 @@ class Declaration:
 
     @property
     def key(self) -> str:
-        return f"{self.policy_id}#{self.id}"
+        # The version is part of the key, so a confirmation given on an older screen never counts for newer text.
+        return f"{self.policy_id}@{self.policy_version}#{self.id}"
 
     def out(self) -> dict:
         return {"key": self.key, "id": self.id, "policy_id": self.policy_id, "policy_version": self.policy_version,
@@ -210,16 +212,21 @@ def project_declarations(db: Session, project_id: uuid.UUID) -> list[Declaration
     return out
 
 
-def assessment_declarations(db: Session, version, project_id: uuid.UUID | None = None) -> list[Declaration]:
+def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] | None = None) -> list[Declaration]:
+    """Declarations for an assessment version, plus those of every project that uses it for this expert: the strictest
+    combination applies, so the order in which memberships were created can never drop a project's rule."""
     policy = version.policy or {}
     pid, pver = f"assessment:{version.id}", str(version.version)
     out = _platform_declarations()
     if policy.get("permitted_tools"):
         out.append(Declaration("permitted_tools", pid, pver,
                                "I followed the permitted-tools rules for this assessment: " + str(policy["permitted_tools"])[:300]))
-    pp = current_project_policy(db, project_id)
-    if effective_rules(pp.rules if pp else None, policy.get("rules")).get("ai_written_briefs_prohibited"):
+    pps = [pp for pp in (current_project_policy(db, x) for x in dict.fromkeys(project_ids or [])) if pp]
+    if any(effective_rules(pp.rules, policy.get("rules")).get("ai_written_briefs_prohibited") for pp in pps) or \
+            effective_rules(None, policy.get("rules")).get("ai_written_briefs_prohibited"):
         out.append(Declaration("no_ai_written_brief", pid, pver, NO_AI_BRIEF))
+    for pp in pps:
+        out += _extra(f"project:{pp.project_id}", str(pp.version), pp.declarations)
     out += _extra(pid, pver, policy.get("declarations"))
     return out
 
@@ -254,11 +261,15 @@ def record_declarations(db: Session, user_id: uuid.UUID, subject_type: str, subj
             SubmissionDeclaration.subject_type == subject_type, SubmissionDeclaration.subject_id == subject_id,
             SubmissionDeclaration.policy_id == d.policy_id, SubmissionDeclaration.policy_version == d.policy_version,
             SubmissionDeclaration.declaration_id == d.id))
-        if not exists:
-            db.add(SubmissionDeclaration(user_id=user_id, subject_type=subject_type, subject_id=subject_id,
-                                         policy_id=d.policy_id, policy_version=d.policy_version, declaration_id=d.id,
-                                         text_sha256=hashlib.sha256(d.text.encode()).hexdigest(), declared_at=now))
-    db.flush()
+        if exists:
+            continue
+        try:  # a concurrent request may record the same declaration first: that is the same fact, not an error
+            with db.begin_nested():
+                db.add(SubmissionDeclaration(user_id=user_id, subject_type=subject_type, subject_id=subject_id,
+                                             policy_id=d.policy_id, policy_version=d.policy_version, declaration_id=d.id,
+                                             text_sha256=hashlib.sha256(d.text.encode()).hexdigest(), declared_at=now))
+        except IntegrityError:
+            pass
 
 
 def declared(db: Session, subject_type: str, subject_id: uuid.UUID, required: list[Declaration]) -> list[Declaration]:
@@ -276,7 +287,7 @@ def declared(db: Session, subject_type: str, subject_id: uuid.UUID, required: li
 
 _IBAN = re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?[A-Z0-9]{4}){2,7}(?:[ ]?[A-Z0-9]{1,3})?\b")
 _CARD = re.compile(r"\b(?:\d[ -]?){13,19}\b")
-_ID_DOC = re.compile(r"\b(passport|national insurance|social security|driver'?s licen[cs]e)\s*(number|no\.?|#)?\s*[:#]?\s*[A-Z0-9]{6,12}\b", re.I)
+_ID_DOC = re.compile(r"\b(passport|national insurance|social security|driver'?s licen[cs]e)\s*(number|no\.?|#)?\s*[:#]?\s*(?=[A-Z0-9]*\d)[A-Z0-9]{6,12}\b", re.I)
 _SORT_CODE = re.compile(r"\bsort\s*code\b[^\n]{0,20}\b\d{2}-?\d{2}-?\d{2}\b", re.I)
 
 
@@ -307,7 +318,7 @@ def sensitive_data_findings(texts: dict[str, str]) -> list[Finding]:
     for fld, text in texts.items():
         t = str(text or "")
         kinds = []
-        if any(_iban_ok(m.group(0)) for m in _IBAN.finditer(t)):
+        if any(_iban_ok(m.group(0)) for m in _IBAN.finditer(t.upper())):
             kinds.append("a bank account number (IBAN)")
         if _SORT_CODE.search(t):
             kinds.append("bank sort code details")
@@ -324,6 +335,38 @@ def sensitive_data_findings(texts: dict[str, str]) -> list[Finding]:
 
 def submission_check(required: list[Declaration], given: list[str] | None, texts: dict[str, str]) -> Decision:
     return Decision(missing_declarations(required, given) + sensitive_data_findings(texts))
+
+
+# --- Independent work (the support assistant) -------------------------------------------------------------------------
+
+def independent_work_restriction(db: Session, expert_id: uuid.UUID) -> str | None:
+    """Server-side, from the database, so it holds across pages, tabs and sessions: 'assessment' while any attempt is
+    in progress (independent work is platform-mandatory; a late attempt can still be submitted, so it counts), and
+    'proposal' while the expert has a draft proposal for a project or form that prohibits AI-written briefs."""
+    from app.modules.assessments.models import AssessmentAttempt
+    from app.modules.proposals.models import Proposal
+
+    if db.scalar(select(AssessmentAttempt.id).where(AssessmentAttempt.expert_id == expert_id,
+                                                    AssessmentAttempt.status == "in_progress").limit(1)):
+        return "assessment"
+    for p in db.scalars(select(Proposal).where(Proposal.expert_id == expert_id, Proposal.status == "draft")).all():
+        pp = current_project_policy(db, p.project_id)
+        if effective_rules(pp.rules if pp else None, (p.form.policy or {}).get("rules")).get("ai_written_briefs_prohibited"):
+            return "proposal"
+    return None
+
+
+# A request to produce assessment or proposal content: a writing verb aimed at a piece of work. Ordinary support
+# questions ("answer my question about payment dates") don't match, since "question" is not a piece of work here.
+_WRITE_REQUEST = re.compile(
+    r"\b(write|draft|rewrite|re-write|compose|generate|improve|polish|paraphrase|complete|solve|answer)\b.{0,40}"
+    r"\b(my|the|this|an?)\b.{0,30}\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b",
+    re.I | re.S)
+
+
+def is_write_request(message: str) -> bool:
+    """Requests to produce assessment or proposal content are refused on every page (independent work)."""
+    return bool(_WRITE_REQUEST.search(message))
 
 
 # --- Onboarding and staffing ---------------------------------------------------------------------------------------

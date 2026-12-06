@@ -55,8 +55,11 @@ def run(db: Session, capability: str, prompt_version: str, system: str, user: st
 def record(db: Session, capability: str, prompt_version: str, model: str | None, usage: dict | None, *,
            subject_type: str | None = None, subject_id: uuid.UUID | None = None) -> None:
     """Log a successful call made through a provider's dedicated method (CV extraction, written-answer grading), so
-    every capability shows up in ai_calls with the same fields."""
-    db.add(_row(capability, prompt_version, "ok", {"model": model, **(usage or {})}, subject_type, subject_id))
+    every capability shows up in ai_calls with the same fields. Committed in its own session, like run(), so a billed call
+    stays logged even if the caller's transaction later rolls back (e.g. a later answer in the same grading job fails)."""
+    with SessionLocal() as other:
+        other.add(_row(capability, prompt_version, "ok", {"model": model, **(usage or {})}, subject_type, subject_id))
+        other.commit()
 
 
 def summary(db: Session) -> list[dict]:

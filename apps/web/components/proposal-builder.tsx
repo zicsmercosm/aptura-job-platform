@@ -67,8 +67,7 @@ function FieldEditor({ f, onChange, onRemove }: { f: FormField; onChange: (f: Fo
       </div>
       <Input aria-label="Help text" placeholder="Help text (optional)" value={f.help ?? ""} onChange={(e) => onChange({ ...f, help: e.target.value })} />
       {select && (
-        <Textarea aria-label="Options" rows={3} placeholder="One option per line" value={(f.options ?? []).map((o) => o.text).join("\n")}
-          onChange={(e) => onChange({ ...f, options: e.target.value.split("\n").map((t, i) => ({ id: slug(t, `o${i + 1}`), text: t })).filter((o) => o.text.trim()) })} />
+        <OptionsEditor options={f.options ?? []} onChange={(options) => onChange({ ...f, options })} />
       )}
     </div>
   );
@@ -83,6 +82,7 @@ function FormEditor({ projectId, form, onDone }: { projectId: string; form: Prop
   });
   const setSection = (i: number, s: Section) => setB({ ...b, sections: b.sections.map((x, j) => (j === i ? s : x)) });
   const allIds = () => new Set(b.sections.flatMap((s) => s.fields.map((f) => f.id)));
+  const newStepId = () => { let n = b.sections.length + 1; while (b.sections.some((s) => s.id === `step_${n}`)) n++; return `step_${n}`; };
   const newFieldId = () => { let n = allIds().size + 1; while (allIds().has(`field_${n}`)) n++; return `field_${n}`; };
   return (
     <Card className="space-y-5">
@@ -107,7 +107,7 @@ function FormEditor({ projectId, form, onDone }: { projectId: string; form: Prop
             <Button variant="secondary" size="sm" onClick={() => setSection(i, { ...s, fields: [...s.fields, { id: newFieldId(), type: "short_text", label: "New question" }] })}>Add question</Button>
           </div>
         ))}
-        <Button variant="secondary" size="sm" onClick={() => setB({ ...b, sections: [...b.sections, { id: `step_${b.sections.length + 1}`, title: "New step", fields: [{ id: newFieldId(), type: "short_text", label: "New question" }] }] })}>Add step</Button>
+        <Button variant="secondary" size="sm" onClick={() => setB({ ...b, sections: [...b.sections, { id: newStepId(), title: "New step", fields: [{ id: newFieldId(), type: "short_text", label: "New question" }] }] })}>Add step</Button>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -186,4 +186,22 @@ export function ProposalFormsPanel({ projectId }: { projectId: string }) {
       ))}
     </div>
   );
+}
+
+/** Options are edited as raw lines (blank lines survive while typing) and applied on blur. An option keeps its id while
+ * its text is unchanged, and new ids are made unique even when labels slug the same ("C++" and "C#"). */
+function OptionsEditor({ options, onChange }: { options: { id: string; text: string }[]; onChange: (o: { id: string; text: string }[]) => void }) {
+  const [raw, setRaw] = useState(options.map((o) => o.text).join("\n"));
+  const commit = () => {
+    const used = new Set<string>();
+    const next = raw.split("\n").map((t) => t.trim()).filter(Boolean).map((text, i) => {
+      const base = (options.find((o) => o.text === text)?.id ?? slug(text, `o${i + 1}`)).slice(0, 34);
+      let id = base;
+      for (let n = 2; used.has(id); n++) id = `${base}_${n}`;
+      used.add(id);
+      return { id, text };
+    });
+    onChange(next);
+  };
+  return <Textarea aria-label="Options" rows={3} placeholder="One option per line" value={raw} onChange={(e) => setRaw(e.target.value)} onBlur={commit} />;
 }

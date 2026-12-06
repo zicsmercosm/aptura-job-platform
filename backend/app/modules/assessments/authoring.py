@@ -108,8 +108,14 @@ def _draft(db: Session, version_id: uuid.UUID, lock: bool = True) -> AssessmentV
 
 def update_draft(db: Session, version_id: uuid.UUID, body: VersionIn, user: User) -> AssessmentVersion:
     v = _draft(db, version_id)
+    stored = dict(v.policy or {})
     for k, val in _version_fields(body).items():
         setattr(v, k, val)
+    if body.policy is not None and v.policy is not None:
+        # A client that doesn't send rules or declarations (the editor only edits the text fields) keeps the stored
+        # ones; only an explicit value replaces them.
+        sent = body.policy.model_fields_set
+        v.policy = {**v.policy, **{k: stored[k] for k in ("rules", "declarations") if k not in sent and k in stored}}
     v.definition.kind = kind_of(body)
     audit.record(db, actor_id=user.id, entity_type="assessment", entity_id=v.definition_id, action="draft_edited",
                  meta={"version": v.version})

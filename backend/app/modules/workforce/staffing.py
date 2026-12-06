@@ -209,6 +209,16 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         if res.minutes > free:
             raise conflict("insufficient_capacity", "Your confirmed availability no longer covers these hours",
                            [Blocker("insufficient_capacity", f"{max(0, free) / 60:g}h free in that week")])
+        # The compliance outcome may have changed since the offer (a new project declaration, a confirmed integrity
+        # finding): check again. A human-review finding passes only if ops gave a reason when making this offer.
+        from app.modules.audit.models import AuditEvent
+        from app.modules.compliance import policy as cp
+
+        offer_reason = db.scalar(select(AuditEvent.reason).where(AuditEvent.entity_type == "allocation_reservation",
+                                                                 AuditEvent.entity_id == res.id,
+                                                                 AuditEvent.action == "staffing_offer_made").limit(1))
+        cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing")), override_reason=offer_reason,
+                   message="This offer needs a compliance check before it can be accepted. Contact the ops team.")
         res.status = "accepted"
         db.add(WeeklyAllocation(membership_id=m.id, expert_id=expert.id, project_id=r.project_id, week_start=res.week_start,
                                 minutes=res.minutes, kind="one_off", source_ref=f"reservation:{res.id}", state="committed"))

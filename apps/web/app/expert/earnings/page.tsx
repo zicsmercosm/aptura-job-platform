@@ -41,7 +41,7 @@ export default function EarningsPage() {
         <Card><EarningsSummary s={v.summary} /></Card>
         {Object.keys(v.payment_policies).length > 0 && (
           <Card className="text-sm"><p className="mb-1 font-semibold">Payment policies</p>
-            {Object.entries(v.payment_policies).map(([p, x]) => <p key={p}>{p}: {x.frequency === "weekly" ? "weekly, after each Saturday–Friday week" : `monthly; weeks ending on or before the ${x.monthly_cutoff_day}th are paid that month, later weeks the next month`}</p>)}
+            {Object.entries(v.payment_policies).map(([p, x]) => <p key={p}>{p}: {x.frequency === "weekly" ? "weekly, after each Saturday–Friday week" : x.frequency === "on_acceptance" ? "when each piece of work is accepted (approved records are paid that day)" : `monthly; weeks ending on or before the ${x.monthly_cutoff_day}th are paid that month, later weeks the next month`}</p>)}
           </Card>
         )}
         <Card className="overflow-x-auto p-0">

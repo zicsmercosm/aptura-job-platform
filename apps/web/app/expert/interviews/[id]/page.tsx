@@ -34,30 +34,44 @@ function QuestionCard({ s, q, i, editable, onBusy }: { s: S; q: S["questions"][n
     stream.current = null;
   };
   // Leaving the page stops the recorder and the microphone, and nothing is uploaded after teardown.
-  useEffect(() => () => {
-    tearingDown.current = true;
-    if (rec.current?.state === "recording") rec.current.stop();
-    releaseMic();
-    onBusy(q.id, false);
+  // The flag is reset on (re)mount, so React's development double-mount doesn't leave uploads switched off.
+  useEffect(() => {
+    tearingDown.current = false;
+    return () => {
+      tearingDown.current = true;
+      if (rec.current?.state === "recording") rec.current.stop();
+      releaseMic();
+      onBusy(q.id, false);
+    };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const acquiring = useRef(false);
   async function toggle() {
     if (recording) { rec.current?.stop(); return; }
+    if (acquiring.current) return;  // one microphone request at a time
+    acquiring.current = true;
     try {
-      stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const r = new MediaRecorder(stream.current, { mimeType: "audio/webm" });
+      const own = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream.current = own;
+      const r = new MediaRecorder(own, { mimeType: "audio/webm" });
       const chunks: Blob[] = [];
       r.ondataavailable = (e) => chunks.push(e.data);
+      const ownTimer = setTimeout(() => r.state === "recording" && r.stop(), q.max_minutes * 60_000);
       r.onstop = () => {
-        releaseMic();
+        // Release this recorder's own stream and timer, whatever the refs point at by now.
+        clearTimeout(ownTimer);
+        own.getTracks().forEach((t) => t.stop());
+        if (stream.current === own) stream.current = null;
         if (tearingDown.current) return;
         setRecording(false);
         upload.mutate(new File(chunks, `answer-${q.id}.webm`, { type: "audio/webm" }));
       };
       r.start(); rec.current = r; setRecording(true);
-      timer.current = setTimeout(() => r.state === "recording" && r.stop(), q.max_minutes * 60_000);
+      timer.current = ownTimer;
     } catch {
       releaseMic();
       toast.error("Microphone not available. You can type your answer or upload a recording instead.");
+    } finally {
+      acquiring.current = false;
     }
   }
   return (

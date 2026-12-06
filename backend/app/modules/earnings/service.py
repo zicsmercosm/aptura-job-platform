@@ -143,7 +143,9 @@ def import_week(db: Session, week: date, actor: User) -> dict:
 
 
 def hours_unverified(rec: WorkRecord) -> bool:
-    return rec.rate_unit == "hour" and (rec.provenance or {}).get("hours_verified") is False
+    """Hourly task-platform records need a person to confirm the hours. Imports made before this flag existed carry no
+    flag at all; they are treated as unverified too. Manual records were entered by ops and are exempt."""
+    return rec.rate_unit == "hour" and rec.source != "manual" and (rec.provenance or {}).get("hours_verified") is not True
 
 
 def decide(db: Session, record_id: uuid.UUID, approve: bool, reason: str | None, actor: User,

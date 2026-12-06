@@ -122,8 +122,10 @@ def answer(db: Session, expert: ExpertProfile, message: str, route_key: str, pro
 
         raise DomainError("rate_limited", "You've asked a lot of questions in a short time. Try again in a few minutes, "
                           "or contact Support.", 429)
-    restriction = context.independent_work_restriction(db, expert)
-    if restriction is not None or context.is_write_request(message):
+    from app.modules.compliance import policy as cp
+
+    restriction = cp.independent_work_restriction(db, expert.id)
+    if restriction is not None or cp.is_write_request(message):
         # Enforced here, before any model call or context lookup, whatever page or session the question comes from.
         help_src = next(h for h in context.HELP if h["id"] == "help:support")
         text = {

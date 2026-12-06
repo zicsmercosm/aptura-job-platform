@@ -37,6 +37,10 @@ def test_invariant_1_attempt_budget_is_per_expert_and_version(ops, expert):
     expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"q1": "a", "q2": ["b"]}, "declarations": decl(expert, att["id"])})
     r = expert.post(f"/api/v1/assessment-requirements/{req}/start")
     assert r.status_code == 409 and r.json()["error"]["code"] in ("attempts_exhausted", "parent_closed")
+    # A different job using the same version doesn't open a new budget either.
+    sibling = expert.ok("POST", f"/api/v1/jobs/{_job(ops, quiz['latest']['id'], 'Pool B')['id']}/apply", 201, json={})
+    r = expert.post(f"/api/v1/assessment-requirements/{sibling['steps'][0]['requirement_id']}/start")
+    assert r.status_code == 409 and r.json()["error"]["code"] in ("attempts_exhausted", "parent_closed")
 
     # Another expert's budget on the same version is untouched.
     other = make_expert("grace@test.dev", "Grace Hopper")

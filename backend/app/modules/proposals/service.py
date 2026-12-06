@@ -274,6 +274,9 @@ def _own(db: Session, expert: ExpertProfile, proposal_id: uuid.UUID, lock: bool 
     return p
 
 
+MAX_ANSWER_CHARS = 60000  # comfortably above the 5,000-word field maximum
+
+
 def _known(f: ProposalForm, answers: dict) -> dict:
     ids = {fld["id"] for s in f.sections for fld in s["fields"]}
     out = {}
@@ -281,7 +284,8 @@ def _known(f: ProposalForm, answers: dict) -> dict:
         if k not in ids:
             continue
         if isinstance(v, str):
-            v = v[:20000]
+            if len(v) > MAX_ANSWER_CHARS:  # refuse rather than keep a prefix: ops must see what the expert reviewed
+                raise DomainError("answer_too_long", f"An answer is over {MAX_ANSWER_CHARS} characters", 422)
         elif isinstance(v, list):
             v = [str(x)[:300] for x in v[:30]]
         elif isinstance(v, float) and not math.isfinite(v):
@@ -324,7 +328,7 @@ def validate_answers(f: ProposalForm, answers: dict) -> list[cp.Finding]:
                 try:
                     val = float(a)
                     ok = math.isfinite(val)
-                except (TypeError, ValueError):
+                except (TypeError, ValueError, OverflowError):
                     ok = False
                 if not ok:
                     bad(fid, f"'{label}' must be a number", "Enter a number")
@@ -430,7 +434,8 @@ def mine(db: Session, expert: ExpertProfile) -> list[Proposal]:
 
 
 def ops_list(db: Session, status: str | None, form_id: uuid.UUID | None) -> list[Proposal]:
-    stmt = select(Proposal).where(Proposal.status != "draft").order_by(Proposal.submitted_at.desc()).limit(300)
+    # Only proposals that were submitted at some point: a draft withdrawn before submission stays private.
+    stmt = select(Proposal).where(Proposal.status != "draft", Proposal.submitted_at.is_not(None)).order_by(Proposal.submitted_at.desc()).limit(300)
     if status:
         stmt = stmt.where(Proposal.status == status)
     if form_id:
@@ -439,5 +444,5 @@ def ops_list(db: Session, status: str | None, form_id: uuid.UUID | None) -> list
 
 
 def ensure_not_draft_for_ops(p: Proposal) -> None:
-    if p.status == "draft":
+    if p.status == "draft" or p.submitted_at is None:
         raise forbidden("Drafts are private to the expert until submitted")

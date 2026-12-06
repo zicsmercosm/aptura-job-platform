@@ -75,10 +75,16 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
   const q = useQuery({ queryKey: ["staffing-request", id], queryFn: () => api<Detail>(`/ops/staffing-requests/${id}`), refetchInterval: 5000 });
   const [hours, setHours] = useState<Record<string, string>>({});
   const refresh = () => { qc.invalidateQueries({ queryKey: ["staffing-request", id] }); qc.invalidateQueries({ queryKey: ["staffing", projectId] }); };
+  // A confirmed integrity finding on record needs a person's reason before the offer goes out (policy service).
+  const [needsReason, setNeedsReason] = useState<Record<string, boolean>>({});
+  const [reasons, setReasons] = useState<Record<string, string>>({});
   const offer = useMutation({
-    mutationFn: (b: { expert_id: string; hours: number }) => post(`/ops/staffing-requests/${id}/offers`, b),
+    mutationFn: (b: { expert_id: string; hours: number; review_reason?: string }) => post(`/ops/staffing-requests/${id}/offers`, b),
     onSuccess: () => { refresh(); toast.success("Offer sent; capacity reserved until it's answered or expires"); },
-    onError: err,
+    onError: (e, vars) => {
+      if (e instanceof ApiError && e.findings?.some((f) => f.severity === "human_review")) setNeedsReason((m) => ({ ...m, [vars.expert_id]: true }));
+      err(e);
+    },
   });
   const close = useMutation({ mutationFn: (status: string) => post(`/ops/staffing-requests/${id}/status`, { status }), onSuccess: refresh, onError: err });
   if (!q.data) return <Spinner />;
@@ -96,9 +102,11 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
               {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</div>
             <Breakdown c={c.capacity} />
             {isOpen && (
-              <div className="mt-2 flex items-center gap-2">
+              <div className="mt-2 flex flex-wrap items-center gap-2">
                 <Input type="number" min={0.5} step={0.5} className="w-24" placeholder="hours" value={hours[c.expert_id] ?? ""} onChange={(e) => setHours({ ...hours, [c.expert_id]: e.target.value })} />
-                <Button size="sm" disabled={!hours[c.expert_id]} loading={offer.isPending} onClick={() => offer.mutate({ expert_id: c.expert_id, hours: Number(hours[c.expert_id]) })}>Offer extra hours</Button>
+                {needsReason[c.expert_id] && <Input aria-label={`Review reason for ${c.name}`} className="min-w-56 flex-1" placeholder="Reason to proceed (10+ characters)" value={reasons[c.expert_id] ?? ""} onChange={(e) => setReasons({ ...reasons, [c.expert_id]: e.target.value })} />}
+                <Button size="sm" disabled={!hours[c.expert_id] || (needsReason[c.expert_id] && (reasons[c.expert_id] ?? "").trim().length < 10)} loading={offer.isPending}
+                  onClick={() => offer.mutate({ expert_id: c.expert_id, hours: Number(hours[c.expert_id]), ...(needsReason[c.expert_id] ? { review_reason: reasons[c.expert_id] } : {}) })}>Offer extra hours</Button>
                 {!c.offerable && <span className="text-xs text-muted">{c.capacity.confirmed ? "No spare hours" : "Availability not confirmed: no spare assumed"}</span>}
               </div>
             )}

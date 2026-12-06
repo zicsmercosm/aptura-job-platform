@@ -533,6 +533,7 @@ def seed() -> None:
     settle()
     final_product_demo(ops, pools, swe=swe, atlas=atlas, meridian=meridian, atlas_job=atlas_job, daniel=daniel, priya=priya,
                        maya=maya, lucas_email=BY_KEY["lucas"]["email"], tom=tom, daniel_m=daniel_m, priya_m=priya_m)
+    settle()  # the final-product demo queues work too (e.g. the new project's embedding); finish it before marking done
     mark_complete()
     print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
 

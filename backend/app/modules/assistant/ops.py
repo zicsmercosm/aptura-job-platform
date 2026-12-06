@@ -83,9 +83,10 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None) -> di
         required = required_declarations(db, a)
         missing = {d.key for d in cp.declared(db, "proposal", a.id, required)} if a.submitted_at else {d.key for d in required}
     return {"status": a.status, "declarations": [d.out() | {"made": d.key not in missing} for d in required],
-            # Reviewer notes and follow-ups are internal ops text and never go to the model: kind and status only.
-            "integrity_signals": [{"kind": s.kind, "status": s.status, "source": s.source}
-                                  | ({"summary": s.summary} if s.source == "rule" else {})
+            # Signals go to the model as kind, status and a fixed description only: reviewer notes and follow-ups are
+            # internal ops text, and rule summaries can quote the expert's own answers (years, overlaps).
+            "integrity_signals": [{"kind": s.kind, "status": s.status, "source": s.source,
+                                   "description": integrity.KIND_LABELS.get(s.kind, "Integrity signal")}
                                   for s in integrity.for_subject(db, kind, sid)],
             "ai_content_detector": integrity.detector_status()}
 

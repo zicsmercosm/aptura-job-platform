@@ -102,11 +102,14 @@ def commitments(db: Session, expert_id: uuid.UUID, week: date) -> list[dict]:
         r = stored_recurring.get(m.id)
         minutes = (r.minutes if r.state == "committed" else 0) if r else terms.weekly_hours * 60
         add(m.project_id, m.project.name, minutes, "recurring")
-    # A stored, still-committed recurring allocation stays an obligation even after its membership ended
-    # (release_membership keeps the current and earlier weeks); membership validity only drives projection.
+    # A stored, still-committed recurring allocation for the current or an earlier week stays an obligation even after
+    # its membership ended or the project closed or moved its dates (earned work is not erased). For future weeks only
+    # a valid membership counts, so closing a project or shortening it frees those hours at once, and reopening it
+    # brings them back without anything to restore.
     projected = {m.id for m, _ in valid}
+    earned = week <= calendar.current_week()
     for mid, r in stored_recurring.items():
-        if mid not in projected and r.state == "committed":
+        if earned and mid not in projected and r.state == "committed":
             add(r.project_id, db.get(Project, r.project_id).name, r.minutes, "recurring")
     for r in rows:
         if r.kind == "one_off" and r.state == "committed":

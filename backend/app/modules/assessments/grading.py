@@ -34,12 +34,13 @@ def match_criteria(rubric: list[dict], criteria_scores: list[dict]) -> list[int 
     """Score per rubric criterion, in rubric order (None when the model did not score it). Models sometimes echo the
     guidance after the name ("Clarity: plain explanation"), so a name followed by a separator also matches."""
     given = [(_crit_key(c.get("criterion", "")), c.get("score")) for c in criteria_scores]
+    rubric_keys = {_crit_key(r["criterion"]) for r in rubric}  # a name that is itself a criterion never matches another
     out = []
     for r in rubric:
         key = _crit_key(r["criterion"])
         hit = next((sc for k, sc in given if k == key), None)
         if hit is None:
-            hit = next((sc for k, sc in given if k.startswith(key) and k[len(key):len(key) + 2].lstrip()[:1] in (":", "-", "(", "—", "–")), None)
+            hit = next((sc for k, sc in given if k not in rubric_keys and k.startswith(key) and k[len(key):len(key) + 2].lstrip()[:1] in (":", "-", "(", "—", "–")), None)
         out.append(hit)
     return out
 

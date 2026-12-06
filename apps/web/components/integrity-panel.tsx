@@ -17,8 +17,10 @@ function SignalRow({ s, refresh }: { s: Signal; refresh: () => void }) {
   const [decision, setDecision] = useState<"dismissed" | "confirmed_violation">("dismissed");
   const [reason, setReason] = useState("");
   const share = useMutation({ mutationFn: () => post(`/ops/integrity/signals/${s.id}/share`), onSuccess: refresh });
-  const decide = useMutation({ mutationFn: () => post(`/ops/integrity/signals/${s.id}/decide`, { decision, reason }), onSuccess: () => { setReason(""); refresh(); } });
-  const closed = ["dismissed", "confirmed_violation"].includes(s.status);
+  const decide = useMutation({ mutationFn: (d: string) => post(`/ops/integrity/signals/${s.id}/decide`, { decision: d, reason }), onSuccess: () => { setReason(""); refresh(); } });
+  // Dismissed is final. A confirmed violation can still be overturned (dismissed with a reason), e.g. after an appeal.
+  const closed = s.status === "dismissed";
+  const confirmed = s.status === "confirmed_violation";
   return (
     <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
       <div className="flex flex-wrap items-center gap-2">
@@ -36,11 +38,11 @@ function SignalRow({ s, refresh }: { s: Signal; refresh: () => void }) {
       {!closed && (
         <div className="flex flex-wrap items-end gap-2">
           <Select aria-label="Decision" value={decision} onChange={(e) => setDecision(e.target.value as typeof decision)}>
-            <option value="dismissed">Dismiss (no issue)</option>
-            <option value="confirmed_violation" disabled={s.status === "open"}>Confirm violation{s.status === "open" ? " (share first)" : ""}</option>
+            <option value="dismissed">{confirmed ? "Overturn: dismiss" : "Dismiss (no issue)"}</option>
+            {!confirmed && <option value="confirmed_violation" disabled={s.status === "open"}>Confirm violation{s.status === "open" ? " (share first)" : ""}</option>}
           </Select>
           <Textarea rows={2} className="min-w-64 flex-1" aria-label="Reason" placeholder="Reason (required, 10+ characters)" value={reason} onChange={(e) => setReason(e.target.value)} />
-          <Button size="sm" variant={decision === "confirmed_violation" ? "danger" : "primary"} disabled={reason.trim().length < 10} loading={decide.isPending} onClick={() => decide.mutate()}>Record decision</Button>
+          <Button size="sm" variant={decision === "confirmed_violation" && !confirmed ? "danger" : "primary"} disabled={reason.trim().length < 10} loading={decide.isPending} onClick={() => decide.mutate(confirmed ? "dismissed" : decision)}>Record decision</Button>
         </div>
       )}
       <ErrorBox error={share.error || decide.error} />
@@ -78,13 +80,13 @@ export function IntegrityPanel({ subjectType, subjectId }: { subjectType: "attem
       {(q.data?.signals ?? []).length === 0 ? <p className="text-sm text-muted">No signals.</p> : q.data!.signals.map((s) => <SignalRow key={s.id} s={s} refresh={refresh} />)}
       <div className="grid gap-3 md:grid-cols-2">
         <div className="space-y-2">
-          <Textarea rows={3} aria-label="Reviewer note" placeholder="Internal reviewer note" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Textarea rows={3} aria-label="Reviewer note" placeholder="Internal reviewer note" disabled={addNote.isPending} value={note} onChange={(e) => setNote(e.target.value)} />
           <Button size="sm" variant="secondary" disabled={note.trim().length < 3} loading={addNote.isPending} onClick={() => addNote.mutate()}>Add note</Button>
         </div>
         <div className="space-y-2">
-          <Textarea rows={3} aria-label="Follow-up questions" placeholder="Follow-up questions for the expert, one per line" value={questions} onChange={(e) => { setQuestions(e.target.value); }} />
+          <Textarea rows={3} aria-label="Follow-up questions" placeholder="Follow-up questions for the expert, one per line" disabled={suggest.isPending || send.isPending} value={questions} onChange={(e) => { setQuestions(e.target.value); }} />
           <div className="flex gap-2">
-            <Button size="sm" variant="secondary" loading={suggest.isPending} onClick={() => suggest.mutate()}>Suggest questions (AI)</Button>
+            <Button size="sm" variant="secondary" loading={suggest.isPending} disabled={send.isPending} onClick={() => suggest.mutate()}>Suggest questions (AI)</Button>
             <Button size="sm" disabled={!questions.trim()} loading={send.isPending} onClick={() => send.mutate()}>Send to expert</Button>
           </div>
           {aiSuggested && <p className="text-xs text-muted">AI-suggested: edit before sending.</p>}

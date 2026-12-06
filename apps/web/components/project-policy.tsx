@@ -27,6 +27,8 @@ export function ProjectPolicyEditor({ projectId }: { projectId: string }) {
     onSuccess: () => { toast.success("New policy version saved"); setNotes(""); qc.invalidateQueries({ queryKey: ["project-policy", projectId] }); },
   });
   if (q.isLoading) return <Spinner />;
+  // Saving replaces the policy with a new version, so never offer it without knowing the current one.
+  if (q.isError || !q.data) return <Card className="space-y-3"><ErrorBox error={q.error} /><Button variant="secondary" onClick={() => q.refetch()}>Try again</Button></Card>;
   return (
     <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
       <Card className="space-y-4">

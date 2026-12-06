@@ -744,4 +744,4 @@ as-built details and [PR3_GAP_ANALYSIS.md](PR3_GAP_ANALYSIS.md) the gap analysis
 - **Proposals**, a workflow separate from qualification and task work ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)).
 - **Submission integrity** signals for human review only; the AI-content detector is disabled by default.
 - Payments separate the calculation (hourly, per accepted task, fixed) from the frequency (weekly, monthly, on
-  acceptance); task-platform hours are unverified until finance confirms them.
+  acceptance); task-platform hours are unverified until a second ops user (not the one who entered or imported the record) confirms them when approving.

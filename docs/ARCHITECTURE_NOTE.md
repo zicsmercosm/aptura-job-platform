@@ -143,7 +143,7 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 | `earnings` | Work records, payouts, performance feedback, payment policy per project, `TaskPlatformProvider` | Four-eyes approval, rate snapshots, per-currency totals, simulated data labelled ([ADR 0005](adr/0005-earnings-and-mock-task-platform.md)) |
 | `interviews` | Templates, sessions, written and recorded answers, AI suggestions, human decisions | Text-only AI evaluation on separate dimensions, no voice inference ([ADR 0006](adr/0006-reduced-scope-async-interviewer.md)) |
 | `compliance` (policy service) | Platform-mandatory policies, versioned project policies, recorded declarations, dry-run checks, integration status | One hierarchy (platform > project > assessment > proposal); a lower level cannot weaken a protected rule; outcomes allowed / warning / human_review / blocked with structured findings ([ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md)) |
-| `proposals` | Versioned proposal forms (steps, roles, categories, limits, declarations), server-side drafts, profile prefill, ops decisions | Two open proposals per expert per form by default; approving a proposal never awards a qualification ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)) |
+| `proposals` | Versioned proposal forms (steps, roles, categories, limits, declarations), server-side drafts, profile prefill, ops decisions | At most two open (draft or submitted) proposals per expert across all forms, with the limit taken from the form being started; approving a proposal never awards a qualification ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)) |
 | `integrity` | Submission signals (duplicate files, similar answers, profile inconsistency, detector), reviewer notes, follow-ups, expert responses, decisions | Signals are evidence for a person, never a score; no automatic penalty; detector disabled by default |
 | `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
 
@@ -187,7 +187,15 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
 
 - **Similarity** is 5-word shingle overlap, so paraphrased copying is not caught; embedding similarity is deferred.
 - **Ashby, Deel and Pangram** are disabled adapters only. The local identity check and typed-name signature are not Deel.
-- **Task-platform hours** are treated as unverified; finance must confirm them before approving an hourly record.
+- **Accepted review trade-offs (documented, not fixed in this PR):** replaced Project Hub files keep their old object in
+  storage (no delete in `StorageProvider` yet; a post-commit cleanup job is the follow-up); a target staffing request
+  marked filled stays filled if commitments later drop (ops create a new request); the capacity list omits an expert
+  whose only obligation is a current-week allocation kept after their membership ended mid-week; an invitation revoked
+  at the same instant as an application can still let that one application through; campaign-link lists are capped at
+  500 per job (ops-made links listed first) until pagination exists.
+- **Task-platform hours** are treated as unverified; an approver (any ops user other than
+  the one who entered or imported the record) must confirm them before approving an hourly record. There is no separate
+  finance role yet.
 
 ## Migrations
 

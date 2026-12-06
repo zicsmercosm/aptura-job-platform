@@ -116,12 +116,14 @@ entered them to approve.
 
 7. **Assessment declarations and drafts.** Start any published assessment as an expert: answers save to the server as
    you type (resume on another device), and **Review and submit** opens a confirm step with the required declarations
-   (independent work, confidentiality, any project ones). Submitting without them, or pasting something that looks like
-   an IBAN, card number or ID-document number, is blocked with a finding that names the policy, version and field, and
-   your answers are kept.
+   (independent work, confidentiality, any project ones). Submitting without them is blocked with a finding that names
+   the policy, version and field, and your answers are kept. Written answers are also scanned for things that look like
+   an IBAN, card number, sort code or labelled ID-document number; this is pattern detection that catches common
+   formats, not a guarantee that no such data gets through.
 8. **Proposals (separate from qualification).** Sign in as `grace.mwangi@example.com` → *Proposals* → *Lexicon legal
    briefs*. The two-step form is prefilled from her profile, drafts save on the server, and she may have at most two open
-   proposals. Opening *Help* while drafting shows the assistant restricted to process questions. *Ops → Proposals* decides
+   proposals (across all forms). While she has this draft open, *Help* is restricted: because the project prohibits
+   AI-written briefs, it answers nothing and points her to the ops team for any question. *Ops → Proposals* decides
    a proposal; approval never grants a qualification.
 9. **Submission integrity.** *Ops → Integrity review* lists a seeded **similar answers** signal between Maya's and Priya's
    Lexicon proposals. Ops can add notes, suggest follow-up questions (fixture or Haiku 5.5; ops review them before
@@ -131,7 +133,7 @@ entered them to approve.
     the AI-content detector are disabled) and the ops compliance assistant. Each project has a *Compliance policy* tab
     (versioned; cannot weaken platform rules) and a *Proposal forms* tab. The invite modal sets the pay calculation
     (hourly, per accepted task, fixed); hourly records imported from the task platform show **Hours unverified** until
-    finance confirms them.
+    a second ops user confirms them while approving (for example `finance@aptura.dev`).
 
 Other seeded states to show: a written clinical answer waiting for manual grading (*Assessment reviews*), an expert auto-rejected
 after using both quiz attempts, an offer not yet accepted, an ID awaiting verification, an unsigned MSA, an unconfirmed profile.
@@ -263,14 +265,15 @@ docker-compose.yml  Postgres+pgvector, MinIO, ElasticMQ, api, worker, web
   details are stored.
 - **Integrations are boundaries only.** Ashby (recruiting sync), Deel (onboarding) and Pangram (AI-content detection)
   have disabled adapters and documented contracts; nothing calls them. Similarity is word-overlap only, so paraphrase is
-  not caught. Category quotas are enforced per form; sections inside assessments are not multi-step yet.
+  not caught. Category quotas are enforced per form (the open-proposal limit counts across forms); sections inside assessments are not multi-step yet.
 - **Identity checks are manual** (ops views the document); no KYC provider. E-signature is a typed-name signature with consent,
   version and hash recorded, not a qualified e-signature provider.
 - **Email/SES is not wired**; notifications are in-app (bell) only.
 - **Bedrock path** is implemented but was not smoke-tested from the build sandbox (no AWS credentials there). The S3 and SQS adapters
   were tested against an AWS API emulator; the Compose file uses MinIO and ElasticMQ.
 - **Attempt limits are per assessment version for life.** When an expert has used them all (for example to retake an
-  expired project-test pass), ops can grant one more attempt with a written reason from the review page; the grant is
+  expired project-test pass), ops can grant one more attempt with a written reason from that attempt's page (open it from the expert's page,
+  *Assessments*; this works for an expired pass as well as a failed attempt); the grant is
   audited, and steps and applications closed only for lack of attempts reopen. Existing memberships and applications
   stay linked to the version they were created with, so publishing a new version does not re-point them.
 - **No infrastructure-as-code** yet; the AWS mapping is in the architecture note.

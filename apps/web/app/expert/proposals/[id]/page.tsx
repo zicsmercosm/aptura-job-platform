@@ -4,7 +4,8 @@ import { use, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { answerText, ProposalField } from "@/components/proposal-fields";
 import { Button, Card, DeclarationChecklist, type Declaration, ErrorBox, PageHeader, Spinner, StatusBadge } from "@/components/ui";
-import { ApiError, api, findingsFor, post, put } from "@/lib/api";
+import { ApiError, api, findingsFor, post } from "@/lib/api";
+import { useDraftSave } from "@/lib/use-draft-save";
 import type { Answer, Proposal, ProposalForm } from "@/lib/proposals";
 
 type Detail = Proposal & { form: ProposalForm; required_declarations: Declaration[] };
@@ -16,17 +17,11 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
   const [answers, setAnswers] = useState<Record<string, Answer>>({});
   const [step, setStep] = useState(0);
   const [declared, setDeclared] = useState<string[]>([]);
-  const [savedAt, setSavedAt] = useState<string | null>(null);
-  useEffect(() => { if (p) { setAnswers(p.answers); setSavedAt(p.draft_saved_at); } }, [p?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  const [dirty, setDirty] = useState(false);  // only edits are saved back, never the draft as loaded
+  useEffect(() => { if (p) { setAnswers(p.answers); setDirty(false); } }, [p?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const isDraft = p?.status === "draft";
-  // Server-side draft, saved shortly after each change.
-  useEffect(() => {
-    if (!isDraft) return;
-    const t = setTimeout(() => {
-      put<{ draft_saved_at: string }>(`/me/proposals/${id}/draft`, { answers }).then((r) => setSavedAt(r.draft_saved_at)).catch(() => undefined);
-    }, 1500);
-    return () => clearTimeout(t);
-  }, [answers, id, isDraft]);
+  // Server-side draft, saved shortly after each change; one save at a time, failures shown with a retry.
+  const draft = useDraftSave(`/me/proposals/${id}/draft`, answers, isDraft, dirty, p?.draft_saved_at ?? null);
   const submit = useMutation({
     mutationFn: () => post<Proposal>(`/me/proposals/${id}/submit`, { answers, declarations: declared }),
     onSuccess: () => { toast.success("Proposal submitted"); qc.invalidateQueries(); },
@@ -79,7 +74,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
           {sections[step].description && <p className="text-sm text-muted">{sections[step].description}</p>}
           {sections[step].fields.map((f) => (
             <ProposalField key={f.id} f={f} value={answers[f.id]} prefilled={p.prefilled.includes(f.id)}
-              findings={findingsFor(submit.error, `answers.${f.id}`)} onChange={(v) => setAnswers((a) => ({ ...a, [f.id]: v }))} />
+              findings={findingsFor(submit.error, `answers.${f.id}`)} onChange={(v) => { setAnswers((a) => ({ ...a, [f.id]: v })); setDirty(true); }} />
           ))}
         </Card>
       ) : (
@@ -96,7 +91,8 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
       )}
       <div className="mt-4"><ErrorBox error={submit.error} /></div>
       <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-        <p className="text-sm text-muted">{savedAt ? `Draft saved ${new Date(savedAt).toLocaleTimeString()}` : "Your draft saves as you type"}</p>
+        <p className="text-sm text-muted">{draft.error ? <span className="text-danger">Draft not saved yet. <button type="button" className="underline" onClick={draft.retry}>Retry</button></span>
+          : draft.saving ? "Saving draft…" : draft.savedAt ? `Draft saved ${new Date(draft.savedAt).toLocaleTimeString()}` : "Your draft saves as you type"}</p>
         <div className="flex gap-2">
           <Button variant="ghost" size="sm" loading={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw draft</Button>
           {step > 0 && <Button variant="secondary" onClick={() => setStep(step - 1)}>Back</Button>}

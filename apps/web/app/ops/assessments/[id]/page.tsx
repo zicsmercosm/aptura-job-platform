@@ -18,18 +18,21 @@ type Detail = { id: string; name: string; description: string; kind: string; ski
 type TalentRow = { id: string; full_name: string; headline: string | null };
 
 function DraftEditor({ v, onSaved, onDirtyChange }: { v: Version; onSaved: () => void; onDirtyChange: (dirty: boolean) => void }) {
-  const [form, setForm] = useState({ instructions: v.instructions, deliverables: v.deliverables.join("\n"), passing_score: v.passing_score,
+  const [formState, setForm] = useState({ instructions: v.instructions, deliverables: v.deliverables.join("\n"), passing_score: v.passing_score,
     max_attempts: v.max_attempts, validity_days: v.validity_days, time_limit_minutes: v.time_limit_minutes ?? "",
     permitted_tools: v.policy.permitted_tools ?? "", confidentiality: v.policy.confidentiality ?? "", adjustments: v.policy.adjustments ?? "" });
+  const form = formState;
   const [qs, setQs] = useState<EditQ[]>(v.questions.map(normaliseQ));
   useEffect(() => setQs(v.questions.map(normaliseQ)), [v.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
-    mutationFn: (_snap: string) => put(`/ops/assessment-versions/${v.id}`, {
+    // The request is built from the snapshot passed to mutate, never from the render closure, so what is sent, the
+    // recorded baseline and what can be published are always the same state (even when a paused save resumes later).
+    mutationFn: (snap: string) => { const { form, qs } = JSON.parse(snap) as { form: typeof formState; qs: EditQ[] }; return put(`/ops/assessment-versions/${v.id}`, {
       instructions: form.instructions, deliverables: form.deliverables.split("\n").map((d) => d.trim()).filter(Boolean),
       policy: { permitted_tools: form.permitted_tools, confidentiality: form.confidentiality, adjustments: form.adjustments },
       passing_score: Number(form.passing_score), max_attempts: Number(form.max_attempts), validity_days: Number(form.validity_days),
       time_limit_minutes: form.time_limit_minutes ? Number(form.time_limit_minutes) : null, auto_decide: v.auto_decide, questions: toPayload(qs),
-    }),
+    }); },
     onSuccess: (_d, snap) => { setBaseline(snap); onSaved(); },  // the state that was sent, not later edits
   });
   // Unsaved edits (or a save in flight) block publishing, so a version is never published without what's on screen.

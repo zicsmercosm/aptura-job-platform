@@ -246,20 +246,22 @@ def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: 
     return attempt
 
 
-def attempt_project_id(db: Session, attempt: AssessmentAttempt) -> uuid.UUID | None:
-    """The project whose policy also applies, when this version is a project test for this expert."""
+def attempt_project_ids(db: Session, attempt: AssessmentAttempt) -> list[uuid.UUID]:
+    """Every project whose policy also applies: those that use this version as a project test for this expert. All of
+    live ones count (an unanswered invitation too), so a looser project can never weaken a stricter one."""
     from app.modules.projects.models import ProjectMembership
 
-    return db.scalar(select(ProjectMembership.project_id).join(
+    return list(db.scalars(select(ProjectMembership.project_id).join(
         AssessmentRequirement, AssessmentRequirement.membership_id == ProjectMembership.id).where(
-        AssessmentRequirement.version_id == attempt.version_id, ProjectMembership.expert_id == attempt.expert_id)
-        .order_by(ProjectMembership.created_at.desc()).limit(1))
+        AssessmentRequirement.version_id == attempt.version_id, ProjectMembership.expert_id == attempt.expert_id,
+        ProjectMembership.status.in_(("invited", "requirements_pending", "ready", "assigned")))
+        .order_by(ProjectMembership.created_at)).unique())
 
 
 def required_declarations(db: Session, attempt: AssessmentAttempt):
     from app.modules.compliance import policy as cp
 
-    return cp.assessment_declarations(db, attempt.version, attempt_project_id(db, attempt))
+    return cp.assessment_declarations(db, attempt.version, attempt_project_ids(db, attempt))
 
 
 def _draft_answers(questions: list[dict], answers: dict) -> dict:

@@ -1,6 +1,6 @@
 """Shared compliance policy service, declarations, submission integrity, the AI-content detector boundary, proposals,
 assistant restrictions and pay calculation methods."""
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from sqlalchemy import func, select
 
@@ -43,14 +43,14 @@ def _start(ops, expert, body, name="Ada Lovelace"):
 def test_mandatory_declarations_are_versioned_and_blocked_input_is_kept(ops, expert):
     _, att = _start(ops, expert, QUIZ)
     keys = [d["key"] for d in att["required_declarations"]]
-    assert "platform.independent_work#independent_work" in keys and "platform.confidentiality#confidentiality" in keys
+    assert any(k.startswith("platform.independent_work@") and k.endswith("#independent_work") for k in keys) and any(k.endswith("#confidentiality") for k in keys)
     r = expert.post(f"{API}/me/attempts/{att['id']}/submit", json={"answers": {"q1": "b", "q2": ["a", "c"]}, "declarations": keys[:1]})
     assert r.status_code == 409
     err = r.json()["error"]
     assert err["code"] == "policy_blocked"
     f = err["findings"][0]
     assert f["code"] == "declaration_required" and f["policy_id"] == "platform.confidentiality" and f["policy_version"] == "2026-12-1"
-    assert f["severity"] == "blocked" and f["field"] == "declarations.platform.confidentiality#confidentiality" and f["resolution"]
+    assert f["severity"] == "blocked" and f["field"].startswith("declarations.platform.confidentiality@") and f["resolution"]
     kept = expert.ok("GET", f"{API}/me/attempts/{att['id']}")
     assert kept["status"] == "in_progress" and kept["answers"]["q1"] == "b" and kept["draft_saved_at"]
     expert.ok("POST", f"{API}/me/attempts/{att['id']}/submit", json={"answers": {"q1": "b", "q2": ["a", "c"]}, "declarations": keys})
@@ -67,7 +67,7 @@ def test_permitted_tools_and_assessment_declarations_are_required(ops, expert):
     a, att = _start(ops, expert, body)
     keys = {d["key"] for d in att["required_declarations"]}
     v = a["latest"]["id"]
-    assert {f"assessment:{v}#permitted_tools", f"assessment:{v}#own_deck"} <= keys
+    assert {f"assessment:{v}@1#permitted_tools", f"assessment:{v}@1#own_deck"} <= keys
 
 
 def test_sensitive_data_is_blocked_without_echoing_it(ops, expert):
@@ -351,13 +351,16 @@ def test_fixed_and_on_acceptance_pay_and_unverified_platform_hours():
 
     # Hours imported from the task platform are not verified hours
     imported = None
-    for week in ("2026-11-14", "2026-11-21", "2026-11-28"):  # the mock has no data for some membership-weeks
+    # The mock has no data for about one membership-week in seven, so try every eligible week before giving up.
+    weeks = [(date(2026, 12, 5) - timedelta(weeks=n)).isoformat() for n in range(1, 13)]
+    for week in weeks:
         ops.ok("POST", f"{API}/ops/task-platform/import", json={"week_start": week})
         imported = next((r for r in ops.ok("GET", f"{API}/ops/work-records?project_id={p2['id']}")
                          if r["source"] == "mock_task_platform"), None)
         if imported:
             break
-    assert imported and imported["hours_unverified"] is True
+    assert imported, "the mock task platform returned no data for any of the candidate weeks"
+    assert imported["hours_unverified"] is True
     r = ops2.post(f"{API}/ops/work-records/{imported['id']}/decide", json={"approve": True})
     assert r.status_code == 409 and r.json()["error"]["code"] == "hours_unverified"
     ok = ops2.ok("POST", f"{API}/ops/work-records/{imported['id']}/decide", json={"approve": True, "confirm_hours": True})

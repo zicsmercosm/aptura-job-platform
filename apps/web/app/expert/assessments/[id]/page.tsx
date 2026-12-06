@@ -3,8 +3,9 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useMemo, useState } from "react";
+import { useDraftSave } from "@/lib/use-draft-save";
 import { Badge, Button, Card, DeclarationChecklist, type Declaration, ErrorBox, FindingList, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
-import { api, findingsFor, post, put } from "@/lib/api";
+import { api, findingsFor, post } from "@/lib/api";
 
 function FileAnswer({ attemptId, q, files, onUploaded, onBusy }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void; onBusy: (id: string, busy: boolean) => void }) {
   const up = useMutation({
@@ -63,24 +64,25 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   const anyUploading = Object.values(uploading).some(Boolean);
   const [declared, setDeclared] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
-  const [savedAt, setSavedAt] = useState<string | null>(null);
+  const [dirty, setDirty] = useState(false);  // true after an edit, or when this device's copy is newer than the server's
   useEffect(() => {
     if (!a) return;
-    // This device's copy wins (it may be newer than the last server save); otherwise the server-side draft.
-    const saved = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
-    setAnswers(saved ? JSON.parse(saved) : a.answers ?? {});
-    setSavedAt(a.draft_saved_at);
+    // Keep whichever copy is newer: this device's (it may hold edits the server never got) or the server-side draft
+    // (saved from another device). Restoring alone never writes anything back.
+    const raw = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
+    let local: { answers: Record<string, string | string[]>; at: string } | null = null;
+    try { local = raw ? JSON.parse(raw) : null; } catch { local = null; }
+    if (local && !("at" in local)) local = null;  // copies from before timestamps were kept: the server's copy wins
+    const localNewer = !!local && (!a.draft_saved_at || new Date(local.at) > new Date(a.draft_saved_at));
+    setAnswers(localNewer ? local!.answers : a.answers ?? {});
+    setDirty(localNewer);
   }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (Object.keys(answers).length) localStorage.setItem(storageKey, JSON.stringify(answers)); }, [answers, storageKey]);
+  useEffect(() => {
+    if (dirty) localStorage.setItem(storageKey, JSON.stringify({ answers, at: new Date().toISOString() }));
+  }, [answers, dirty, storageKey]);
   // Server-side draft: saved a moment after each change, so answers survive a new device or a cleared browser.
   const inProgress = a?.status === "in_progress";
-  useEffect(() => {
-    if (!inProgress || !Object.keys(answers).length) return;
-    const t = setTimeout(() => {
-      put<{ draft_saved_at: string }>(`/me/attempts/${id}/draft`, { answers }).then((r) => setSavedAt(r.draft_saved_at)).catch(() => undefined);
-    }, 1500);
-    return () => clearTimeout(t);
-  }, [answers, id, inProgress]);
+  const draft = useDraftSave(`/me/attempts/${id}/draft`, answers, inProgress, dirty, a?.draft_saved_at ?? null);
   const left = useCountdown(a?.deadline_at ?? null, a?.server_now);
   const submit = useMutation({
     mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers, declarations: declared }),
@@ -91,7 +93,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
 
   if (isLoading) return <Spinner />;
   if (!a) return <ErrorBox error={error} />;
-  const set = (qid: string, v: string | string[]) => setAnswers((prev) => ({ ...prev, [qid]: v }));
+  const set = (qid: string, v: string | string[]) => { setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
   const answered = a.questions.filter((q) => { const v = answers[q.id]; return Array.isArray(v) ? v.length > 0 : !!v?.toString().trim(); }).length;
 
   if (a.status !== "in_progress") {
@@ -177,7 +179,8 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         )}
         <ErrorBox error={submit.error} />
         <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {savedAt ? `draft saved ${new Date(savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>
+          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {draft.error ? <span className="text-danger">Draft not saved to the server (kept on this device). <button type="button" className="underline" onClick={draft.retry}>Retry</button></span>
+            : draft.saving ? "saving draft…" : draft.savedAt ? `draft saved ${new Date(draft.savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>
           <div className="flex gap-2">
             {reviewing && <Button type="button" variant="secondary" onClick={() => setReviewing(false)}>Back to answers</Button>}
             <Button type="submit" loading={submit.isPending} disabled={anyUploading || (reviewing && declared.length < a.required_declarations.length)}

@@ -270,7 +270,8 @@ def attribute_application(db: Session, expert: ExpertProfile, job: Job, applicat
         channel, link = (signup.channel, db.get(CampaignLink, signup.link_id) if signup.link_id else None) if signup else ("inbound", None)
         if link and link.referrer_expert_id == expert.id:
             channel, link = "inbound", None
-    note = "self-referral counted as inbound" if self_referral and inv is None else (
+    note = (f"self-referral not counted (credited to {channel})" if channel != "inbound" else "self-referral counted as inbound") \
+        if self_referral and inv is None else (
         "first touch at sign-up" if inv is None and ref is None and link else None)
     _record(db, expert.id, job.id, channel, link=link, invitation=inv, application_id=application.id, note=note)
     return channel

@@ -80,7 +80,9 @@ def sourcing_overview(_: User = Depends(require_ops), db: Session = Depends(get_
 
 @router.get("/ops/campaign-links")
 def list_links(job_id: uuid.UUID | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    stmt = select(CampaignLink).order_by(CampaignLink.created_at.desc())
+    # Ops-made campaign and agency links come first, so a flood of expert referral links can never push them out of the
+    # capped list (they are the ones ops copy and deactivate). Pagination is a documented follow-up.
+    stmt = select(CampaignLink).order_by((CampaignLink.channel == "referral").asc(), CampaignLink.created_at.desc())
     if job_id:
         stmt = stmt.where(CampaignLink.job_id == job_id)
     links = db.scalars(stmt.limit(500)).all()
