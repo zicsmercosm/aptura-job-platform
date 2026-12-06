@@ -541,3 +541,22 @@ def test_attempt_cannot_be_submitted_after_its_application_is_withdrawn(ops, exp
     expert.ok("POST", f"/api/v1/me/applications/{app['id']}/withdraw")
     r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {}})
     assert r.status_code == 409 and r.json()["error"]["code"] == "parent_closed"
+
+
+def test_reversed_old_pass_does_not_fail_a_sibling_while_the_last_retake_is_open(ops, expert):
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json=QUIZ)  # max_attempts 2
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    apps = []
+    for title in ("Pool A", "Pool B"):
+        job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": title, "assessment_version_ids": [quiz["latest"]["id"]]})
+        ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+        apps.append(expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={}))
+    a = apps[0]["steps"][0]["requirement_id"]
+    first = answer_quiz(expert, a)  # attempt 1 passes; B carries it over
+    clock.set_now(clock.now() + timedelta(days=400))
+    for client, email in ((ops, "ops@test.dev"), (expert, "ada@test.dev")):
+        client.ok("POST", "/api/v1/auth/login", json={"email": email, "password": "password123"})
+    expert.ok("POST", f"/api/v1/assessment-requirements/{a}/start")  # attempt 2 of 2, still open
+    ops.ok("POST", f"/api/v1/ops/attempts/{first['id']}/review", json={"outcome": "failed", "final_score": 10, "reason": "Re-marked"})
+    b = expert.ok("GET", f"/api/v1/me/applications/{apps[1]['id']}")
+    assert b["status"] != "rejected" and b["steps"][0]["status"] == "pending"

@@ -46,6 +46,18 @@ def _still_valid(db: Session, req: AssessmentRequirement) -> bool:
 UNRESOLVED = ("in_progress", "submitted", "grading", "auto_graded", "awaiting_review", "grading_failed")
 
 
+def _out_of_attempts(db: Session, expert_id: uuid.UUID, version: AssessmentVersion) -> bool:
+    """No attempt left to start and none still unresolved. An attempt in progress or being graded (e.g. a retake
+    started through a sibling step) can still produce a pass, so until it resolves a step must not fail.
+    One aggregate, so the attempt count and the unresolved check come from the same snapshot."""
+    used, unresolved = db.execute(
+        select(func.count(), func.count().filter(AssessmentAttempt.status.in_(UNRESOLVED))).where(
+            AssessmentAttempt.expert_id == expert_id, AssessmentAttempt.version_id == version.id
+        )
+    ).one()
+    return used >= version.max_attempts and not unresolved
+
+
 def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
     """A step whose pass has expired goes back to pending (or to another still-valid pass), so it can be retaken."""
     from app.modules.applications.service import refresh_application
@@ -59,16 +71,7 @@ def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
         # With no attempts left the step can't be retaken, so it fails (the parent then closes the usual way) rather
         # than sitting pending, waiting for a retake that could never start.
         version = db.get(AssessmentVersion, req.version_id)
-        # One aggregate, so the attempt count and the unresolved check come from the same snapshot.
-        used, unresolved = db.execute(
-            select(func.count(), func.count().filter(AssessmentAttempt.status.in_(UNRESOLVED))).where(
-                AssessmentAttempt.expert_id == expert_id, AssessmentAttempt.version_id == req.version_id
-            )
-        ).one()
-        exhausted = used >= version.max_attempts
-        # An attempt still in progress or being graded (e.g. the retake started through a sibling step) can still
-        # produce a pass, so the step stays pending until it resolves.
-        req.status = "failed" if exhausted and not unresolved else "pending"
+        req.status = "failed" if _out_of_attempts(db, expert_id, version) else "pending"
     req.satisfying_attempt_id = prior.id if prior else None
     req.carried_over = bool(prior)
     db.flush()
@@ -370,7 +373,7 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
     reqs = db.scalars(
         select(AssessmentRequirement).where(AssessmentRequirement.version_id == attempt.version_id)
     ).all()
-    exhausted = attempts_used(db, attempt.expert_id, attempt.version_id) >= attempt.version.max_attempts
+    exhausted = _out_of_attempts(db, attempt.expert_id, attempt.version)
     reqs = [r for r in reqs if _parent_expert(db, r) == attempt.expert_id]
     # Parents first, then requirements (as start/accept do before the expiry repair writes a requirement), and all
     # parents in one fixed order (applications, then memberships, each by id), as submission locks them, so none of
