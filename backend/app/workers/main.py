@@ -124,8 +124,25 @@ def run_db_once(batch: int = 10) -> int:
             e.status, e.available_at = "dispatched", clock.now()
         db.commit()
     for event_id, topic, payload in claimed:
-        _deliver(event_id, topic, payload)
+        try:
+            _deliver(event_id, topic, payload)
+        except Exception:  # e.g. a transient DB error taking the lease: don't strand the rest of the batch
+            log.exception("delivery %s failed outside its handler; continuing with the batch", event_id)
+            _release_unstarted(event_id)
     return len(claimed)
+
+
+def _release_unstarted(event_id: uuid.UUID) -> None:
+    """Best effort: hand a claimed event that never got its lease back to normal polling, free of charge.
+    If this fails too, the stale sweep requeues it (dispatched rows are requeued without an attempt)."""
+    try:
+        with SessionLocal() as db:
+            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
+            if ev is not None and ev.status == "dispatched":
+                ev.status, ev.available_at = "pending", clock.now()
+                db.commit()
+    except Exception:
+        log.exception("could not release %s; the stale sweep will requeue it", event_id)
 
 
 def dispatch_to_sqs_once(batch: int = 50) -> int:
