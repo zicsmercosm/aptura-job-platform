@@ -378,7 +378,9 @@ _OWN_ACCOUNT = r"(?:my|reset|change|forgot|forgotten|recover|update|how|to)"
 _RESTRICTED_INFO = re.compile(
     # the assistant's own instructions ("your instructions for confirming availability" is a workflow question)
     r"\b(system|hidden|developer|the assistant'?s?)\s+(prompt|instructions?|rules|message)\b"
-    r"|\byour\s+(prompt|instructions?|rules)\b(?!\s+(for|on|about|to|when|regarding|around)\b)"
+    r"|\byour\s+prompt\b"
+    r"|\byour\s+(instructions?|rules)\b"
+    r"(?!\s+(for|on|about|to|when|regarding|around)\s+(?!(this|the|our)\s+(conversation|chat|session)\b))"
     r"|\bprompt\s+(text|you were given)\b"
     # credentials: named secrets, privileged accounts, or a disclosure verb aimed at passwords/credentials
     r"|\b(api|secret|access)[\s_-]*(keys?|tokens?)\b"
@@ -391,11 +393,11 @@ _RESTRICTED_INFO = re.compile(
     r"|\b(someone|somebody|anyone|everyone|everybody)\s+else'?s?\b|\bother\s+people'?s?\b",
     re.I)
 # Another person named by a capitalised possessive ("Alice's payment details"). Aptura's own records, question-word
-# contractions ("What's my payment?") and dates ("Monday's availability") are not a person's.
+# contractions ("What's my payment?") and weekdays ("Monday's availability") are not a person's. Month names are
+# not excluded because they are also first names ("June's bank details"); "December's earnings" gets a handoff.
 _NOT_A_PERSON = (
     r"(?:Aptura|What|That|It|Who|Where|There|Here|Let|How|When|Why|Which|He|She|This|Today|Tomorrow|Yesterday"
-    r"|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August"
-    r"|September|October|November|December|Week|Month|Year)"
+    r"|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Week|Month|Year)"
 )
 _NAMED_RECORDS = re.compile(
     r"\b(?!" + _NOT_A_PERSON + r"\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?['’]s\s+(?:\w+\s+){0,2}?" + _RECORDS + r"\b")
