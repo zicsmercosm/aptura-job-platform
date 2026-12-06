@@ -27,9 +27,11 @@ def _transition(db: Session, app: Application, target: str, actor_id: uuid.UUID 
                  action="application_status", from_state=previous, to_state=target, reason=reason)
 
 
-def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str, actor: User) -> Application:
+def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str, actor: User, ref: str | None = None) -> Application:
+    from app.modules.sourcing import access, service as sourcing
+
     job = db.get(Job, job_id)
-    if job is None or job.status != "published":
+    if job is None or not access.can_view_expert(db, job, expert.id):
         raise not_found("Open job")
     if expert.profile_confirmed_at is None:
         raise conflict("profile_incomplete", "Confirm your profile before applying",
@@ -44,8 +46,9 @@ def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str
     except IntegrityError:  # concurrent double-submit
         db.rollback()
         raise conflict("already_applied", "You have already applied to this job")
+    channel = sourcing.attribute_application(db, expert, job, app, ref)
     audit.record(db, actor_id=actor.id, entity_type="application", entity_id=app.id, expert_id=expert.id,
-                 action="applied", to_state="submitted", meta={"job_id": str(job.id)})
+                 action="applied", to_state="submitted", meta={"job_id": str(job.id), "source_channel": channel})
     reqs = build_requirements(db, expert.id, [a.assessment_version_id for a in job.assessments], application_id=app.id)
     carried = sum(r.carried_over for r in reqs)
     if all(r.status == "satisfied" for r in reqs):

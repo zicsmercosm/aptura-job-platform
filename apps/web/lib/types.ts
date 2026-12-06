@@ -11,6 +11,7 @@ export type Job = {
   pool_id: string | null; pool_name: string | null; title: string; summary: string; description: string;
   requirements: string[]; skills: string[]; domain: string | null; pay_min: string | null; pay_max: string | null;
   pay_unit: string; currency: string; location: string; weekly_hours: string | null; status: string;
+  visibility: "public" | "internal" | "invite_only";
   published_at: string | null; steps: Step[]; applicant_count: number | null;
   my_application: { id: string; status: string } | null;
 };

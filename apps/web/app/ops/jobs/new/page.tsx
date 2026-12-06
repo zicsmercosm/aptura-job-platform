@@ -16,7 +16,7 @@ export default function NewJob() {
   const [f, setF] = useState({
     job_type: "evergreen", project_id: "", pool_id: "", title: "", summary: "", description: "", domain: "",
     pay_min: "", pay_max: "", pay_unit: "hour", currency: "USD", location: "Remote", weekly_hours: "",
-    requirements: [] as string[], skills: [] as string[], assessment_version_ids: [] as string[],
+    requirements: [] as string[], skills: [] as string[], assessment_version_ids: [] as string[], visibility: "public",
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const create = useMutation({
@@ -77,6 +77,13 @@ export default function NewJob() {
             <Field label="Per" htmlFor="unit"><Select id="unit" value={f.pay_unit} onChange={(e) => set({ pay_unit: e.target.value })}><option>hour</option><option>task</option><option>week</option><option>month</option></Select></Field>
             <Field label="Currency" htmlFor="cur"><Select id="cur" value={f.currency} onChange={(e) => set({ currency: e.target.value })}><option>USD</option><option>GBP</option><option>EUR</option></Select></Field>
             <Field label="Hours" htmlFor="hours"><Input id="hours" placeholder="10–20 h/week" value={f.weekly_hours} onChange={(e) => set({ weekly_hours: e.target.value })} /></Field>
+            <Field label="Who can see it" htmlFor="vis" hint="Enforced by the server. Links never widen access.">
+              <Select id="vis" value={f.visibility} onChange={(e) => set({ visibility: e.target.value })}>
+                <option value="public">Public: anyone</option>
+                <option value="internal">Internal: existing experts and invitees</option>
+                <option value="invite_only">Invite only</option>
+              </Select>
+            </Field>
           </div>
         </Card>
         <Card className="space-y-3">

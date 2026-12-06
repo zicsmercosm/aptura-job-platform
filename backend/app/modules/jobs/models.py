@@ -35,6 +35,7 @@ class Job(IdMixin, TimestampMixin, Base):
     location: Mapped[str] = mapped_column(String(100), default="Remote")
     weekly_hours: Mapped[str | None] = mapped_column(String(40))
     status: Mapped[str] = mapped_column(String(16), default="draft")
+    visibility: Mapped[str] = mapped_column(String(16), default="public")  # public | internal | invite_only
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 

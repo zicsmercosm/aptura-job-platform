@@ -7,6 +7,7 @@ import { PublicHeader } from "@/components/public-header";
 import { Button, Card, ErrorBox, Field, Input } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { homeFor } from "@/lib/auth";
+import { currentRef } from "@/lib/ref";
 import type { Me } from "@/lib/types";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
@@ -30,7 +31,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     try {
       const body: Record<string, unknown> = Object.fromEntries(f);
       delete body.informed;
-      if (mode === "register") body.acknowledged_notices = Object.keys(notices.data ?? {});
+      if (mode === "register") { body.acknowledged_notices = Object.keys(notices.data ?? {}); body.ref = currentRef(); }
       const me = await post<Me>(`/auth/${mode}`, body);
       qc.setQueryData(["me"], me);
       const dest = next && next.startsWith("/") ? next : mode === "register" ? "/expert/profile" : homeFor(me);

@@ -24,6 +24,7 @@ router = APIRouter(prefix="/api/v1", tags=["applications"])
 
 class ApplyIn(BaseModel):
     cover_note: str = Field("", max_length=2000)
+    ref: str | None = Field(None, max_length=64)  # campaign/referral code; attribution only, never access
 
 
 class DecisionIn(BaseModel):
@@ -91,7 +92,7 @@ def to_out(db: Session, app: Application, ops_view: bool = False) -> Application
 
 @router.post("/jobs/{job_id}/apply", response_model=ApplicationOut, status_code=201)
 def apply(job_id: uuid.UUID, body: ApplyIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    app = service.apply(db, experts.profile_for_user(db, user), job_id, body.cover_note, user)
+    app = service.apply(db, experts.profile_for_user(db, user), job_id, body.cover_note, user, body.ref)
     db.commit()
     return to_out(db, app)
 

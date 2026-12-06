@@ -1,0 +1,135 @@
+import uuid
+from datetime import datetime
+from typing import Literal
+
+from fastapi import APIRouter, Depends, Header
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.db import get_db
+from app.core.errors import not_found
+from app.core.security import optional_user, require_expert, require_ops
+from app.modules.auth.models import User
+from app.modules.experts import service as experts
+from app.modules.jobs.models import Job
+from app.modules.sourcing import service
+from app.modules.sourcing.models import CampaignLink
+
+router = APIRouter(prefix="/api/v1", tags=["sourcing"])
+
+
+class InviteIn(BaseModel):
+    expert_ids: list[uuid.UUID] = Field(min_length=1, max_length=50)
+    message: str = Field("", max_length=2000)
+
+
+class LinkIn(BaseModel):
+    job_id: uuid.UUID | None = None
+    channel: Literal["inbound", "outbound", "agency"]
+    label: str = Field(min_length=2, max_length=120)
+    agency_name: str | None = Field(None, max_length=120)
+    expires_at: datetime | None = None
+
+
+def _job(db: Session, job_id: uuid.UUID) -> Job:
+    job = db.get(Job, job_id)
+    if job is None:
+        raise not_found("Job")
+    return job
+
+
+# --- Ops ------------------------------------------------------------------------------------------------------
+
+@router.post("/ops/jobs/{job_id}/invitations", status_code=201)
+def invite(job_id: uuid.UUID, body: InviteIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    service.invite(db, _job(db, job_id), body.expert_ids, body.message, user)
+    db.commit()
+    return service.job_invitations(db, job_id)
+
+
+@router.get("/ops/jobs/{job_id}/invitations")
+def invitations(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return service.job_invitations(db, job_id)
+
+
+@router.post("/ops/job-invitations/{invitation_id}/revoke")
+def revoke(invitation_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    inv = service.revoke(db, invitation_id, user)
+    db.commit()
+    return {"id": str(inv.id), "status": inv.status}
+
+
+@router.get("/ops/jobs/{job_id}/suggested-experts")
+def suggested(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return service.suggested_experts(db, _job(db, job_id))
+
+
+@router.get("/ops/jobs/{job_id}/funnel")
+def job_funnel(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    _job(db, job_id)
+    return service.funnel(db, job_id)
+
+
+@router.get("/ops/sourcing")
+def sourcing_overview(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+    links = db.scalars(select(CampaignLink).order_by(CampaignLink.created_at.desc()).limit(200)).all()
+    return {"funnel": service.funnel(db), "links": [service.link_out(db, x) for x in links]}
+
+
+@router.get("/ops/campaign-links")
+def list_links(job_id: uuid.UUID | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    stmt = select(CampaignLink).order_by(CampaignLink.created_at.desc())
+    if job_id:
+        stmt = stmt.where(CampaignLink.job_id == job_id)
+    return [service.link_out(db, x) for x in db.scalars(stmt).all()]
+
+
+@router.post("/ops/campaign-links", status_code=201)
+def create_link(body: LinkIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    link = service.create_link(db, body.job_id, body.channel, body.label, body.agency_name, body.expires_at, user)
+    db.commit()
+    return service.link_out(db, link)
+
+
+@router.post("/ops/campaign-links/{link_id}/deactivate")
+def deactivate(link_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    link = service.deactivate(db, link_id, user)
+    db.commit()
+    return service.link_out(db, link)
+
+
+# --- Expert ---------------------------------------------------------------------------------------------------
+
+@router.get("/me/job-invitations")
+def my_invitations(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    return service.my_invitations(db, experts.profile_for_user(db, user))
+
+
+@router.post("/me/job-invitations/{invitation_id}/decline")
+def decline(invitation_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    inv = service.decline(db, experts.profile_for_user(db, user), invitation_id)
+    db.commit()
+    return {"id": str(inv.id), "status": inv.status}
+
+
+@router.get("/me/recommendations")
+def my_recommendations(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    return service.recommendations(db, experts.profile_for_user(db, user))
+
+
+@router.post("/me/referral-links/{job_id}", status_code=201)
+def my_referral_link(job_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    link = service.referral_link(db, experts.profile_for_user(db, user), _job(db, job_id))
+    db.commit()
+    return {"code": link.code, "path": f"/r/{link.code}"}
+
+
+# --- Public ---------------------------------------------------------------------------------------------------
+
+@router.get("/links/{code}")
+def resolve(code: str, x_visitor_id: str | None = Header(None), user: User | None = Depends(optional_user),
+            db: Session = Depends(get_db)):
+    out = service.resolve(db, code, x_visitor_id, user)
+    db.commit()
+    return out

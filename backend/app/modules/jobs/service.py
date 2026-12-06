@@ -29,7 +29,7 @@ def _apply_fields(db: Session, job: Job, body: JobIn) -> None:
     if body.pool_id and db.get(TalentPool, body.pool_id) is None:
         raise not_found("Talent pool")
     for field in ("job_type", "project_id", "pool_id", "title", "summary", "description", "requirements", "skills",
-                  "domain", "pay_min", "pay_max", "pay_unit", "location", "weekly_hours"):
+                  "domain", "pay_min", "pay_max", "pay_unit", "location", "weekly_hours", "visibility"):
         setattr(job, field, getattr(body, field))
     job.currency = body.currency.upper()
     versions = []
@@ -77,10 +77,14 @@ def set_status(db: Session, job: Job, target: str, actor: User) -> Job:
     return job
 
 
-def list_jobs(db: Session, *, published_only: bool, q: str | None = None, job_type: str | None = None, status: str | None = None) -> list[Job]:
+def list_jobs(db: Session, *, published_only: bool, q: str | None = None, job_type: str | None = None, status: str | None = None,
+              viewer_expert_id: uuid.UUID | None = None) -> list[Job]:
+    """published_only=True is the public/expert listing: it also applies visibility for the viewer (None = guest)."""
     stmt = select(Job).order_by(Job.published_at.desc().nulls_last(), Job.created_at.desc())
     if published_only:
-        stmt = stmt.where(Job.status == "published")
+        from app.modules.sourcing.access import visible_clause
+
+        stmt = stmt.where(Job.status == "published", visible_clause(viewer_expert_id))
     elif status:
         stmt = stmt.where(Job.status == status)
     if job_type:
@@ -119,6 +123,6 @@ def to_job_out(db: Session, job: Job, *, expert_id: uuid.UUID | None = None, wit
         pool_name=job.pool.name if job.pool else None, title=job.title, summary=job.summary,
         description=job.description, requirements=job.requirements, skills=job.skills, domain=job.domain,
         pay_min=job.pay_min, pay_max=job.pay_max, pay_unit=job.pay_unit, currency=job.currency,
-        location=job.location, weekly_hours=job.weekly_hours, status=job.status, published_at=job.published_at,
+        location=job.location, weekly_hours=job.weekly_hours, status=job.status, visibility=job.visibility, published_at=job.published_at,
         steps=steps, applicant_count=count, my_application=my_app,
     )

@@ -13,3 +13,4 @@ from app.modules.projects import models as _projects  # noqa: F401
 from app.modules.ai_usage import models as _ai_usage  # noqa: F401
 from app.modules.compliance import models as _compliance  # noqa: F401
 from app.modules.workforce import models as _workforce  # noqa: F401
+from app.modules.sourcing import models as _sourcing  # noqa: F401

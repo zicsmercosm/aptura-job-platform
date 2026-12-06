@@ -7,6 +7,8 @@ import { Badge, Button, Card, ErrorBox, LinkButton, Spinner, StatusBadge } from 
 import { api, post } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { money } from "@/lib/format";
+import { currentRef } from "@/lib/ref";
+import { toast } from "sonner";
 import type { Application, Job, Profile } from "@/lib/types";
 
 export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) {
@@ -17,11 +19,20 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
   const { data: job, isLoading, error } = useQuery({ queryKey: ["job", id], queryFn: () => api<Job>(`/jobs/${id}`) });
   const { data: profile } = useQuery({ queryKey: ["profile"], queryFn: () => api<Profile>("/me/profile"), enabled: isExpert });
   const apply = useMutation({
-    mutationFn: () => post<Application>(`/jobs/${id}/apply`, {}),
+    mutationFn: () => post<Application>(`/jobs/${id}/apply`, { ref: currentRef() }),
     onSuccess: (app) => {
       qc.invalidateQueries();
       router.push(`/expert/applications/${app.id}`);
     },
+  });
+  const refer = useMutation({
+    mutationFn: () => post<{ path: string }>(`/me/referral-links/${id}`),
+    onSuccess: async (r) => {
+      const url = `${window.location.origin}${r.path}`;
+      try { await navigator.clipboard.writeText(url); toast.success("Referral link copied", { description: url }); }
+      catch { toast.success("Your referral link", { description: url }); }
+    },
+    onError: (e) => toast.error((e as Error).message),
   });
   if (isLoading) return <Spinner />;
   if (error || !job) return <ErrorBox error={error ?? new Error("Job not found")} />;
@@ -35,6 +46,8 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
           <div className="flex flex-wrap items-center gap-2">
             <Badge tone={job.job_type === "evergreen" ? "info" : "success"}>{job.job_type === "evergreen" ? "Talent pool" : "Project role"}</Badge>
             {job.domain && <Badge>{job.domain}</Badge>}
+            {job.visibility === "internal" && <Badge tone="warning">Internal: existing experts</Badge>}
+            {job.visibility === "invite_only" && <Badge tone="warning">By invitation</Badge>}
           </div>
           <h1 className="mt-2 text-2xl font-semibold">{job.title}</h1>
           <p className="mt-1 text-muted">{job.summary}</p>
@@ -102,6 +115,9 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
               </>
             )}
             <ErrorBox error={apply.error} />
+            {isExpert && confirmed && job.visibility !== "invite_only" && (
+              <Button variant="ghost" size="sm" className="w-full" loading={refer.isPending} onClick={() => refer.mutate()} data-testid="refer">Refer someone (copy my link)</Button>
+            )}
           </div>
         </Card>
       </aside>

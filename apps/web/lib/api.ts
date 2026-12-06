@@ -8,10 +8,10 @@ export class ApiError extends Error {
   }
 }
 
-type Options = { method?: string; body?: unknown; form?: FormData; signal?: AbortSignal };
+type Options = { method?: string; body?: unknown; form?: FormData; signal?: AbortSignal; headers?: Record<string, string> };
 
 export async function api<T = unknown>(path: string, opts: Options = {}): Promise<T> {
-  const headers: Record<string, string> = { "X-Requested-With": "fetch" };
+  const headers: Record<string, string> = { ...opts.headers, "X-Requested-With": "fetch" };
   let body: BodyInit | undefined;
   if (opts.form) body = opts.form;
   else if (opts.body !== undefined) {
