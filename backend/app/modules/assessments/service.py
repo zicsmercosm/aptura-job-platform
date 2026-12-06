@@ -59,15 +59,16 @@ def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
         # With no attempts left the step can't be retaken, so it fails (the parent then closes the usual way) rather
         # than sitting pending, waiting for a retake that could never start.
         version = db.get(AssessmentVersion, req.version_id)
-        unresolved = db.scalar(select(AssessmentAttempt.id).where(
-            AssessmentAttempt.expert_id == expert_id,
-            AssessmentAttempt.version_id == req.version_id,
-            AssessmentAttempt.status.in_(UNRESOLVED),
-        ).limit(1))
-        exhausted = attempts_used(db, expert_id, req.version_id) >= version.max_attempts
+        # One aggregate, so the attempt count and the unresolved check come from the same snapshot.
+        used, unresolved = db.execute(
+            select(func.count(), func.count().filter(AssessmentAttempt.status.in_(UNRESOLVED))).where(
+                AssessmentAttempt.expert_id == expert_id, AssessmentAttempt.version_id == req.version_id
+            )
+        ).one()
+        exhausted = used >= version.max_attempts
         # An attempt still in progress or being graded (e.g. the retake started through a sibling step) can still
         # produce a pass, so the step stays pending until it resolves.
-        req.status = "failed" if exhausted and unresolved is None else "pending"
+        req.status = "failed" if exhausted and not unresolved else "pending"
     req.satisfying_attempt_id = prior.id if prior else None
     req.carried_over = bool(prior)
     db.flush()
@@ -374,6 +375,10 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
         parent_expert = _parent_expert(db, req)
         if parent_expert != attempt.expert_id:
             continue
+        # Parent row first, then the requirement: the same order as start/accept (which lock the parent before the
+        # expiry repair writes the requirement), so the two paths can't deadlock on each other.
+        _lock_parent(db, req)
+        db.refresh(req)
         if attempt.status == "passed" and (
             req.status != "satisfied" or (not _still_valid(db, req) and _parent_open(db, req))
         ):
@@ -393,6 +398,14 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
             refresh_application(db, req.application_id)
         else:
             refresh_membership(db, req.membership_id)
+
+
+def _lock_parent(db: Session, req: AssessmentRequirement) -> None:
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    model, ident = (Application, req.application_id) if req.application_id else (ProjectMembership, req.membership_id)
+    db.execute(select(model.id).where(model.id == ident).with_for_update())
 
 
 def _parent_open(db: Session, req: AssessmentRequirement) -> bool:

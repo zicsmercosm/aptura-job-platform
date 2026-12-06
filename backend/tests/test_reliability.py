@@ -429,6 +429,8 @@ def test_expired_step_stays_open_while_a_sibling_retake_is_unresolved(ops, exper
     clock.set_now(clock.now() + timedelta(days=400))
     expert.ok("POST", "/api/v1/auth/login", json={"email": "ada@test.dev", "password": "password123"})
     att = expert.ok("POST", f"/api/v1/assessment-requirements/{a}/start")  # attempt 2 of 2, in progress
+    step_b = expert.ok("GET", f"/api/v1/me/applications/{apps[1]['id']}")["steps"][0]
+    assert step_b["status"] == "expired" and step_b["latest_attempt"]["id"] == att["id"]  # B's page offers Resume
     resumed = expert.ok("POST", f"/api/v1/assessment-requirements/{b}/start")  # B reopens and resumes it
     assert resumed["id"] == att["id"]
     assert expert.ok("GET", f"/api/v1/me/applications/{apps[1]['id']}")["status"] == "assessing"
