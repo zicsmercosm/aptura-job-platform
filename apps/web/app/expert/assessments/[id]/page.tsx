@@ -98,7 +98,8 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         const map = (old && typeof old === "object" && "answers" in old && typeof old.answers === "object" ? old.answers : old) as Record<string, string | string[]> | null;
         const srv = a.answers ?? {};
         const changed = Object.keys(map ?? {}).filter((q) => JSON.stringify(map![q]) !== JSON.stringify(srv[q] ?? null));
-        if (changed.length) records.push({ key: `attempt-${id}`, rec: { answers: map!, edited: changed, at: 0 } });
+        // Always listed, so it is removed below even when nothing differs (its answers are then already saved).
+        records.push({ key: `attempt-${id}`, rec: { answers: map ?? {}, edited: changed, at: 0 } });
       } catch { /* unreadable: nothing to recover */ }
     }
     for (let i = 0; i < localStorage.length; i++) {
@@ -128,6 +129,33 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   const inProgress = a?.status === "in_progress";
   const latestAnswers = useRef(answers);
   latestAnswers.current = answers;
+  // A record from another tab that was still busy at load is taken over once it goes idle, without a reload. Answers
+  // edited in this tab win; the other tab's answers fill only questions this tab hasn't touched.
+  useEffect(() => {
+    if (a?.status !== "in_progress") return;
+    const STALE_MS = 2 * 60_000;
+    const t = setInterval(() => {
+      const adopted: Record<string, string | string[]> = {};
+      const keys: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(prefix) || key === prefix + "tab" || key === tabKey.current) continue;
+        try {
+          const rec = JSON.parse(localStorage.getItem(key) ?? "null") as Local | null;
+          if (!rec || !Array.isArray(rec.edited) || !rec.answers || Date.now() - (rec.at ?? 0) <= STALE_MS) continue;
+          for (const q of rec.edited) if (rec.answers[q] !== undefined && !edited.current.has(q)) adopted[q] = rec.answers[q];
+          keys.push(key);
+        } catch { /* ignore a corrupt record */ }
+      }
+      if (!keys.length) return;
+      for (const q of Object.keys(adopted)) edited.current.add(q);
+      const next = { ...latestAnswers.current, ...adopted };
+      persist(next);  // copied into this tab's record before the idle records are removed
+      keys.forEach((k) => localStorage.removeItem(k));
+      if (Object.keys(adopted).length) { setAnswers(next); setDirty(true); setRecovered(true); }
+    }, 30_000);
+    return () => clearInterval(t);
+  }, [a?.status, prefix, persist]); // eslint-disable-line react-hooks/exhaustive-deps
   const unsaved = useMemo(() => Object.fromEntries([...edited.current].map((q) => [q, answers[q] ?? null])), [answers]);
   const onSaved = useCallback((snap: Record<string, string | string[] | null>) => {
     // An answer stays unsaved if it wasn't in the snapshot or has changed since.
@@ -135,8 +163,15 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     edited.current = new Set([...edited.current].filter((q) => !(q in snap) || JSON.stringify(now[q] ?? null) !== JSON.stringify(snap[q])));
     persist(now);
   }, [persist]);
+  // Each save reads what is still unsaved at send time, so a save queued during a request never resends an answer
+  // that request settled (it could overwrite a newer value saved elsewhere).
+  const readUnsaved = useCallback(() => {
+    if (edited.current.size === 0) return null;
+    const now = latestAnswers.current;
+    return Object.fromEntries([...edited.current].map((q) => [q, now[q] ?? null])) as Record<string, string | string[] | null>;
+  }, []);
   const draft = useDraftSave(`/me/attempts/${id}/draft`, unsaved, inProgress && Object.keys(unsaved).length > 0, dirty,
-                             a?.draft_saved_at ?? null, 1500, onSaved);
+                             a?.draft_saved_at ?? null, 1500, onSaved, readUnsaved);
   const left = useCountdown(a?.deadline_at ?? null, a?.server_now);
   const submit = useMutation({
     mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers, declarations: declared }),

@@ -175,8 +175,10 @@ def test_credit_goes_to_whoever_brought_the_expert_to_this_job(ops):
     assert channel[own_role["id"]]["inbound"]["applied"] == 1 and channel[own_role["id"]]["referral"]["applied"] == 0
     links = {x["label"]: x for x in ops.ok("GET", f"{API}/ops/sourcing")["links"]}
     assert links["Agency S"]["applications"] == 0 and links["Agency J"]["applications"] == 1
-    # Signed up through the Signup role's link: applying to that job later (without the link) credits the agency.
-    e.ok("POST", f"{API}/jobs/{signup_role['id']}/apply", 201, json={})
+    # Signed up through the Signup role's link: applying to that job later credits the agency, even when the
+    # application came through a general campaign link (which only reports).
+    campaign = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"channel": "inbound", "label": "Newsletter"})
+    e.ok("POST", f"{API}/jobs/{signup_role['id']}/apply", 201, json={"ref": campaign["code"]})
     assert ops.ok("GET", f"{API}/ops/jobs/{signup_role['id']}/funnel")["channels"]["agency"]["applied"] == 1
     with SessionLocal() as db:
         notes = set(db.scalars(select(Attribution.note).where(Attribution.job_id.is_not(None))))
@@ -198,3 +200,25 @@ def test_project_credit_follows_the_invitation_or_link(ops):
     assert credit["channel"] == "outbound" and credit["via"] == "project_invitation" and credit["credited_to"]
     detail = ops.ok("GET", f"{API}/ops/projects/{p['id']}")
     assert detail["memberships"][0]["credit"]["channel"] == "outbound"
+
+    # A later application to one of the project's jobs doesn't replace the invitation's credit.
+    role = job(ops, "Project role")
+    with SessionLocal() as db:
+        from app.modules.jobs.models import Job
+        j = db.get(Job, uuid.UUID(role["id"]))
+        j.job_type, j.project_id = "project", uuid.UUID(p["id"])
+        db.commit()
+    pe = Api()
+    pe.ok("POST", f"{API}/auth/login", json={"email": "proj@test.dev", "password": "password123"})
+    pe.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={})
+    with SessionLocal() as db:
+        assert membership_credit(db, db.get(ProjectMembership, uuid.UUID(m["id"])))["via"] == "project_invitation"
+
+    # An earlier application through a general campaign link leads to the membership but credits nobody.
+    campaign = ops.ok("POST", f"{API}/ops/campaign-links", 201, json={"channel": "inbound", "label": "Project newsletter"})
+    ce, ceid = expert("camp@test.dev", "Campaign Person")
+    ce.ok("POST", f"{API}/jobs/{role['id']}/apply", 201, json={"ref": campaign["code"]})
+    m2 = ops.ok("POST", f"{API}/ops/projects/{p['id']}/invitations", 201, json={"expert_id": ceid, "role": "Reviewer", "rate": "30", "currency": "GBP"})
+    with SessionLocal() as db:
+        credit = membership_credit(db, db.get(ProjectMembership, uuid.UUID(m2["id"])))
+    assert credit["via"] == "application" and credit["credited_to"] is None

@@ -138,7 +138,7 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 |---|---|---|
 | `assessments` (extended), `compliance` | Draft/publish versions, AI-assisted drafting, numeric/URL/file deliverables, reference files, pilot reviews, notices, acknowledgements, support requests | Files are checked by content and always marked by a person; notices are versioned and acknowledgement is not consent |
 | `workforce` | Weekly availability, recurring and one-off allocations, staffing requests, reservations, scheduler runs, profile refresh | Saturday-to-Saturday week in `OPERATIONAL_TIMEZONE` (default Europe/London); total, commitments, allocations, reservations and spare kept apart; lock order request → availability → membership → reservation ([ADR 0003](adr/0003-operational-week-and-capacity-ledger.md)) |
-| `sourcing` | Job visibility (public, internal, invite-only), job invitations, recommendations, campaign/agency/referral links, visits, attribution, funnel | Visibility enforced in every job query; a link only attributes, it never grants access; referral credit goes to whoever brought the expert to that job or project (an ops invitation credits that ops user, a link credits its agency, campaign or referrer; found in the pool or via their own link: no credit; the sign-up source is never a fallback; agency and outbound links always name a job, and only campaign links may be general, for reporting); visitors hashed with HMAC |
+| `sourcing` | Job visibility (public, internal, invite-only), job invitations, recommendations, campaign/agency/referral links, visits, attribution, funnel | Visibility enforced in every job query; a link only attributes, it never grants access; referral credit goes to whoever brought the expert to that job or project (an ops invitation credits that ops user, a link credits its agency, campaign or referrer; found in the pool or via their own link: no credit; with no invitation and no link for that job, a sign-up link counts only if it names that same job, otherwise the sign-up source is never a fallback; a membership's credit comes from an application made before the invitation, else the inviting ops user; agency and outbound links always name a job, and only campaign links may be general, for reporting); visitors hashed with HMAC |
 | `hub`, `assistant`, `expert_dashboard` | Project Hub resources, the support assistant, the expert home summary | Hub access by membership and audience; assistant over allowlisted read-only functions ([ADR 0004](adr/0004-read-only-support-assistant.md)) |
 | `earnings` | Work records, payouts, performance feedback, payment policy per project, `TaskPlatformProvider` | Four-eyes approval, rate snapshots, per-currency totals, simulated data labelled ([ADR 0005](adr/0005-earnings-and-mock-task-platform.md)) |
 | `interviews` | Templates, sessions, written and recorded answers, AI suggestions, human decisions | Text-only AI evaluation on separate dimensions, no voice inference ([ADR 0006](adr/0006-reduced-scope-async-interviewer.md)) |
@@ -193,9 +193,11 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   whose only obligation is a current-week allocation kept after their membership ended mid-week; an invitation revoked
   at the same instant as an application can still let that one application through; campaign-link lists are capped at
   500 per job (ops-made links listed first) until pagination exists; submitting an assessment finalises the answers
-  shown in that editor (an older open tab submits its own view, after the expert reviews it); drafts have no server
+  shown in that editor (an older open tab submits its own view, normally after the expert reviews it; at the deadline
+  it auto-submits without another review, with declarations checked earlier, and can replace newer answers saved
+  from another tab); drafts have no server
   revision check, so an unsaved edit taken over from an idle tab (2+ minutes) can still overwrite a newer value saved
-  from elsewhere for that one question.
+  from elsewhere for that one question (another tab's record is taken over only once idle, checked every 30 seconds).
 - **Task-platform hours** are treated as unverified; an approver (any ops user other than
   the one who entered or imported the record) must confirm them before approving an hourly record. There is no separate
   finance role yet.

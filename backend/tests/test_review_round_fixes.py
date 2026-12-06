@@ -173,8 +173,15 @@ def test_offer_reason_does_not_cover_a_violation_confirmed_later(wed):  # noqa: 
     assert "confirmed_violation_not_reviewed" in {f["code"] for f in r.json()["error"]["findings"]}
     # The blocked offer is released, so its hours return and ops can make a fresh offer after reviewing.
     assert e.ok("GET", f"{API}/me/staffing-offers")[0]["status"] == "released"
+    # Omitting the reviewed ids counts as reviewing none of them.
+    r = ops_.post(f"{API}/ops/staffing-requests/{req['id']}/offers",
+                  json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed both findings; proceeding with the offer"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "policy_review_required"
+    both = next(f for f in r.json()["error"]["findings"] if f["code"] == "confirmed_violation_on_record")["refs"]
+    assert len(both) == 2
     ops_.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
-            json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed both findings; proceeding with the offer"})
+            json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed both findings; proceeding with the offer",
+                  "reviewed_violation_ids": both})
 
 
 def test_removal_before_assignment_does_not_make_an_expert_internal(ops):

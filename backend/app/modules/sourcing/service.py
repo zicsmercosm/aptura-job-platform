@@ -268,8 +268,9 @@ def attribute_application(db: Session, expert: ExpertProfile, job: Job, applicat
         link = None
     if link and link.job_id is None and link.channel in CREDITED_LINK_CHANNELS:
         link = None  # an old general agency/outbound link: no credit
-    if link is None and inv is None:
-        # Signed up through this job's own link and applying now: that link brought them to this job.
+    if inv is None and (link is None or link.job_id is None):
+        # No invitation and no link for this job used now (at most a general campaign, which only reports): a
+        # sign-up through this job's own link brought them to this job, so that link takes the credit.
         signup = db.scalar(select(Attribution).where(Attribution.expert_id == expert.id, Attribution.job_id.is_(None)))
         first = db.get(CampaignLink, signup.link_id) if signup and signup.link_id else None
         if first is not None and first.job_id == job.id and first.referrer_expert_id != expert.id:
@@ -288,14 +289,16 @@ def attribute_application(db: Session, expert: ExpertProfile, job: Job, applicat
 
 
 def membership_credit(db: Session, membership) -> dict:
-    """Who brought the expert to this project, for referral rewards. An application to one of the project's jobs
-    carries its credit (an invitation, a link, or none when found in the pool); otherwise ops invited the expert
-    directly from the pool, and the ops user who sent the invitation is credited."""
+    """Who brought the expert to this project, for referral rewards. Every membership starts with an ops invitation;
+    if the expert had already applied to one of the project's jobs, that application led to it and carries its credit
+    (an invitation, a job link, or none when found in the pool). Otherwise ops brought the expert from the pool and the
+    ops user who sent the project invitation is credited. An application made after the membership never replaces it."""
     from app.modules.auth.models import User
 
     row = db.execute(select(Attribution, Job).join(Job, Job.id == Attribution.job_id).where(
         Attribution.expert_id == membership.expert_id, Job.project_id == membership.project_id,
-        Attribution.application_id.is_not(None)).order_by(Attribution.created_at).limit(1)).first()
+        Attribution.application_id.is_not(None), Attribution.created_at <= membership.created_at)
+        .order_by(Attribution.created_at).limit(1)).first()
     if row is not None:
         a, _job = row
         out = {"channel": a.channel, "via": "application", "credited_to": None}
@@ -305,6 +308,8 @@ def membership_credit(db: Session, membership) -> dict:
             out["credited_to"] = u.email if u else "ops"
         elif a.link_id:
             link = db.get(CampaignLink, a.link_id)
+            if link is None or link.job_id != a.job_id:
+                return out  # a general campaign link is kept for reporting only: no referral credit
             referrer = db.get(ExpertProfile, link.referrer_expert_id).full_name if link.referrer_expert_id else None
             out["credited_to"] = link.agency_name or referrer or link.label
         return out

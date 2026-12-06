@@ -164,9 +164,9 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     from app.modules.compliance import policy as cp
 
     violation_ids = cp.confirmed_violation_ids(db, expert_id)
-    # A reason covers only the findings ops were shown (their ids come back with the review request): a violation
-    # confirmed since then needs its own review.
-    unseen = reviewed_violation_ids is not None and bool(set(violation_ids) - set(reviewed_violation_ids))
+    # A reason covers only the findings ops were shown (their ids come back with the review request). Omitted ids
+    # count as none reviewed, so any confirmed violation not named in the request needs its own review.
+    unseen = bool(set(violation_ids) - set(reviewed_violation_ids or ()))
     decision = cp.Decision(cp.membership_findings(db, m, stage="staffing", confirmed_ids=violation_ids))
     reviewed = cp.enforce(decision, override_reason=None if unseen else review_reason,
                           message="Compliance review needed before this offer")

@@ -84,7 +84,12 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
     onSuccess: () => { refresh(); toast.success("Offer sent; capacity reserved until it's answered or expires"); },
     onError: (e, vars) => {
       const review = e instanceof ApiError ? e.findings?.filter((f) => f.severity === "human_review") : undefined;
-      if (review?.length) setNeedsReason((m) => ({ ...m, [vars.expert_id]: review.flatMap((f) => f.refs ?? []) }));
+      if (review?.length) {
+        const refs = review.flatMap((f) => f.refs ?? []);
+        // A refusal for findings the reason didn't cover clears it: ops must write (or re-confirm) a reason for these.
+        if (vars.review_reason) setReasons((r) => ({ ...r, [vars.expert_id]: "" }));
+        setNeedsReason((m) => ({ ...m, [vars.expert_id]: refs }));
+      }
       err(e);
     },
   });
