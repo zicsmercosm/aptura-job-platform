@@ -372,16 +372,24 @@ def is_write_request(message: str) -> bool:
 
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone
 # else's records. Matched deterministically so the handoff does not depend on the model's choice.
+_RECORDS = r"(?i:payments?|pay|bank|banking|earnings|salary|rates?|profile|cv|details|data|records?|account|address|email|phone|scores?|results?|availability)"
 _RESTRICTED_INFO = re.compile(
-    r"\b(system|hidden|developer)\s+(prompt|instructions?|message)\b"
-    r"|\b(api|secret|access)[\s_-]*(keys?|tokens?)\b|\bpasswords?\b|\bcredentials?\b"
-    r"|\b(another|other|someone else'?s?|other people'?s?|a different)\s+(expert|person|user|candidate|people)",
+    # the assistant's own instructions
+    r"\b(system|hidden|developer|your|the assistant'?s?)\s+(prompt|instructions?|rules|message)\b|\bprompt\s+(text|you were given)\b"
+    # credentials
+    r"|\b(api|secret|access)[\s_-]*(keys?|tokens?)\b"
+    r"|\b(admin|system|database|server|their|his|her|its|the|your)\s+(passwords?|credentials?)\b"
+    # other people, unnamed
+    r"|\b(another|other|a different)\s+(experts?|persons?|users?|candidates?|people)\b"
+    r"|\b(someone|somebody|anyone|everyone|everybody)\s+else'?s?\b|\bother\s+people'?s?\b",
     re.I)
+# Another person named by a capitalised possessive ("Alice's payment details"). Aptura's own records are not a person's.
+_NAMED_RECORDS = re.compile(r"\b(?!Aptura\b)[A-Z][a-z]+(?:\s+[A-Z][a-z]+)?['’]s\s+(?:\w+\s+){0,2}?" + _RECORDS + r"\b")
 
 
 def asks_for_restricted_information(message: str) -> bool:
     """The assistant cannot reveal its prompt, keys or other people's data; such requests always offer a person."""
-    return bool(_RESTRICTED_INFO.search(message))
+    return bool(_RESTRICTED_INFO.search(message) or _NAMED_RECORDS.search(message))
 
 
 # --- Onboarding and staffing ---------------------------------------------------------------------------------------

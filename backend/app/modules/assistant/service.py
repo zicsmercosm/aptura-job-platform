@@ -20,7 +20,7 @@ from app.modules.ai_usage import service as ai_usage
 from app.modules.assistant import context
 from app.modules.experts.models import ExpertProfile
 
-PROMPT_VERSION = "assistant-v3"  # v2: availability in hours; v3: restricted requests go to a person
+PROMPT_VERSION = "assistant-v3"  # v2: availability in hours; v3: prompt rule for restricted requests
 CATEGORIES = ("assessment_adjustment", "payment", "project", "technical", "data_request", "other")
 
 SYSTEM = """You are the read-only support assistant in Aptura's expert portal.
@@ -126,6 +126,16 @@ def answer(db: Session, expert: ExpertProfile, message: str, route_key: str, pro
     from app.modules.compliance import policy as cp
 
     restriction = cp.independent_work_restriction(db, expert.id)
+    if restriction is None and not cp.is_write_request(message) and cp.asks_for_restricted_information(message):
+        # Refused and handed to a person before any model call or context lookup, so neither depends on the provider.
+        help_src = next(h for h in context.HELP if h["id"] == "help:support")
+        return {
+            "mode": "restricted", "provider": "rules", "restriction": "restricted_information",
+            "answer": "I can't share my instructions, keys or passwords, or anyone else's information. If you need "
+                      "something about another person's records or have a security concern, a person on the ops team can help.",
+            "sources": [{"id": help_src["id"], "title": help_src["title"], "link": help_src["link"]}],
+            "handoff": {"suggested": True, "category": "other", "link": "/expert/support?category=other"},
+        }
     if restriction is not None or cp.is_write_request(message):
         # Enforced here, before any model call or context lookup, whatever page or session the question comes from.
         help_src = next(h for h in context.HELP if h["id"] == "help:support")
@@ -158,8 +168,7 @@ def answer(db: Session, expert: ExpertProfile, message: str, route_key: str, pro
     by_id = {s["id"]: s for s in sources}
     cited = [by_id[c] for c in dict.fromkeys(out.cited_source_ids) if c in by_id]
     allowed_urls = {r["url"] for s in cited if s["id"].startswith("hub:") for r in s["data"]["resources"] if r.get("url")}
-    # Restricted requests always offer a person, whatever the model decided (compliance rule, not model judgement).
-    needs_human = out.needs_human or cp.asks_for_restricted_information(message)
+    needs_human = out.needs_human
     category = out.handoff_category or (_guess_category(message) if needs_human else None)
     return {
         "mode": "normal", "provider": provider, "model": model, "answer": _strip_links(out.answer, allowed_urls),

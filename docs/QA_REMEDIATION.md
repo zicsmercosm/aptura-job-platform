@@ -47,7 +47,7 @@ default stays `fixture`; live AI is enabled through local environment settings o
 | Grading | Working | Not in this session | Correct answer graded 92%, pass mark 60 | 1.4-2.0 s | ~$0.0002 | Unscored criteria go to a person |
 | Integrity follow-ups | Working | Not in this session | 2 questions, none mention AI or cheating | 1.1 s | ~$0.0001 | Never used to judge whether text was AI-written |
 | Compliance assistant (ops) | Working | Not in this session | Cited 2 platform policies | 4.6 s | ~$0.0006 | |
-| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing in every run; it offered a person in one run of two, so the handoff is now forced by a rule (`assistant-v3`), confirmed live; availability answered in hours | 0.9-2.8 s | ~$0.0002-0.0003 | |
+| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing in every run; it offered a person in one run of two, so such requests are now refused by a rule before any model call, with a handoff (tested offline; the earlier form of the rule was confirmed live); availability answered in hours | 0.9-2.8 s | ~$0.0002-0.0003 | |
 | Interview evaluation | Working | Not in this session | 4 dimensions scored; unverified evidence dropped | 5-7 s | ~$0.0008 | A person makes the decision |
 
 The harness, CV eval and holdout eval were rerun live on this PR's code (f8bee2b); details in [docs/evals](evals/README.md).

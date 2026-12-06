@@ -176,3 +176,8 @@ policies and the interview evaluation scored 4 dimensions.
 A separate question on the same throwaway data ("How many hours am I committed to next week?", after setting 12 hours
 of synthetic availability) was answered in hours ("0.0 committed hours", "12.0 total hours"), with no minutes. Answer
 text was not stored.
+
+After review, the rule moved ahead of the model: a request for the prompt, credentials, or another person's records
+(unnamed or by name) is refused with a fixed answer and a handoff before any context lookup or model call (provider
+`rules`), so neither the refusal nor the handoff depends on the provider. The live probe therefore no longer reaches the
+model; this is covered by offline tests, not by a further live run.

@@ -9,7 +9,7 @@ import { Badge, Button, Textarea } from "@/components/ui";
 import { post } from "@/lib/api";
 
 type Answer = {
-  mode: "normal" | "restricted"; restriction?: "assessment" | "proposal" | "independent_work"; provider: "ai" | "fixture" | "rules"; model?: string | null; answer: string;
+  mode: "normal" | "restricted"; restriction?: "assessment" | "proposal" | "independent_work" | "restricted_information"; provider: "ai" | "fixture" | "rules"; model?: string | null; answer: string;
   sources: { id: string; title: string; link: string }[];
   handoff: { suggested: boolean; category: string | null; link: string };
 };
@@ -64,7 +64,7 @@ export function AssistantLauncher() {
   const close = () => { setOpen(false); requestAnimationFrame(() => launcher.current?.focus()); };
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }, [turns]);
   const send = (q: string) => { if (q.trim().length >= 2 && !ask.isPending) { ask.mutate(q.trim()); setText(""); } };
-  const restrictedText = (a: Answer) => a.restriction === "proposal" ? "Restricted while drafting" : a.restriction === "independent_work" ? "Independent work" : "Restricted during assessment";
+  const restrictedText = (a: Answer) => a.restriction === "proposal" ? "Restricted while drafting" : a.restriction === "independent_work" ? "Independent work" : a.restriction === "restricted_information" ? "Can't be shared" : "Restricted during assessment";
   return (
     <>
       <AnimatePresence>
@@ -105,7 +105,7 @@ export function AssistantLauncher() {
                   {t.error ? <p className="flex items-start gap-1.5 text-danger" role="alert"><CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />{t.error} <button type="button" className="font-medium underline" onClick={() => send(t.q)}>Retry</button></p>
                     : !t.a ? <p className="flex items-center gap-2 text-muted">Thinking<ProcessingDots /></p> : (
                     <div className={`mr-6 space-y-2.5 rounded-2xl rounded-bl-md px-3 py-2.5 ${t.a.mode === "restricted" ? "border border-warning-border bg-warning-soft" : "bg-surface-2"}`} data-testid="assistant-answer">
-                      {t.a.mode === "restricted" && <p className="flex items-center gap-1.5 text-xs font-medium text-warning"><Lock className="size-3.5" aria-hidden />Help is limited here to keep the work your own.</p>}
+                      {t.a.mode === "restricted" && <p className="flex items-center gap-1.5 text-xs font-medium text-warning"><Lock className="size-3.5" aria-hidden />{t.a.restriction === "restricted_information" ? "This information can't be shared here." : "Help is limited here to keep the work your own."}</p>}
                       <p className="whitespace-pre-line leading-relaxed">{t.a.answer}</p>
                       {t.a.sources.length > 0 && <div className="text-xs text-muted"><p className="mb-1 font-medium">Sources</p><ul className="flex flex-wrap gap-1.5">{t.a.sources.map((s) => <li key={s.id}><Link className="inline-flex items-center gap-1 rounded-md border border-border bg-surface px-2 py-0.5 text-primary hover:underline" href={s.link}><FileText className="size-3" aria-hidden />{s.title}</Link></li>)}</ul></div>}
                       <div className="flex flex-wrap items-center gap-2 border-t border-border/70 pt-2">
