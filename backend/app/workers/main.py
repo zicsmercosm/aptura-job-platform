@@ -15,6 +15,7 @@ import app.core.models_registry  # noqa: F401
 from app.core import clock
 from app.core.config import get_settings
 from app.core.db import get_locked, SessionLocal
+from app.modules.audit import service as audit
 from app.modules.outbox.models import OutboxEvent, ProcessedEvent
 from app.workers.handlers import HANDLERS, WrongWorker
 
@@ -76,13 +77,13 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
         # uncharged so a compatible worker can take it, and leave the reason visible on the outbox row.
         log.warning("handing back %s: %s", event_id, exc)
         _release_lease(event_id, token, backoff=WRONG_WORKER_BACKOFF, note=str(exc))
-    except Exception:
+    except Exception as exc:
         if not handler_started:  # infrastructure failure before the handler ran: not the event's fault
             log.exception("delivery %s failed before its handler ran; releasing the lease uncharged", event_id)
             _release_lease(event_id, token)
             return
         log.exception("handler failed for %s", topic)
-        _record_failure(event_id, token, traceback.format_exc())
+        _record_failure(event_id, token, traceback.format_exc(), usage=getattr(exc, "usage", None))
 
 
 def _release_lease(event_id: uuid.UUID, token: int, backoff: timedelta = RELEASE_BACKOFF, note: str | None = None) -> None:
@@ -100,7 +101,10 @@ def _release_lease(event_id: uuid.UUID, token: int, backoff: timedelta = RELEASE
         log.exception("could not release the lease on %s; the stale sweep will reclaim it", event_id)
 
 
-def _record_failure(event_id: uuid.UUID, token: int, error: str) -> None:
+USAGE_KEYS = ("model", "upstream", "prompt_tokens", "completion_tokens", "cost_usd", "latency_ms")
+
+
+def _record_failure(event_id: uuid.UUID, token: int, error: str, usage: dict | None = None) -> None:
     with SessionLocal() as db:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None:
@@ -109,6 +113,9 @@ def _record_failure(event_id: uuid.UUID, token: int, error: str) -> None:
         # recovery or a newer lease changes status/attempts, so a superseded delivery's failure is dropped.
         if ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
             return
+        if usage:  # a billed call whose result was rejected: keep its usage per attempt (last_error is overwritten)
+            audit.record(db, actor_id=None, entity_type="outbox_event", entity_id=ev.id, action="ai_call_failed",
+                         meta={"topic": ev.topic, "attempt": ev.attempts + 1, **{k: usage.get(k) for k in USAGE_KEYS if usage.get(k) is not None}})
         _charge_attempt(db, ev, error)
         db.commit()
 

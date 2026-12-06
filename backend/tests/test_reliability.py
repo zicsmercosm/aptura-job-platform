@@ -367,3 +367,25 @@ def test_wrong_space_event_is_handed_back_without_charging_an_attempt():
         ev = db.scalar(select(OutboxEvent).where(OutboxEvent.topic == "project.changed"))
         assert ev.status == "pending" and ev.attempts == 0
         assert "embedding space" in ev.last_error and ev.available_at > clock.now() + timedelta(minutes=4)
+
+
+def test_billed_failures_keep_their_usage_per_attempt(monkeypatch):
+    from app.integrations.ai.base import AIOutputError
+    from app.modules.audit.models import AuditEvent
+    from app.modules.outbox.service import enqueue
+    from app.workers import handlers, main
+
+    def billed_but_invalid(db, p):
+        raise AIOutputError("invalid output", usage={"model": "m", "prompt_tokens": 10, "completion_tokens": 5, "cost_usd": 0.001})
+
+    monkeypatch.setitem(handlers.HANDLERS, "attempt.submitted", billed_but_invalid)
+    with SessionLocal() as db:
+        enqueue(db, "attempt.submitted", {"attempt_id": "00000000-0000-0000-0000-000000000000"}, "billed-failure")
+        db.commit()
+    main.run_db_once()
+    clock.set_now(clock.now() + timedelta(minutes=5))
+    main.run_db_once()
+    with SessionLocal() as db:
+        rows = db.scalars(select(AuditEvent).where(AuditEvent.action == "ai_call_failed").order_by(AuditEvent.created_at)).all()
+        assert [r.meta["attempt"] for r in rows] == [1, 2]
+        assert all(r.meta["cost_usd"] == 0.001 and r.meta["prompt_tokens"] == 10 for r in rows)

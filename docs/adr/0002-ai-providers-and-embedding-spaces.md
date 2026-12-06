@@ -29,7 +29,8 @@ and data-residency trade-offs.
 - Bounded calls: 60 s read timeout, 10 s connect timeout, 2 retries (timeouts, 408, 429, 5xx; `Retry-After` honoured
   up to 30 s). 401/402/403/404 fail at once.
 - Usage: each result carries prompt/completion tokens, the cost OpenRouter reports, latency, attempts and the upstream
-  host. Stored on `cv_extractions.usage` and on each graded answer's breakdown (ops-only).
+  host. Stored on `cv_extractions.usage` and on each graded answer's breakdown (ops-only). A call that was billed but
+  rejected (invalid or truncated output) records its usage as an `ai_call_failed` audit event per attempt.
 - Embedding spaces: every vector is stored with a space id `provider:model:dimensions` (fixture: `fixture-lexical-v1`).
   Matching only compares vectors from the configured space, and only when they are current (project vector computed
   from the current project text, expert vector from the current profile version and content). Changing the embedding
