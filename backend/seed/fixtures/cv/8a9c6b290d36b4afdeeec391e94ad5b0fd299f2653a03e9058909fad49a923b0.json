@@ -39,15 +39,15 @@
       {
         "title": "Consultant Physician",
         "organisation": "Northgate NHS Trust (fictional)",
-        "start": "2017",
+        "start": "2019",
         "end": "present",
         "summary": "Leads an internal medicine ward and teaches clinical medicine to junior doctors."
       },
       {
         "title": "Specialty Registrar",
         "organisation": "Westbridge Hospital (fictional)",
-        "start": "2012",
-        "end": "2017",
+        "start": "2014",
+        "end": "2019",
         "summary": "Rotations in acute and internal medicine; wrote medical writing for trust guidelines."
       }
     ]

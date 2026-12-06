@@ -46,15 +46,15 @@
       {
         "title": "Senior Backend Engineer",
         "organisation": "Lagos Payments Co (fictional)",
-        "start": "2019",
+        "start": "2021",
         "end": "present",
         "summary": "Designed Go and Python microservices handling card payments; ran Docker-based deployments."
       },
       {
         "title": "Software Engineer",
         "organisation": "Delta Systems (fictional)",
-        "start": "2014",
-        "end": "2019",
+        "start": "2016",
+        "end": "2021",
         "summary": "Maintained PostgreSQL schemas and SQL performance tuning; ran code review for a team of eight."
       }
     ]

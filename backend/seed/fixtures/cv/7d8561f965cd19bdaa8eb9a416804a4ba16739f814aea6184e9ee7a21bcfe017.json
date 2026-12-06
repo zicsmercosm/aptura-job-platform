@@ -46,15 +46,15 @@
       {
         "title": "Machine Learning Engineer",
         "organisation": "Borealis Labs (fictional)",
-        "start": "2021",
+        "start": "2022",
         "end": "present",
         "summary": "Built PyTorch training pipelines for transformer models and led an RLHF preference-data programme."
       },
       {
         "title": "Data Scientist",
         "organisation": "Maplewood Analytics (fictional)",
-        "start": "2018",
-        "end": "2021",
+        "start": "2019",
+        "end": "2022",
         "summary": "Wrote Python services and SQL reporting for retail forecasting."
       }
     ]

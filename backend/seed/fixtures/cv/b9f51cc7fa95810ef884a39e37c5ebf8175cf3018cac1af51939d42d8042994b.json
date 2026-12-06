@@ -50,15 +50,15 @@
       {
         "title": "Senior Python Engineer",
         "organisation": "Thamesbyte (fictional)",
-        "start": "2019",
+        "start": "2021",
         "end": "present",
         "summary": "Leads code review of Python and SQL services; built an evaluation harness for LLM-generated code using PyTorch models."
       },
       {
         "title": "Software Engineer",
         "organisation": "Kestrel Data (fictional)",
-        "start": "2015",
-        "end": "2019",
+        "start": "2017",
+        "end": "2021",
         "summary": "Built Docker-based data services and Go command-line tools."
       }
     ]
@@ -79,7 +79,7 @@
     "flags": [
       {
         "kind": "date_overlap",
-        "detail": "Kestrel Data end year (2019) equals Thamesbyte start year; confirm the handover month"
+        "detail": "Kestrel Data end year (2021) equals Thamesbyte start year; confirm the handover month"
       }
     ]
   }

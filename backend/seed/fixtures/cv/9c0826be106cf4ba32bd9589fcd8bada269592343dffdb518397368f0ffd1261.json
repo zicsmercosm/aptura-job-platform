@@ -38,7 +38,7 @@
       {
         "title": "Data Engineer",
         "organisation": "Aztec Retail (fictional)",
-        "start": "2019",
+        "start": "2020",
         "end": "present",
         "summary": "Builds Spark and Python pipelines over PostgreSQL and S3; data engineering on-call."
       }

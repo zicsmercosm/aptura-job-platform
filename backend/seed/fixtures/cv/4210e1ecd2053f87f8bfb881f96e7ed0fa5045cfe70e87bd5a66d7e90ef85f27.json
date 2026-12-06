@@ -38,15 +38,15 @@
       {
         "title": "Frontend Engineer",
         "organisation": "Rio Commerce (fictional)",
-        "start": "2020",
+        "start": "2022",
         "end": "present",
         "summary": "Built React and TypeScript storefronts used by two million customers."
       },
       {
         "title": "Web Developer",
         "organisation": "Studio Sol (fictional)",
-        "start": "2018",
-        "end": "2020",
+        "start": "2020",
+        "end": "2022",
         "summary": "Built JavaScript dashboards and some Python tooling."
       }
     ]
