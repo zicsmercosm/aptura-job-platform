@@ -11,11 +11,12 @@ from app.core import clock
 from app.core.errors import DomainError, conflict, forbidden, not_found
 from app.core.state import ATTEMPT
 from app.integrations.ai import get_llm
-from app.integrations.ai.prompts import MAX_ANSWER_CHARS
+from app.integrations.ai.prompts import GRADE_PROMPT_VERSION, MAX_ANSWER_CHARS
 from app.modules.assessments.grading import (MANUAL_TYPES, NUMERIC_TYPES, QUIZ_TYPES, WRITTEN_TYPES, rubric_score,
                                              score_numeric_question, score_quiz_question, total_percent)
 from app.modules.assessments.models import (AssessmentAttempt, AssessmentRequirement, AssessmentVersion, AttemptFile,
                                             AttemptGrant, PilotReview)
+from app.modules.ai_usage import service as ai_usage
 from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
@@ -386,8 +387,15 @@ def grade_attempt(db: Session, attempt_id: str) -> None:
             breakdown.append({**item, "earned": None, "criteria": [], "feedback": None})
             continue
         model_id = result.model_id
+        if result.source == "ai":
+            ai_usage.record(db, "grading", GRADE_PROMPT_VERSION, result.model_id, result.usage, subject_type="attempt", subject_id=attempt.id)
         criteria = [c.model_dump() for c in result.output.criteria]
         pct = rubric_score(q.get("rubric", []), criteria)
+        if pct is None:  # the model did not score every rubric criterion: a person grades this answer
+            needs_human = True
+            breakdown.append({**item, "earned": None, "criteria": criteria, "feedback": None, "usage": result.usage,
+                              "note": "AI suggestion incomplete: not every rubric criterion was scored"})
+            continue
         breakdown.append({**item, "earned": round(item["points"] * pct / 100, 2), "percent": pct,
                           "criteria": criteria, "feedback": result.output.feedback, "usage": result.usage})
     attempt.breakdown = breakdown

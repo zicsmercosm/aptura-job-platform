@@ -49,6 +49,13 @@ def run(db: Session, capability: str, prompt_version: str, system: str, user: st
     return res
 
 
+def record(db: Session, capability: str, prompt_version: str, model: str | None, usage: dict | None, *,
+           subject_type: str | None = None, subject_id: uuid.UUID | None = None) -> None:
+    """Log a successful call made through a provider's dedicated method (CV extraction, written-answer grading), so
+    every capability shows up in ai_calls with the same fields."""
+    db.add(_row(capability, prompt_version, "ok", {"model": model, **(usage or {})}, subject_type, subject_id))
+
+
 def summary(db: Session) -> list[dict]:
     rows = db.execute(
         select(AiCall.capability, AiCall.model, AiCall.prompt_version, AiCall.status, func.count(),
