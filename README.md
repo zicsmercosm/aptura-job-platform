@@ -153,7 +153,7 @@ workers first, check that none is left, then start under the new configuration:
 
 ```bash
 docker compose stop api worker          # no new work is accepted and no old worker consumes the queue
-docker compose ps api worker            # both must show as exited before you continue
+docker compose ps --all api worker      # every api and worker container must show as exited before you continue
 # edit .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY
 docker compose up -d --force-recreate api worker
 ```
