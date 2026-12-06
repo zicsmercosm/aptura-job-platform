@@ -245,3 +245,16 @@ def test_isolation_clears_lowercase_and_remaining_ai_settings():
     import os
 
     assert not [k for k in os.environ if k.upper() in {"OPENROUTER_API_KEY", "AI_TIMEOUT_SECONDS", "AI_MAX_OUTPUT_TOKENS"}]
+
+
+@pytest.mark.parametrize("response", [
+    (400, {"error": {"code": "Ada Lovelace built Python", "message": "x"}}),
+    (200, {"error": {"code": "Ada Lovelace built Python"}}),
+    (200, chat("", finish="Ada Lovelace built Python")),
+])
+def test_provider_controlled_codes_are_not_echoed_unless_they_look_like_codes(mock, response):
+    install, _ = mock
+    llm, _ = install([response])
+    with pytest.raises((AIOutputError, AIConfigError)) as exc:
+        llm.extract_cv("x" * 100)
+    assert "Ada" not in str(exc.value) and "unrecognised" in str(exc.value)

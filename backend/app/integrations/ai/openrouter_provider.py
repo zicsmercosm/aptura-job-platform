@@ -10,6 +10,7 @@
 - Responses are validated against the Pydantic schema before anything is stored. Usage (tokens, cost reported by
   OpenRouter, latency, upstream host) is returned with each result."""
 import json
+import re
 import logging
 import random
 import time
@@ -32,13 +33,33 @@ CONFIG_STATUS = {401: "API key rejected", 402: "insufficient OpenRouter credits"
 MAX_RETRY_AFTER = 30.0
 
 
+_TOKEN = re.compile(r"[A-Za-z0-9_.-]{1,40}")
+FINISH_REASONS = {"stop", "length", "content_filter", "tool_calls", "function_call", "error"}
+
+
+def _safe_code(value) -> str:
+    """Provider-controlled values are only echoed when they look like codes: an int, or a short token of letters,
+    digits, '_', '.', '-'. Anything else (which could carry submitted text) is replaced."""
+    if isinstance(value, bool):
+        return "unrecognised"
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, str) and _TOKEN.fullmatch(value):
+        return value
+    return "unrecognised"
+
+
+def _safe_finish_reason(value) -> str:
+    return value if value in FINISH_REASONS or value is None else "unrecognised"
+
+
 def _error_code(resp: httpx.Response) -> str:
     """Allowlisted error metadata only. Provider error messages can echo submitted content (CV text), so they are
     never copied into logs, exceptions or the outbox."""
     try:
         err = resp.json().get("error") or {}
-        code = err.get("code")
-        return f"error code {code}" if isinstance(code, (int, str)) and len(str(code)) <= 40 else "no error code"
+        code = err.get("code") if isinstance(err, dict) else None
+        return "no error code" if code is None else f"error code {_safe_code(code)}"
     except Exception:  # noqa: BLE001 - body is not JSON
         return "non-JSON error body"
 
@@ -88,9 +109,9 @@ class OpenRouterClient:
                         err = data["error"]
                         code = err.get("code") if isinstance(err, dict) else None
                         if code in RETRYABLE_STATUS:
-                            last = f"upstream error {code}"
+                            last = f"upstream error {_safe_code(code)}"
                         else:
-                            raise AIOutputError(f"OpenRouter returned an error in a 200 response (code {code})")
+                            raise AIOutputError(f"OpenRouter returned an error in a 200 response (code {_safe_code(code)})")
                     else:
                         return data, {"latency_ms": round(1000 * (time.monotonic() - started)), "attempts": attempt + 1}
                 elif resp.status_code in CONFIG_STATUS:
@@ -165,7 +186,7 @@ class OpenRouterLLM:
             raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
         content = (choice.get("message") or {}).get("content")
         if not isinstance(content, str) or not content.strip():
-            raise AIOutputError(f"Empty response (finish_reason={choice.get('finish_reason')})", usage)
+            raise AIOutputError(f"Empty response (finish_reason={_safe_finish_reason(choice.get('finish_reason'))})", usage)
         try:
             return schema_model.model_validate(json.loads(content)), usage
         except ValueError as exc:
