@@ -1,4 +1,5 @@
-"""CV extraction eval: scores the configured LLM against hand-labelled gold for the 17 synthetic CVs.
+"""CV extraction eval: scores the configured LLM against hand-labelled gold for the 17 synthetic CVs
+(or, with --holdout, five unseen CVs in evals/holdout.py, one per domain).
 
     LLM_PROVIDER=openrouter OPENROUTER_API_KEY=... python -m evals.cv_extraction   # live model via OpenRouter
     LLM_PROVIDER=bedrock python -m evals.cv_extraction                             # live model via Bedrock
@@ -26,7 +27,8 @@ from app.core.config import get_settings
 from app.integrations.ai import get_llm
 from app.integrations.ai.base import AIOutputError
 from app.modules.experts.cv import DOCX, PDF, _norm, evidence_supported, extract_text, finalize_profile
-from seed.personas import PERSONAS, SKILLS, extraction
+from evals.holdout import HOLDOUT
+from seed.personas import PERSONAS, SKILLS, cv_text, extraction
 
 SAMPLES = Path(__file__).resolve().parents[1] / "seed" / "samples" / "cvs"
 OUT = Path(__file__).resolve().parent / "results"
@@ -85,10 +87,14 @@ def main() -> int:
     llm = get_llm()
     provider, model = s.resolved_llm_provider, s.resolved_cv_parser_model
     rows = []
-    for p in PERSONAS:
-        fmt = p.get("fmt", "pdf")
-        f = SAMPLES / p.get("sample", f"{p['key']}.{fmt}")
-        text = extract_text(f.read_bytes(), DOCX if fmt == "docx" else PDF)
+    holdout = "--holdout" in sys.argv
+    for p in (HOLDOUT if holdout else PERSONAS):
+        if holdout:  # no files: the holdout CVs are scored on their text only
+            f, text = Path(f"{p['key']}.txt"), cv_text(p)
+        else:
+            fmt = p.get("fmt", "pdf")
+            f = SAMPLES / p.get("sample", f"{p['key']}.{fmt}")
+            text = extract_text(f.read_bytes(), DOCX if fmt == "docx" else PDF)
         t0 = time.monotonic()
         try:
             res = llm.extract_cv(text)
@@ -145,7 +151,7 @@ def main() -> int:
                   f"{r['years_exact']:4.0f} {r['evidence_supported']:5.2f} {r['latency_ms']:6}")
     print("\nSummary:", json.dumps({k: v for k, v in summary.items() if k != "failure_examples"}, indent=2))
     OUT.mkdir(exist_ok=True)
-    slug = re.sub(r"[^a-z0-9.]+", "-", f"{provider}-{model}".lower())
+    slug = re.sub(r"[^a-z0-9.]+", "-", f"{provider}-{model}".lower()) + ("-holdout" if holdout else "")
     (OUT / f"cv_extraction-{slug}.json").write_text(json.dumps({"summary": summary, "rows": rows}, indent=2))
     gate = (summary["errors"] == 0 and summary["structured_output_validity"] == 1.0
             and summary.get("skill_f1", 0) >= 0.8 and summary.get("evidence_supported", 0) >= 0.95)
