@@ -2,12 +2,14 @@
 import hashlib
 import io
 import re
+from datetime import date
 
 import docx
 import pymupdf
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.errors import DomainError
 from app.integrations.ai import get_embedder, get_llm
 from app.integrations.storage import get_storage
@@ -79,6 +81,57 @@ def normalise_skill(db: Session, name: str) -> Skill:
     return s
 
 
+_YM = re.compile(r"^\s*(\d{4})(?:-(\d{1,2}))?\s*$")
+
+
+def _month_index(value: str | None, today: date, end: bool) -> int | None:
+    if value is None:
+        return None
+    if value.strip().lower() in {"present", "current", "now", "today"}:
+        return today.year * 12 + today.month - 1 if end else None
+    m = _YM.match(value)
+    if not m:
+        return None
+    return int(m.group(1)) * 12 + (int(m.group(2)) - 1 if m.group(2) else 0)
+
+
+def years_from_employment(employment: list[dict], today: date | None = None) -> int | None:
+    """Whole years covered by the extracted employment dates, overlaps merged. None if any role's dates are unusable,
+    so a partial history never produces a confident-looking number. Year-only dates count from January."""
+    today = today or clock.now().date()
+    spans = []
+    for job in employment or []:
+        start, end = _month_index(job.get("start"), today, False), _month_index(job.get("end"), today, True)
+        if start is None or end is None or end < start:
+            return None
+        spans.append((start, end))
+    if not spans:
+        return None
+    total, cur_s, cur_e = 0, None, None
+    for s_, e_ in sorted(spans):
+        if cur_e is None or s_ > cur_e:
+            total += (cur_e - cur_s) if cur_e is not None else 0
+            cur_s, cur_e = s_, e_
+        else:
+            cur_e = max(cur_e, e_)
+    total += cur_e - cur_s
+    return total // 12
+
+
+def finalize_profile(profile: dict, text_norm: str, today: date | None = None) -> dict:
+    """Post-process a model profile the same way everywhere (app and eval): drop items whose evidence is not in the
+    document, and derive years from the extracted employment dates when the model left it empty."""
+    profile = dict(profile)
+    profile["skills"] = [s for s in profile["skills"] if evidence_supported(s["evidence"], text_norm)]
+    profile["domains"] = [d for d in profile["domains"] if evidence_supported(d["evidence"], text_norm)]
+    if profile.get("years_experience") is None:
+        derived = years_from_employment(profile.get("employment") or [], today)
+        if derived is not None:
+            profile["years_experience"] = derived
+            profile["years_experience_source"] = "employment_dates"
+    return profile
+
+
 def process_cv(db: Session, document_id: str, generation: int) -> None:
     """Worker handler for 'cv.uploaded'. Idempotent per (document, generation)."""
     doc = db.get(ExpertDocument, document_id)
@@ -108,10 +161,7 @@ def process_cv(db: Session, document_id: str, generation: int) -> None:
         doc.processing_error = None
         return
 
-    profile = result.output.profile.model_dump()
-    # Drop items whose quoted evidence cannot be found in the document.
-    profile["skills"] = [s for s in profile["skills"] if evidence_supported(s["evidence"], text_norm)]
-    profile["domains"] = [d for d in profile["domains"] if evidence_supported(d["evidence"], text_norm)]
+    profile = finalize_profile(result.output.profile.model_dump(), text_norm)
     db.add(
         CvExtraction(
             document_id=doc.id,

@@ -320,3 +320,30 @@ def test_stale_link_to_an_expired_pass_is_repaired_and_kept(ops, expert):
     with SessionLocal() as db:
         req = db.get(AssessmentRequirement, req_id)
         assert req.status == "satisfied" and req.satisfying_attempt_id == new_id != old_id
+
+
+@pytest.mark.parametrize("jobs,expected", [
+    ([{"start": "2019", "end": "2022"}, {"start": "2022", "end": "present"}], 7),
+    ([{"start": "2016-03", "end": "2021-03"}, {"start": "2018", "end": "2020"}], 5),  # overlap counted once
+    ([{"start": "2010", "end": "2012"}, {"start": "2020", "end": "2023"}], 5),  # gap not counted
+    ([{"start": "2019", "end": None}], None),  # unusable end date
+    ([{"start": "around 2019", "end": "present"}], None),
+    ([], None),
+])
+def test_years_derived_from_employment_dates(jobs, expected):
+    from datetime import date
+
+    from app.modules.experts.cv import years_from_employment
+
+    assert years_from_employment(jobs, date(2026, 12, 6)) == expected
+
+
+def test_finalize_profile_keeps_model_years_and_fills_missing_ones():
+    from datetime import date
+
+    from app.modules.experts.cv import finalize_profile
+
+    base = {"skills": [], "domains": [], "employment": [{"start": "2020", "end": "present"}]}
+    assert finalize_profile({**base, "years_experience": 4}, "", date(2026, 12, 6))["years_experience"] == 4
+    filled = finalize_profile({**base, "years_experience": None}, "", date(2026, 12, 6))
+    assert filled["years_experience"] == 6 and filled["years_experience_source"] == "employment_dates"
