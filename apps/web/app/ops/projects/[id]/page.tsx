@@ -1,0 +1,195 @@
+"use client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { use, useState } from "react";
+import { toast } from "sonner";
+import { ReasonModal } from "@/components/reason-modal";
+import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Modal, PageHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { ApiError, api, post } from "@/lib/api";
+import { date } from "@/lib/format";
+import type { Membership, Project } from "@/lib/types";
+
+type Match = {
+  expert_id: string; name: string; headline: string | null; eligible: boolean; fit: number | null; coverage: number;
+  features: Record<string, number | null>; reasons: { kind: "positive" | "negative" | "neutral"; text: string }[];
+  readiness: string; readiness_blockers: string[]; low_evidence: boolean;
+};
+type Matches = { policy_version: string; weights: Record<string, number>; embedding_model: string | null; results: Match[] };
+
+const FEATURE_LABEL: Record<string, string> = { skills: "Skills", domain: "Domain", assessments: "Assessments", experience: "Experience", past_performance: "Past work" };
+const ACTIVE = ["invited", "requirements_pending", "ready", "assigned"];
+
+function errorToast(e: unknown) {
+  if (e instanceof ApiError && e.blockedBy.length) toast.error(e.message, { description: e.blockedBy.map((b) => `• ${b.message}`).join("\n") });
+  else toast.error((e as Error).message);
+}
+
+export default function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const qc = useQueryClient();
+  const project = useQuery({ queryKey: ["project", id], queryFn: () => api<Project>(`/ops/projects/${id}`), refetchInterval: 4000 });
+  const [tab, setTab] = useState<"team" | "matches">("team");
+  const status = useMutation({
+    mutationFn: (s: string) => post<Project>(`/ops/projects/${id}/status`, { status: s }),
+    onSuccess: (p) => qc.setQueryData(["project", id], p),
+    onError: errorToast,
+  });
+  if (project.isLoading) return <Spinner />;
+  if (project.error || !project.data) return <ErrorBox error={project.error} />;
+  const p = project.data;
+  const active = p.memberships.filter((m) => ACTIVE.includes(m.status));
+  const past = p.memberships.filter((m) => !ACTIVE.includes(m.status));
+
+  return (
+    <>
+      <PageHeader
+        title={p.name}
+        subtitle={<span className="flex flex-wrap items-center gap-2"><StatusBadge status={p.status} />{p.client_name ?? "Internal"} · {p.assigned_count}/{p.capacity} staffed{p.start_date && ` · ${date(p.start_date)} – ${date(p.end_date)}`}</span>}
+        actions={p.status === "open" ? <Button variant="secondary" loading={status.isPending} onClick={() => status.mutate("closed")}>Close project</Button> : <Button loading={status.isPending} onClick={() => status.mutate("open")}>Reopen</Button>}
+      />
+      <Card className="mb-6 grid gap-4 text-sm md:grid-cols-3">
+        <div><p className="mb-1 text-xs font-semibold uppercase text-muted">Mandatory</p><div className="flex flex-wrap gap-1.5">{p.mandatory_skills.length ? p.mandatory_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>) : "–"}{p.min_years_experience != null && <Badge>{p.min_years_experience}+ yrs</Badge>}</div></div>
+        <div><p className="mb-1 text-xs font-semibold uppercase text-muted">Preferred / domains</p><div className="flex flex-wrap gap-1.5">{p.preferred_skills.map((s) => <Badge key={s}>{s}</Badge>)}{p.domains.map((d) => <Badge key={d}>{d}</Badge>)}</div></div>
+        <div><p className="mb-1 text-xs font-semibold uppercase text-muted">Project tests</p>{p.assessments.length ? p.assessments.map((a) => <p key={a.version_id}>{a.name} v{a.version}</p>) : <p className="text-muted">None</p>}</div>
+      </Card>
+
+      <div className="mb-4 flex gap-1 border-b border-border">
+        {(["team", "matches"] as const).map((t) => (
+          <button key={t} onClick={() => setTab(t)} className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${tab === t ? "border-primary text-primary" : "border-transparent text-muted hover:text-foreground"}`}>
+            {t === "team" ? `Team (${active.length})` : "Ranked matches"}
+          </button>
+        ))}
+      </div>
+      {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : <MatchList p={p} />}
+    </>
+  );
+}
+
+function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; past: Membership[]; onFind: () => void }) {
+  const qc = useQueryClient();
+  const [ending, setEnding] = useState<{ m: Membership; action: "remove" | "complete" } | null>(null);
+  const [rating, setRating] = useState("4");
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["project", p.id] }); qc.invalidateQueries({ queryKey: ["projects"] }); };
+  const assign = useMutation({ mutationFn: (mid: string) => post(`/ops/memberships/${mid}/assign`), onSuccess: () => { toast.success("Assigned"); refresh(); }, onError: errorToast });
+  const end = useMutation({
+    mutationFn: (b: { mid: string; action: string; reason: string; rating?: number }) => post(`/ops/memberships/${b.mid}/end`, { action: b.action, reason: b.reason || null, rating: b.rating ?? null }),
+    onSuccess: (_, b) => { toast.success(b.action === "remove" ? "Removed from project. History kept." : "Marked complete"); setEnding(null); refresh(); },
+    onError: errorToast,
+  });
+  return (
+    <div className="space-y-6">
+      {active.length === 0 ? <Empty title="No one invited yet" action={<Button onClick={onFind}>Find experts</Button>}>Use ranked matches to invite qualified experts.</Empty> : (
+        <div className="space-y-3">
+          {active.map((m) => (
+            <Card key={m.id} className="flex flex-wrap items-start justify-between gap-4" data-testid="member-row">
+              <div className="space-y-1.5">
+                <div className="flex items-center gap-2"><Link className="font-semibold hover:text-primary" href={`/ops/experts/${m.expert_id}`}>{m.expert_name}</Link><StatusBadge status={m.status} /></div>
+                {m.terms && <p className="text-sm text-muted">{m.terms.role} · {m.terms.currency} {m.terms.rate}/{m.terms.rate_unit}{m.terms.weekly_hours && ` · ${m.terms.weekly_hours} h/wk`} · terms v{m.terms.version}{m.terms.accepted_at ? " accepted" : ""}</p>}
+                {m.steps.length > 0 && <div className="flex flex-wrap gap-1.5">{m.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "warning"}>{s.name}{s.score != null && ` ${s.score}%`}{s.carried_over && " ↺"}</Badge>)}</div>}
+                {m.status !== "assigned" && m.blockers.length > 0 && <ul className="ml-4 list-disc text-xs text-warning">{m.blockers.map((b) => <li key={b.code}>{b.message}</li>)}</ul>}
+              </div>
+              <div className="flex gap-2">
+                {m.status !== "assigned" && <Button size="sm" loading={assign.isPending} onClick={() => assign.mutate(m.id)} data-testid="assign">Assign</Button>}
+                {m.status === "assigned" && <Button size="sm" variant="secondary" onClick={() => setEnding({ m, action: "complete" })}>Complete</Button>}
+                <Button size="sm" variant="danger" onClick={() => setEnding({ m, action: "remove" })} data-testid="remove">{m.status === "assigned" ? "Remove" : "Withdraw"}</Button>
+              </div>
+            </Card>
+          ))}
+        </div>
+      )}
+      {past.length > 0 && (
+        <div>
+          <h3 className="mb-2 text-sm font-semibold text-muted">History</h3>
+          <div className="overflow-hidden rounded-xl border border-border bg-surface text-sm">
+            {past.map((m) => <div key={m.id} className="flex items-center justify-between border-t border-border px-4 py-2.5 first:border-t-0"><Link href={`/ops/experts/${m.expert_id}`} className="hover:text-primary">{m.expert_name}</Link><span className="flex items-center gap-2 text-muted">{m.end_reason && <span className="max-w-xs truncate">{m.end_reason}</span>}{date(m.ended_at)}<StatusBadge status={m.status} /></span></div>)}
+          </div>
+        </div>
+      )}
+      <ReasonModal open={!!ending} title={ending?.action === "complete" ? `Complete ${ending.m.expert_name}'s engagement` : `Remove ${ending?.m.expert_name ?? ""}`}
+        confirm={ending?.action === "complete" ? "Mark complete" : "Remove"} tone={ending?.action === "complete" ? "primary" : "danger"} required={ending?.action === "remove"}
+        label={ending?.action === "complete" ? "Note (optional)" : "Reason"} loading={end.isPending} onClose={() => setEnding(null)}
+        onConfirm={(reason) => ending && end.mutate({ mid: ending.m.id, action: ending.action, reason, rating: ending.action === "complete" ? Number(rating) : undefined })}>
+        {ending?.action === "complete" && <Field label="Performance rating" htmlFor="rating" hint="Feeds the past-performance signal in future matching"><Select id="rating" value={rating} onChange={(e) => setRating(e.target.value)}>{[5, 4, 3, 2, 1].map((r) => <option key={r} value={r}>{r} / 5</option>)}</Select></Field>}
+        {ending?.action === "remove" && <p className="text-sm text-muted">They lose access to the project. Their record, scores and history stay.</p>}
+      </ReasonModal>
+    </div>
+  );
+}
+
+function MatchList({ p }: { p: Project }) {
+  const [minCoverage, setMinCoverage] = useState("0");
+  const [showIneligible, setShowIneligible] = useState(false);
+  const [inviting, setInviting] = useState<Match | null>(null);
+  const { data, isLoading } = useQuery({ queryKey: ["matches", p.id, minCoverage], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?min_coverage=${minCoverage}`) });
+  const memberIds = new Set(p.memberships.filter((m) => ACTIVE.includes(m.status)).map((m) => m.expert_id));
+  if (isLoading || !data) return <Spinner label="Ranking experts" />;
+  const rows = data.results.filter((r) => showIneligible || r.eligible);
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-end gap-4 text-sm">
+        <Field label="Minimum evidence coverage" htmlFor="cov"><Select id="cov" value={minCoverage} onChange={(e) => setMinCoverage(e.target.value)}><option value="0">Any</option><option value="0.5">50%+</option><option value="0.8">80%+</option></Select></Field>
+        <label className="flex items-center gap-2 pb-2"><input type="checkbox" checked={showIneligible} onChange={(e) => setShowIneligible(e.target.checked)} /> Show ineligible</label>
+        <p className="ml-auto pb-2 text-xs text-muted">Policy {data.policy_version} · weights {Object.entries(data.weights).map(([k, w]) => `${FEATURE_LABEL[k] ?? k} ${w}`).join(", ")}. Fit uses only known features; coverage shows how much was known.</p>
+      </div>
+      {rows.length === 0 ? <Empty title="No eligible experts">Loosen the coverage filter or show ineligible experts to see who is close.</Empty> : rows.map((r, i) => (
+        <Card key={r.expert_id} className={`space-y-3 ${r.eligible ? "" : "opacity-70"}`} data-testid="match-row">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <span className="mt-0.5 w-6 text-right text-sm text-muted">{i + 1}</span>
+              <div>
+                <Link className="font-semibold hover:text-primary" href={`/ops/experts/${r.expert_id}`}>{r.name}</Link>
+                <p className="text-sm text-muted">{r.headline}</p>
+              </div>
+            </div>
+            <div className="flex items-center gap-4">
+              <div className="text-right"><p className="text-2xl font-semibold">{r.fit != null ? Math.round(r.fit) : "–"}</p><p className="text-xs text-muted">fit</p></div>
+              <div className="text-right"><p className="text-lg font-medium">{Math.round(r.coverage * 100)}%</p><p className="text-xs text-muted">coverage</p></div>
+              <span title={r.readiness_blockers.join("\n")}><StatusBadge status={r.readiness} /></span>
+              {memberIds.has(r.expert_id) ? <Badge>On team</Badge> : r.eligible && p.status === "open" && <Button size="sm" onClick={() => setInviting(r)} data-testid="invite">Invite</Button>}
+            </div>
+          </div>
+          <div className="ml-9 grid gap-x-6 gap-y-1 sm:grid-cols-5">
+            {Object.keys(data.weights).map((k) => (
+              <div key={k}>
+                <div className="flex justify-between text-xs text-muted"><span>{FEATURE_LABEL[k] ?? k}</span><span>{r.features[k] == null ? "unknown" : Math.round(r.features[k] as number)}</span></div>
+                <div className="h-1.5 rounded-full bg-surface-2">{r.features[k] != null && <div className="h-1.5 rounded-full bg-primary" style={{ width: `${Math.round(r.features[k] as number)}%` }} />}</div>
+              </div>
+            ))}
+          </div>
+          <ul className="ml-9 space-y-0.5 text-sm">
+            {r.reasons.map((x, j) => <li key={j} className={x.kind === "positive" ? "text-success" : x.kind === "negative" ? "text-danger" : "text-muted"}>{x.kind === "positive" ? "✓" : x.kind === "negative" ? "✗" : "•"} {x.text}</li>)}
+            {r.low_evidence && <li className="text-warning">• Low evidence: treat this score with care</li>}
+          </ul>
+        </Card>
+      ))}
+      {inviting && <InviteModal p={p} m={inviting} onClose={() => setInviting(null)} />}
+    </div>
+  );
+}
+
+function InviteModal({ p, m, onClose }: { p: Project; m: Match; onClose: () => void }) {
+  const qc = useQueryClient();
+  const [rate, setRate] = useState(p.default_rate ?? "");
+  const [hours, setHours] = useState(p.weekly_hours ? String(p.weekly_hours) : "");
+  const [role, setRole] = useState("expert");
+  const [notes, setNotes] = useState("");
+  const invite = useMutation({
+    mutationFn: () => post(`/ops/projects/${p.id}/invitations`, { expert_id: m.expert_id, rate: Number(rate), currency: p.currency, weekly_hours: hours ? Number(hours) : null, role, notes }),
+    onSuccess: () => { toast.success(`Invited ${m.name}`); qc.invalidateQueries({ queryKey: ["project", p.id] }); onClose(); },
+    onError: errorToast,
+  });
+  return (
+    <Modal open onClose={onClose} title={`Invite ${m.name}`}>
+      <div className="space-y-4">
+        <div className="grid grid-cols-2 gap-4">
+          <Field label={`Rate (${p.currency}/hour)`} htmlFor="irate"><Input id="irate" type="number" min={0} step="0.01" required value={rate} onChange={(e) => setRate(e.target.value)} /></Field>
+          <Field label="Weekly hours" htmlFor="ihours"><Input id="ihours" type="number" min={1} max={80} value={hours} onChange={(e) => setHours(e.target.value)} /></Field>
+        </div>
+        <Field label="Role" htmlFor="irole"><Input id="irole" value={role} onChange={(e) => setRole(e.target.value)} /></Field>
+        <Field label="Notes for the expert" htmlFor="inotes"><Textarea id="inotes" rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} /></Field>
+        <p className="text-xs text-muted">The ranking snapshot (fit {m.fit != null ? Math.round(m.fit) : "–"}, coverage {Math.round(m.coverage * 100)}%) is saved with the invitation.</p>
+        <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={invite.isPending} disabled={rate === ""} onClick={() => invite.mutate()} data-testid="confirm-invite">Send invitation</Button></div>
+      </div>
+    </Modal>
+  );
+}

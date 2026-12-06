@@ -1,0 +1,110 @@
+"use client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, CircleDashed } from "lucide-react";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { Badge, Button, Card, ErrorBox, LinkButton, Spinner, StatusBadge } from "@/components/ui";
+import { api, post } from "@/lib/api";
+import { useMe } from "@/lib/auth";
+import { money } from "@/lib/format";
+import type { Application, Job, Profile } from "@/lib/types";
+
+export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) {
+  const { data: me } = useMe();
+  const isExpert = !!me?.roles.includes("expert");
+  const qc = useQueryClient();
+  const router = useRouter();
+  const { data: job, isLoading, error } = useQuery({ queryKey: ["job", id], queryFn: () => api<Job>(`/jobs/${id}`) });
+  const { data: profile } = useQuery({ queryKey: ["profile"], queryFn: () => api<Profile>("/me/profile"), enabled: isExpert });
+  const apply = useMutation({
+    mutationFn: () => post<Application>(`/jobs/${id}/apply`, {}),
+    onSuccess: (app) => {
+      qc.invalidateQueries();
+      router.push(`/expert/applications/${app.id}`);
+    },
+  });
+  if (isLoading) return <Spinner />;
+  if (error || !job) return <ErrorBox error={error ?? new Error("Job not found")} />;
+  const carried = job.steps.filter((s) => s.carried_over).length;
+  const confirmed = !!profile?.profile_confirmed_at;
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[1fr_320px]">
+      <div className="space-y-6">
+        <div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge tone={job.job_type === "evergreen" ? "info" : "success"}>{job.job_type === "evergreen" ? "Talent pool" : "Project role"}</Badge>
+            {job.domain && <Badge>{job.domain}</Badge>}
+          </div>
+          <h1 className="mt-2 text-2xl font-semibold">{job.title}</h1>
+          <p className="mt-1 text-muted">{job.summary}</p>
+        </div>
+        {job.description && <Card><h2 className="mb-2 font-semibold">About the work</h2><p className="whitespace-pre-line text-sm leading-relaxed">{job.description}</p></Card>}
+        {job.requirements.length > 0 && (
+          <Card>
+            <h2 className="mb-2 font-semibold">Requirements</h2>
+            <ul className="list-disc space-y-1 pl-5 text-sm">{job.requirements.map((r) => <li key={r}>{r}</li>)}</ul>
+          </Card>
+        )}
+        <Card>
+          <h2 className="mb-3 font-semibold">Application steps</h2>
+          <ol className="space-y-3 text-sm">
+            <li className="flex gap-3"><CheckCircle2 className="size-5 shrink-0 text-success" /><span>Profile from your CV {confirmed && <Badge tone="success">Done</Badge>}</span></li>
+            {job.steps.map((s) => (
+              <li key={s.version_id} className="flex gap-3">
+                {s.carried_over ? <CheckCircle2 className="size-5 shrink-0 text-success" /> : <CircleDashed className="size-5 shrink-0 text-muted" />}
+                <div>
+                  <p className="font-medium">{s.name} {s.carried_over && <Badge tone="success">Already passed – carried over</Badge>}</p>
+                  <p className="text-muted">
+                    {s.kind === "quiz" ? "Quiz" : s.kind === "written" ? "Written answers" : "Quiz and written answers"} · {s.question_count} questions
+                    {s.time_limit_minutes ? ` · ${s.time_limit_minutes} min` : ""} · pass mark {s.passing_score}% · {s.max_attempts} attempt{s.max_attempts > 1 ? "s" : ""}
+                  </p>
+                </div>
+              </li>
+            ))}
+            <li className="flex gap-3"><CircleDashed className="size-5 shrink-0 text-muted" /><span>Review by our team, then onboarding (identity check and agreement), if not done already</span></li>
+          </ol>
+        </Card>
+      </div>
+      <aside className="space-y-4">
+        <Card className="lg:sticky lg:top-20">
+          <p className="text-2xl font-semibold">{money(job.pay_min, job.pay_max, job.currency, job.pay_unit)}</p>
+          {job.job_type === "evergreen" && <p className="text-xs text-muted">Indicative range. Joining the pool doesn&apos;t guarantee work.</p>}
+          <dl className="mt-4 space-y-1 text-sm">
+            <div className="flex justify-between"><dt className="text-muted">Location</dt><dd>{job.location}</dd></div>
+            {job.weekly_hours && <div className="flex justify-between"><dt className="text-muted">Hours</dt><dd>{job.weekly_hours}</dd></div>}
+            {job.skills.length > 0 && <div className="pt-2"><dt className="text-muted">Skills</dt><dd className="mt-1 flex flex-wrap gap-1">{job.skills.map((s) => <Badge key={s}>{s}</Badge>)}</dd></div>}
+          </dl>
+          <div className="mt-5 space-y-2">
+            {job.my_application ? (
+              <>
+                <p className="text-sm">You applied <StatusBadge status={job.my_application.status} /></p>
+                <LinkButton className="w-full" href={`/expert/applications/${job.my_application.id}`}>View application</LinkButton>
+              </>
+            ) : !me ? (
+              <>
+                <LinkButton className="w-full" href={`/register?next=/jobs/${job.id}`}>Create profile to apply</LinkButton>
+                <LinkButton className="w-full" variant="secondary" href={`/login?next=/jobs/${job.id}`}>I have an account</LinkButton>
+              </>
+            ) : !isExpert ? (
+              <p className="text-sm text-muted">You&apos;re signed in as staff. <Link className="text-primary" href={`/ops/jobs/${job.id}`}>Manage this job</Link></p>
+            ) : !confirmed ? (
+              <>
+                <p className="text-sm text-muted">Upload your CV and confirm your profile first. You only do this once.</p>
+                <LinkButton className="w-full" href={`/expert/profile?next=${inPortal ? `/expert/jobs/${job.id}` : `/jobs/${job.id}`}`}>Set up my profile</LinkButton>
+              </>
+            ) : (
+              <>
+                <Button className="w-full" loading={apply.isPending} onClick={() => apply.mutate()}>
+                  {carried === job.steps.length && carried > 0 ? "Apply in one click" : "Apply with my profile"}
+                </Button>
+                {carried > 0 && <p className="text-xs text-success">{carried} of {job.steps.length} step(s) already done</p>}
+              </>
+            )}
+            <ErrorBox error={apply.error} />
+          </div>
+        </Card>
+      </aside>
+    </div>
+  );
+}

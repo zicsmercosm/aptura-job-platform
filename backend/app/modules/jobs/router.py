@@ -40,6 +40,11 @@ def ops_jobs(status: str | None = None, q: str | None = None, _: User = Depends(
     return [service.to_job_out(db, j, with_counts=True) for j in service.list_jobs(db, published_only=False, status=status, q=q)]
 
 
+@router.get("/ops/jobs/{job_id}", response_model=JobOut)
+def ops_job(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return service.to_job_out(db, service.get_job(db, job_id), with_counts=True)
+
+
 @router.post("/ops/jobs", response_model=JobOut, status_code=201)
 def create(body: JobIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
     job = service.create_job(db, body, user)

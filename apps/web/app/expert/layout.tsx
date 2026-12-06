@@ -1,0 +1,16 @@
+"use client";
+import { Briefcase, FileText, FolderKanban, Home, ShieldCheck, UserRound } from "lucide-react";
+import { Shell } from "@/components/shell";
+
+const nav = [
+  { href: "/expert", label: "Home", icon: Home, exact: true },
+  { href: "/expert/jobs", label: "Find work", icon: Briefcase },
+  { href: "/expert/applications", label: "Applications", icon: FileText },
+  { href: "/expert/onboarding", label: "Onboarding", icon: ShieldCheck },
+  { href: "/expert/projects", label: "Projects", icon: FolderKanban },
+  { href: "/expert/profile", label: "Profile", icon: UserRound },
+];
+
+export default function ExpertLayout({ children }: { children: React.ReactNode }) {
+  return <Shell role="expert" nav={nav} brand="Expert portal">{children}</Shell>;
+}

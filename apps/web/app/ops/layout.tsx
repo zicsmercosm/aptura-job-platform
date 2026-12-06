@@ -1,0 +1,18 @@
+"use client";
+import { Briefcase, ClipboardCheck, FileSignature, FolderKanban, LayoutDashboard, Library, ShieldCheck, Users } from "lucide-react";
+import { Shell } from "@/components/shell";
+
+const nav = [
+  { href: "/ops", label: "Dashboard", icon: LayoutDashboard, exact: true },
+  { href: "/ops/jobs", label: "Jobs", icon: Briefcase },
+  { href: "/ops/reviews", label: "Assessment reviews", icon: ClipboardCheck },
+  { href: "/ops/onboarding", label: "Onboarding", icon: ShieldCheck },
+  { href: "/ops/talent", label: "Talent pool", icon: Users },
+  { href: "/ops/projects", label: "Projects", icon: FolderKanban },
+  { href: "/ops/assessments", label: "Assessment library", icon: Library },
+  { href: "/ops/contracts", label: "Contracts", icon: FileSignature },
+];
+
+export default function OpsLayout({ children }: { children: React.ReactNode }) {
+  return <Shell role="ops" nav={nav} brand="Operations" dense>{children}</Shell>;
+}

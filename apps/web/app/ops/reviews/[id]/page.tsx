@@ -1,0 +1,113 @@
+"use client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { use, useState } from "react";
+import { toast } from "sonner";
+import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { api, post } from "@/lib/api";
+import { dateTime } from "@/lib/format";
+
+type Q = { id: string; type: string; prompt: string; points: number; options?: { id: string; text: string }[]; correct?: string[]; rubric?: { criterion: string; weight: number; guidance: string }[] };
+type B = { question_id: string; points: number; earned: number | null; percent?: number; correct?: boolean; criteria?: { criterion: string; score: number; evidence: string }[]; feedback?: string | null };
+type Attempt = {
+  id: string; expert_id: string; expert_name: string; assessment: string; version: number; attempt_no: number; max_attempts: number;
+  status: string; auto_score: number | null; final_score: number | null; passing_score: number; grading_source: string | null;
+  grading_model: string | null; submitted_at: string | null; decision_reason: string | null;
+  questions: Q[]; answers: Record<string, string | string[]>; breakdown: B[] | null;
+};
+
+const DONE = ["passed", "failed"];
+
+export default function ReviewAttempt({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = use(params);
+  const router = useRouter();
+  const qc = useQueryClient();
+  const { data: a, isLoading, error } = useQuery({ queryKey: ["attempt", id], queryFn: () => api<Attempt>(`/ops/attempts/${id}`), refetchInterval: (q) => (q.state.data?.status === "grading" ? 2000 : false) });
+  const [score, setScore] = useState<string>("");
+  const [reason, setReason] = useState("");
+  const review = useMutation({
+    mutationFn: (outcome: "passed" | "failed") => post<Attempt>(`/ops/attempts/${id}/review`, { outcome, final_score: score === "" ? null : Number(score), reason: reason || null }),
+    onSuccess: (r) => { qc.setQueryData(["attempt", id], r); qc.invalidateQueries({ queryKey: ["reviews"] }); toast.success(`Marked ${r.status}`); router.push("/ops/reviews"); },
+    onError: (e) => toast.error((e as Error).message),
+  });
+  if (isLoading) return <Spinner />;
+  if (error || !a) return <ErrorBox error={error} />;
+
+  const suggested = a.auto_score;
+  const recommended = suggested == null ? null : suggested >= a.passing_score ? "passed" : "failed";
+  const needsReason = (o: "passed" | "failed") => (recommended != null && recommended !== o) || (score !== "" && suggested != null && Number(score) !== suggested);
+  const overriding = needsReason("passed") || needsReason("failed");
+  const blocked = (o: "passed" | "failed") => (suggested == null && score === "") || (needsReason(o) && !reason.trim());
+  const byQ = Object.fromEntries((a.breakdown ?? []).map((b) => [b.question_id, b]));
+
+  return (
+    <>
+      <PageHeader
+        title={`${a.assessment} v${a.version}`}
+        subtitle={<span className="flex flex-wrap items-center gap-2"><Link className="text-primary hover:underline" href={`/ops/experts/${a.expert_id}`}>{a.expert_name}</Link> · attempt {a.attempt_no} of {a.max_attempts} · submitted {dateTime(a.submitted_at)} <StatusBadge status={a.status} /></span>}
+      />
+      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
+        <div className="space-y-4">
+          {a.questions.map((q, i) => {
+            const b = byQ[q.id];
+            const ans = a.answers?.[q.id];
+            return (
+              <Card key={q.id}>
+                <div className="flex items-start justify-between gap-3">
+                  <p className="font-medium">Q{i + 1}. {q.prompt}</p>
+                  <Badge tone={b?.earned == null ? "warning" : b.earned >= q.points ? "success" : b.earned > 0 ? "warning" : "danger"}>{b?.earned ?? "?"} / {q.points}</Badge>
+                </div>
+                {q.options?.length ? (
+                  <ul className="mt-3 space-y-1 text-sm">
+                    {q.options.map((o) => {
+                      const chosen = Array.isArray(ans) ? ans.includes(o.id) : ans === o.id;
+                      const right = q.correct?.includes(o.id);
+                      return <li key={o.id} className={`rounded-md px-2 py-1 ${chosen ? (right ? "bg-success-soft" : "bg-danger-soft") : right ? "border border-success/40" : ""}`}>{chosen ? "● " : "○ "}{o.text}{right && <span className="ml-2 text-xs text-success">correct</span>}</li>;
+                    })}
+                  </ul>
+                ) : (
+                  <>
+                    <div className="mt-3 whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-sm">{(ans as string) || <span className="text-muted">No answer</span>}</div>
+                    {q.rubric && <div className="mt-3 text-sm">
+                      <p className="mb-1 text-xs font-semibold uppercase text-muted">Rubric {b?.criteria?.length ? `· AI suggestion (${a.grading_model ?? a.grading_source})` : "· not yet graded"}</p>
+                      <ul className="space-y-1.5">
+                        {q.rubric.map((c) => {
+                          const s = b?.criteria?.find((x) => x.criterion === c.criterion);
+                          return <li key={c.criterion} className="rounded-md border border-border p-2"><div className="flex justify-between"><span className="font-medium">{c.criterion} <span className="text-xs text-muted">×{c.weight}</span></span>{s && <span>{s.score}%</span>}</div>{c.guidance && <p className="text-xs text-muted">{c.guidance}</p>}{s?.evidence && <p className="mt-1 text-xs italic">“{s.evidence}”</p>}</li>;
+                        })}
+                      </ul>
+                      {b?.feedback && <p className="mt-2 text-sm"><span className="font-medium">Feedback:</span> {b.feedback}</p>}
+                    </div>}
+                  </>
+                )}
+              </Card>
+            );
+          })}
+        </div>
+        <Card className="h-fit space-y-4 lg:sticky lg:top-20">
+          <div>
+            <p className="text-sm text-muted">Suggested score</p>
+            <p className="text-3xl font-semibold">{suggested != null ? `${suggested}%` : "–"}</p>
+            <p className="text-xs text-muted">Pass mark {a.passing_score}% · {a.grading_source === "deterministic" ? "auto-marked quiz" : a.grading_source === "ai" ? "AI-suggested, needs your decision" : "needs manual grading"}</p>
+          </div>
+          {DONE.includes(a.status) ? (
+            <div className="text-sm"><p>Final score <span className="font-semibold">{a.final_score}%</span></p>{a.decision_reason && <p className="mt-1 text-muted">{a.decision_reason}</p>}</div>
+          ) : a.status === "grading" ? <Spinner label="Grading written answers" /> : (
+            <>
+              <Field label="Final score (%)" htmlFor="score" hint={suggested != null ? "Leave blank to accept the suggestion" : "Required when no score was suggested"}>
+                <Input id="score" type="number" min={0} max={100} value={score} onChange={(e) => setScore(e.target.value)} placeholder={suggested != null ? String(suggested) : ""} />
+              </Field>
+              <Field label={overriding ? "Reason (required for override)" : "Note (optional)"} htmlFor="note"><Textarea id="note" rows={3} value={reason} onChange={(e) => setReason(e.target.value)} /></Field>
+              <div className="flex gap-2">
+                <Button variant="success" className="flex-1" loading={review.isPending} disabled={blocked("passed")} onClick={() => review.mutate("passed")} data-testid="review-pass">Pass</Button>
+                <Button variant="danger" className="flex-1" loading={review.isPending} disabled={blocked("failed")} onClick={() => review.mutate("failed")}>Fail</Button>
+              </div>
+              <p className="text-xs text-muted">Passing or failing against the score's direction counts as an override and needs a reason.</p>
+            </>
+          )}
+        </Card>
+      </div>
+    </>
+  );
+}
