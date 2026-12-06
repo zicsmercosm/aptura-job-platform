@@ -105,5 +105,6 @@ test("experts cannot open the ops back-office", async ({ page }) => {
   await login(page, "maya.chen@example.com");
   await page.waitForURL(/\/expert/);
   await page.goto("/ops");
-  await expect(page).not.toHaveURL(/\/ops$/);
+  await expect(page).toHaveURL(/\/expert(\/|$|\?|#)/);
+  await expect(page).not.toHaveURL(/\/ops(\/|$|\?|#)/);
 });

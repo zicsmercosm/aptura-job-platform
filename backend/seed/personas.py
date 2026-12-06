@@ -166,7 +166,8 @@ PERSONAS = [
 
 
 def cv_text(p: dict) -> str:
-    lines = [p["name"], p["headline"], f"{p['email']} | {p['country']}", "", "PROFILE", p["summary"], "", "EXPERIENCE"]
+    lines = [p["name"], p["headline"], f"{p['email']} | {p['country']}", "", "PROFILE", p["summary"],
+             f"{p['years']} years of professional experience.", "", "EXPERIENCE"]
     for title, org, start, end, bullet in p["jobs"]:
         lines += [f"{title}, {org} ({start} - {end})", f"- {bullet}", ""]
     lines.append("EDUCATION")

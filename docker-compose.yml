@@ -16,8 +16,10 @@ x-backend-env: &backend-env
   QUEUE_BACKEND: ${QUEUE_BACKEND:-sqs}
   SQS_QUEUE_URL: http://elasticmq:9324/000000000000/expert-sourcing-events
   SQS_ENDPOINT_URL: http://elasticmq:9324
+  SQS_ACCESS_KEY_ID: local             # ElasticMQ gets its own dummy keys, never the Bedrock identity
+  SQS_SECRET_ACCESS_KEY: local
   AWS_REGION: ${AWS_REGION:-eu-west-2}
-  # Used by Bedrock (when AI_PROVIDER=bedrock) and ElasticMQ (accepts any key).
+  # Used only by Bedrock (AI_PROVIDER=bedrock); MinIO and ElasticMQ have their own keys above.
   AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
   AI_PROVIDER: ${AI_PROVIDER:-fixture}
@@ -49,7 +51,7 @@ services:
   elasticmq:
     image: softwaremill/elasticmq-native:latest
     ports: ["127.0.0.1:9324:9324"]
-    volumes: ["./infra/elasticmq.conf:/opt/elasticmq.conf:ro"]
+    volumes: ["./infra/elasticmq.conf:/opt/elasticmq.conf:ro", "elasticmq-data:/data"]
 
   api:
     build: ./backend
@@ -77,3 +79,4 @@ services:
 volumes:
   pgdata:
   miniodata:
+  elasticmq-data:

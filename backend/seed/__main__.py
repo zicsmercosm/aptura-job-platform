@@ -4,7 +4,8 @@
     SEED_DEMO=1 python -m seed --reset    # empty the database, stored files and queue, migrate, seed
 
 Without SEED_DEMO=1 it does nothing, so a production image never creates the demo accounts.
-It also refuses to run unless ENVIRONMENT is "local".
+It also refuses to run unless ENVIRONMENT=local is set explicitly, and --reset only touches a database the
+seed created (or an empty one). Stop the worker before a reset so no delivery is in flight.
 
 Everything is created through the real API in-process (and the worker runs in-process), so the seeded
 state passes the same state machines, audit trail and guards as live use. All people are synthetic."""
@@ -15,7 +16,7 @@ from pathlib import Path
 from alembic import command
 from alembic.config import Config
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import func, inspect, select, text
 
 import app.core.models_registry  # noqa: F401
 from app.core.config import get_settings
@@ -26,6 +27,7 @@ from app.modules.audit.models import AuditEvent
 from app.modules.auth.models import User, UserRole
 from app.integrations.storage import get_storage
 from app.modules.experts.models import Skill
+from app.modules.outbox.models import OutboxEvent
 from app.modules.pools.models import TalentPool
 from app.workers.main import run_db_once
 from seed.personas import BY_KEY, SKILLS, profile_body
@@ -120,6 +122,26 @@ class Client:
 def drain():
     while run_db_once():
         pass
+
+
+def settle(timeout_s: int = 180) -> None:
+    """Wait until every outbox event from this run is done, including retries scheduled with backoff.
+    Fails rather than marking the seed complete over unfinished or failed background work."""
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    while True:
+        drain()
+        with SessionLocal() as db:
+            failed = db.scalar(select(func.count()).where(OutboxEvent.status == "failed"))
+            open_ = db.scalar(select(func.count()).where(OutboxEvent.status.in_(["pending", "dispatched"])))
+        if failed:
+            raise SystemExit(f"{failed} background job(s) failed during seeding; see outbox_events.last_error, then run --reset.")
+        if not open_:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"{open_} background job(s) still unfinished after {timeout_s}s; not marking the seed complete.")
+        time.sleep(1)
 
 
 def migrate():
@@ -358,9 +380,30 @@ def seed() -> None:
 
     Expert("mei")                                                      # CV parsed, profile not confirmed
     ops.post(f"/ops/experts/{tom.id}/notes", {"body": "Strong stats background; good fit for eval-design work if Python review goes well."})
-    drain()
+    settle()
     mark_complete()
     print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
+
+
+def _drain_queue(sqs, url: str, timeout_s: int = 150) -> None:
+    """Delete every message, including in-flight and delayed ones once they become visible again.
+    Stop the worker first (README), otherwise it can hold deliveries until their visibility timeout ends."""
+    import time
+
+    deadline = time.monotonic() + timeout_s
+    names = ["ApproximateNumberOfMessages", "ApproximateNumberOfMessagesNotVisible", "ApproximateNumberOfMessagesDelayed"]
+    while True:
+        while msgs := sqs.receive_message(QueueUrl=url, MaxNumberOfMessages=10, WaitTimeSeconds=1).get("Messages", []):
+            res = sqs.delete_message_batch(QueueUrl=url, Entries=[{"Id": str(i), "ReceiptHandle": m["ReceiptHandle"]} for i, m in enumerate(msgs)])
+            if res.get("Failed"):
+                raise SystemExit(f"Could not delete queue messages: {res['Failed']}")
+        attrs = sqs.get_queue_attributes(QueueUrl=url, AttributeNames=names)["Attributes"]
+        left = sum(int(attrs.get(n, 0)) for n in names)
+        if left == 0:
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"Queue still holds {left} message(s) (in flight or delayed). Stop the worker and retry the reset.")
+        time.sleep(2)
 
 
 def clear_files_and_queue() -> None:
@@ -376,20 +419,35 @@ def clear_files_and_queue() -> None:
         for page in paginator.paginate(Bucket=storage.bucket):
             keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
             if keys:
-                storage.client.delete_objects(Bucket=storage.bucket, Delete={"Objects": keys})
+                res = storage.client.delete_objects(Bucket=storage.bucket, Delete={"Objects": keys, "Quiet": True})
+                if res.get("Errors"):
+                    raise SystemExit(f"Could not delete {len(res['Errors'])} stored object(s), e.g. {res['Errors'][0]}; reset stopped.")
     if s.queue_backend == "sqs" and s.sqs_queue_url:
         import boto3
 
-        # Receive-and-delete rather than PurgeQueue, which SQS rate-limits to once a minute.
-        sqs = boto3.client("sqs", endpoint_url=s.sqs_endpoint_url, region_name=s.aws_region)
-        while msgs := sqs.receive_message(QueueUrl=s.sqs_queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=0).get("Messages", []):
-            sqs.delete_message_batch(QueueUrl=s.sqs_queue_url, Entries=[{"Id": str(i), "ReceiptHandle": m["ReceiptHandle"]} for i, m in enumerate(msgs)])
+        creds = {"aws_access_key_id": s.sqs_access_key_id, "aws_secret_access_key": s.sqs_secret_access_key} if s.sqs_access_key_id else {}
+        _drain_queue(boto3.client("sqs", endpoint_url=s.sqs_endpoint_url, region_name=s.aws_region, **creds), s.sqs_queue_url)
+
+
+def assert_demo_target() -> None:
+    """Reset is destructive: only allow it on an empty database or one this seeder created."""
+    tables = inspect(engine).get_table_names()
+    if not tables:
+        return
+    if "users" in tables:
+        with SessionLocal() as db:
+            users = db.scalar(select(func.count()).select_from(User))
+            if users == 0 or db.scalar(select(User.id).where(User.email == OPS_EMAIL)):
+                return
+    raise SystemExit("Refusing to reset: this database was not created by the demo seed.")
 
 
 def reset() -> None:
+    assert_demo_target()
+    # External cleanup first: if it is interrupted, the database still identifies itself as demo and reset can be rerun.
+    clear_files_and_queue()
     with engine.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
-    clear_files_and_queue()
     migrate()
 
 
@@ -397,8 +455,8 @@ def main() -> None:
     if os.environ.get("SEED_DEMO") != "1":
         print("SEED_DEMO is not 1: skipping demo data.")
         return
-    if get_settings().environment != "local":
-        raise SystemExit("Refusing to seed demo accounts outside ENVIRONMENT=local.")
+    if os.environ.get("ENVIRONMENT") != "local":
+        raise SystemExit("Refusing to seed: set ENVIRONMENT=local explicitly (Compose does this for the demo stack).")
     # One seeder at a time; a second concurrent run waits, then sees the completed marker.
     with engine.connect() as lock_conn:
         lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": LOCK_ID})

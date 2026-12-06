@@ -26,11 +26,17 @@ Sample CVs for the live demo are in [`backend/seed/samples/cvs/`](backend/seed/s
 `alex-morgan-cv.pdf` and `elena-petrova-cv.docx` parse into full profiles with analysis;
 `unknown-cv.pdf` has no fixture, so it shows the honest fallback (keyword matches only, no invented analysis).
 
-Reset the demo data (database, uploaded files and queue): `docker compose exec api python -m seed --reset`.
+Reset the demo data (database, uploaded files and queue). Stop the app first so nothing is in flight:
+
+```bash
+docker compose stop web worker api
+docker compose run --rm api python -m seed --reset
+docker compose up -d
+```
 For a clean slate including volumes: `docker compose down -v && docker compose up --build`.
 
-Demo accounts are only created when `SEED_DEMO=1` and `ENVIRONMENT=local` (Compose sets both for the `api` service);
-the image's default command never seeds otherwise. All host ports bind to `127.0.0.1`.
+Demo accounts are only created when `SEED_DEMO=1` and `ENVIRONMENT=local` are both set explicitly (Compose sets them for
+the `api` service); the image's default command never seeds otherwise, and `--reset` refuses any database it didn't create. All host ports bind to `127.0.0.1`.
 
 ### Without Docker
 
@@ -38,7 +44,7 @@ Needs Python 3.12+, Node 22+, Postgres 16 with pgvector.
 
 ```bash
 cd backend && python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
-export DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/expert_sourcing STORAGE_BACKEND=local QUEUE_BACKEND=db
+export ENVIRONMENT=local DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/expert_sourcing STORAGE_BACKEND=local QUEUE_BACKEND=db
 SEED_DEMO=1 .venv/bin/python -m seed --reset
 .venv/bin/uvicorn app.main:app --port 8000 &      # API
 .venv/bin/python -m app.workers.main &            # worker (CV parsing, embeddings, grading)
@@ -70,9 +76,9 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
 ## Tests
 
 ```bash
-cd backend && .venv/bin/pytest -q                 # API journey + rules against real Postgres (uses expert_sourcing_test DB)
-cd apps/web && npx playwright install chromium && npx playwright test   # two-role browser journey; needs a freshly seeded running stack
-cd backend && .venv/bin/python -m evals.cv_extraction   # CV extraction eval (see below)
+(cd backend && .venv/bin/pytest -q)               # API journey + rules against real Postgres (uses expert_sourcing_test DB)
+(cd apps/web && npx playwright install chromium && npx playwright test)   # two-role browser journey; needs a freshly seeded running stack
+(cd backend && .venv/bin/python -m evals.cv_extraction)   # CV extraction eval (see below)
 ```
 
 - **API tests** cover the full journey, RBAC, CSRF, attempt limits and auto-reject, duplicate applications, version-scoped carry-over,
@@ -90,7 +96,9 @@ set in `.env`:
 ```bash
 AI_PROVIDER=bedrock
 AWS_REGION=eu-west-2
-AWS_ACCESS_KEY_ID=...  AWS_SECRET_ACCESS_KEY=...   # needs bedrock:InvokeModel
+# an identity with bedrock:InvokeModel only; MinIO and ElasticMQ use their own local keys
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
 ```
 
 CV parsing and written-answer grading use Claude Haiku 5.5 (`eu.anthropic.claude-haiku-5-5`, EU cross-region profile) through the

@@ -28,6 +28,9 @@ class Settings(BaseSettings):
     queue_backend: str = "db"
     sqs_queue_url: str | None = None
     sqs_endpoint_url: str | None = None
+    # Only for a local SQS emulator (ElasticMQ). In AWS, leave unset and use the task role.
+    sqs_access_key_id: str | None = None
+    sqs_secret_access_key: str | None = None
 
     aws_region: str = "eu-west-2"
 

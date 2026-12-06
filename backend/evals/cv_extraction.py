@@ -73,7 +73,7 @@ def main() -> int:
     OUT.mkdir(exist_ok=True)
     (OUT / f"cv_extraction-{provider}.json").write_text(json.dumps({"summary": summary, "rows": rows}, indent=2))
     # Gate used in CI when running against a live model
-    return 0 if summary.get("skill_f1", 0) >= 0.8 and summary.get("evidence_supported", 0) >= 0.95 else 1
+    return 0 if summary["failures"] == 0 and summary.get("skill_f1", 0) >= 0.8 and summary.get("evidence_supported", 0) >= 0.95 else 1
 
 
 if __name__ == "__main__":

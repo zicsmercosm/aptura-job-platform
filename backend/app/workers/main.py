@@ -20,11 +20,15 @@ from app.workers.handlers import HANDLERS
 
 log = logging.getLogger("worker")
 MAX_ATTEMPTS = 5
+STALE_AFTER = timedelta(minutes=10)  # a dispatched event not processed by then is assumed lost and re-queued
 
 
 def _process(event_id: uuid.UUID, topic: str, payload: dict) -> None:
     with SessionLocal() as db:
         if db.get(ProcessedEvent, event_id):
+            return
+        if db.get(OutboxEvent, event_id) is None:
+            log.warning("ignoring delivery %s with no outbox row (e.g. after a reset)", event_id)
             return
         HANDLERS[topic](db, payload)
         db.add(ProcessedEvent(event_id=event_id))
@@ -75,7 +79,7 @@ def run_db_once(batch: int = 10) -> int:
         ).all()
         claimed = [(e.id, e.topic, e.payload) for e in rows]
         for e in rows:
-            e.status = "dispatched"
+            e.status, e.available_at = "dispatched", clock.now()
         db.commit()
     for event_id, topic, payload in claimed:
         try:
@@ -97,7 +101,25 @@ def dispatch_to_sqs_once(batch: int = 50) -> int:
         ).all()
         for e in rows:
             q.publish(str(e.id), e.topic, e.payload)
-            e.status = "dispatched"
+            e.status, e.available_at = "dispatched", clock.now()
+        db.commit()
+        return len(rows)
+
+
+def requeue_stale_once() -> int:
+    """Recover events whose delivery was lost (queue restart, worker crash mid-handler).
+    Safe because processing is idempotent: the processed_events marker makes a duplicate a no-op."""
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(OutboxEvent).where(OutboxEvent.status == "dispatched", OutboxEvent.available_at <= clock.now() - STALE_AFTER)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for e in rows:
+            done = db.get(ProcessedEvent, e.id)
+            e.status = "done" if done else "pending"
+            if not done:
+                e.available_at = clock.now()
+                log.warning("re-queueing stale event %s (%s)", e.id, e.topic)
         db.commit()
         return len(rows)
 
@@ -124,6 +146,7 @@ def main() -> None:
     log.info("worker started (queue_backend=%s, ai_provider=%s)", backend, get_settings().ai_provider)
     while True:
         try:
+            requeue_stale_once()
             if backend == "sqs":
                 n = dispatch_to_sqs_once() + consume_sqs_once()
             else:
