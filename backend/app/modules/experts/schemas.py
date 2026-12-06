@@ -10,8 +10,9 @@ from app.integrations.ai.schemas import Education, Employment
 
 
 @cache
-def _time_zones() -> frozenset[str]:
-    return frozenset(available_timezones())
+def _time_zones() -> dict[str, str]:
+    """Lower-case name -> canonical IANA name, so 'europe/london' is stored as 'Europe/London' (as the form does)."""
+    return {z.lower(): z for z in available_timezones()}
 
 
 class EvidencedIn(BaseModel):
@@ -42,9 +43,11 @@ class ProfileIn(BaseModel):
     def _known_time_zone(cls, v: str | None) -> str | None:
         # The same rule the web form applies, so neither side accepts a profile the other refuses.
         v = (v or "").strip() or None
-        if v is not None and v not in _time_zones():
+        if v is None:
+            return None
+        if (canonical := _time_zones().get(v.lower())) is None:
             raise ValueError("use a time zone name such as Europe/London or America/New_York")
-        return v
+        return canonical
 
 
 class EvidencedOut(BaseModel):

@@ -17,11 +17,16 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
   const next = params.get("next");
-  const [informed, setInformed] = useState(false);
   const notices = useQuery({
     queryKey: ["notices"], enabled: mode === "register",
     queryFn: () => api<Record<string, { version: string; title: string; text: string }>>("/notices"),
   });
+  // The acknowledgement is bound to the exact notice versions on screen when the box was ticked: if the notices
+  // refresh to new versions, the box unticks and only the versions the person saw are ever sent.
+  const shownVersions = notices.data ? Object.entries(notices.data).map(([k, n]) => `${k}:${n.version}`) : null;
+  const [informedFor, setInformedFor] = useState<string | null>(null);
+  const informed = shownVersions != null && informedFor === shownVersions.join(",");
+  const setInformed = (on: boolean) => setInformedFor(on && shownVersions ? shownVersions.join(",") : null);
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -31,7 +36,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     try {
       const body: Record<string, unknown> = Object.fromEntries(f);
       delete body.informed;
-      if (mode === "register") { body.acknowledged_notices = Object.entries(notices.data ?? {}).map(([k, n]) => `${k}:${n.version}`); body.ref = currentRef(); }
+      if (mode === "register") { body.acknowledged_notices = informedFor ? informedFor.split(",") : []; body.ref = currentRef(); }
       const me = await post<Me>(`/auth/${mode}`, body);
       qc.setQueryData(["me"], me);
       const dest = next && next.startsWith("/") ? next : mode === "register" ? "/expert/profile" : homeFor(me);

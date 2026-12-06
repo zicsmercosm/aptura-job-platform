@@ -68,7 +68,8 @@ def test_ai_generation_drops_invalid_questions_and_records_usage(ops, monkeypatc
             "options": [{"id": "a", "text": "[]"}, {"id": "b", "text": "()"}], "correct": ["a"], "correct_value": None,
             "tolerance": None, "allowed_types": [], "rubric": []}
     bad = {**good, "id": "q2", "correct": ["z"]}  # answer key not among the options
-    out = GeneratedAssessment(name="Python check", description="d", instructions="i", deliverables=[], questions=[good, bad],
+    bad_file = {**good, "id": "MODEL-ID", "type": "file", "options": [], "correct": [], "allowed_types": ["MODEL-TEXT"]}
+    out = GeneratedAssessment(name="Python check", description="d", instructions="i", deliverables=[], questions=[good, bad, bad_file],
                               passing_score=70, time_limit_minutes=20, permitted_tools="docs", confidentiality="c")
 
     class Fake:
@@ -82,10 +83,11 @@ def test_ai_generation_drops_invalid_questions_and_records_usage(ops, monkeypatc
     monkeypatch.setattr("app.modules.ai_usage.service.get_llm", lambda: Fake())
     d = ops.ok("POST", "/api/v1/ops/assessments/generate", 201, json={"skills": ["Python"], "kind": "quiz"})
     v = d["versions_full"][0]
-    assert [q["id"] for q in v["questions"]] == ["q1"] and v["generation_full"]["dropped_questions"] == 1
+    assert [q["id"] for q in v["questions"]] == ["q1"] and v["generation_full"]["dropped_questions"] == 2
     # The reason names the question and the rule, never the model's text.
     reasons = v["generation_full"]["dropped_reasons"]
-    assert len(reasons) >= 1 and all(r.startswith("q2:") for r in reasons)
+    assert {r.split(":")[0] for r in reasons} == {"question 2", "question 3"}
+    assert not any("MODEL" in r for r in reasons), reasons
     assert v["generation_full"]["model"] == "anthropic/claude-haiku-5.5"
     with SessionLocal() as db:
         call = db.scalar(select(AiCall))

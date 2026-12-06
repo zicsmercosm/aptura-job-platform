@@ -99,13 +99,25 @@ def brief_text(db: Session, body: GenerateIn) -> tuple[str, list[str], dict]:
     return "\n\n".join(parts), skills, inputs
 
 
+_QUESTION_FIELDS = set(Question.model_fields)
+# Fixed descriptions by pydantic error type, so a drop reason never quotes the model's output.
+_RULES = {
+    "missing": "is missing", "string_too_short": "is too short", "string_too_long": "is too long",
+    "too_short": "has too few items", "too_long": "has too many items", "literal_error": "is not an allowed value",
+    "enum": "is not an allowed value", "greater_than_equal": "is below the minimum", "less_than_equal": "is above the maximum",
+    "greater_than": "is below the minimum", "less_than": "is above the maximum", "int_parsing": "is not a whole number",
+    "float_parsing": "is not a number", "bool_parsing": "is not true or false", "list_type": "is not a list",
+    "string_type": "is not text", "extra_forbidden": "is not an allowed field",
+}
+
+
 def _to_version(g: GeneratedAssessment) -> tuple[VersionIn, int, list[str]]:
     """Keep each question that passes the normal validation; count the rest as dropped (never silently 'fixed').
 
-    Also returns why each one was dropped: the field path and the rule broken (pydantic never quotes the input, and
-    our own messages name only ids and allowed values), so model output is not copied into the record."""
+    Also returns why each one was dropped, as the question's position, the field path and a fixed description of the
+    rule broken (from the error type): no model-supplied id, value or message is copied into the record."""
     kept, dropped, reasons = [], 0, []
-    for q in g.questions:
+    for n, q in enumerate(g.questions, start=1):
         try:
             data = q.model_dump()
             data["tolerance"] = data.get("tolerance") or 0
@@ -116,9 +128,10 @@ def _to_version(g: GeneratedAssessment) -> tuple[VersionIn, int, list[str]]:
         except ValidationError as e:
             dropped += 1
             for err in e.errors()[:2]:
-                loc = ".".join(str(x) for x in err.get("loc", ()) if x != "__root__")
-                msg = str(err.get("msg", "invalid")).removeprefix("Value error, ")[:160]
-                reasons.append(f"{q.id[:20]}: {loc + ' ' if loc else ''}{msg}")
+                # Field names from our own schema only (list indexes kept); anything else is not echoed.
+                loc = ".".join(str(x) for x in err.get("loc", ()) if isinstance(x, int) or x in _QUESTION_FIELDS)
+                rule = _RULES.get(str(err.get("type")), "breaks a question rule (answer key, options, file types or rubric)")
+                reasons.append(f"question {n}: {loc + ' ' if loc else ''}{rule}")
     if not kept:
         raise DomainError("ai_output_invalid", "The AI draft had no usable questions. Try again or adjust the brief.", 502)
     try:

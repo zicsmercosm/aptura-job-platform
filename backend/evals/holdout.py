@@ -3,10 +3,10 @@ and never used to tune it. They are not seeded and have no fixture, so they only
 
     python -m evals.cv_extraction --holdout
 """
-from seed.personas import A, P
+from seed.personas import A, P, years_from_dates
 
 HOLDOUT = [
-    P("ho-software", "Tomasz Wilk", "tomasz.wilk@example.com", "Frontend Engineer", "Poland", 6,
+    P("ho-software", "Tomasz Wilk", "tomasz.wilk@example.com", "Frontend Engineer", "Poland", 7,
       "Frontend engineer building accessible web applications in TypeScript.",
       [("Frontend Engineer", "Vistula Software (fictional)", "2022", "present",
         "Built React and TypeScript dashboards and ran accessibility testing with screen readers."),
@@ -16,7 +16,7 @@ HOLDOUT = [
        ("Node.js", "Wrote Node.js APIs"), ("Accessibility testing", "ran accessibility testing"), ("Playwright", "end-to-end tests with Playwright")],
       [("Software engineering", "Frontend engineer building accessible web applications")],
       A("mid", ["Accessible TypeScript front ends"], [], ["Software engineering"])),
-    P("ho-fpa", "Amara Nwosu", "amara.nwosu@example.com", "FP&A Manager", "United Kingdom", 9,
+    P("ho-fpa", "Amara Nwosu", "amara.nwosu@example.com", "FP&A Manager", "United Kingdom", 10,
       "Finance professional leading budgeting, forecasting and variance analysis for multi-site businesses.",
       [("FP&A Manager", "Thames Retail Group (fictional)", "2021", "present",
         "Owned the annual budget and monthly variance analysis; built the three-statement financial model."),
@@ -46,7 +46,7 @@ HOLDOUT = [
        ("Figma", "brand templates in Figma"), ("Storytelling", "storyboards for pitch narratives")],
       [("Design", "Presentation designer")],
       A("mid", ["Executive slide design"], [], ["Design"])),
-    P("ho-legal", "Rhea Kapoor", "rhea.kapoor@example.com", "Commercial Lawyer", "India", 11,
+    P("ho-legal", "Rhea Kapoor", "rhea.kapoor@example.com", "Commercial Lawyer", "India", 12,
       "Commercial lawyer advising technology companies on contracts and transactions.",
       [("Senior Associate", "Kapoor and Rao LLP (fictional)", "2019", "present",
         "Led contract drafting for SaaS agreements and due diligence on technology acquisitions."),
@@ -57,3 +57,6 @@ HOLDOUT = [
       [("Law", "Commercial lawyer advising technology companies")],
       A("senior", ["Technology contracts"], [], ["Law"])),
 ]
+
+for _p in HOLDOUT:  # the same check the seeded personas get: gold years must follow from the employment dates
+    assert years_from_dates(_p["jobs"]) == _p["years"], f"{_p['key']}: employment dates do not add up to {_p['years']} years"

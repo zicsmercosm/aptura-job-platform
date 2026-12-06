@@ -42,5 +42,5 @@ def test_profile_api_and_form_share_the_same_limits(expert):
         assert r.status_code == 422, r.text
         assert field in r.text
     assert expert.ok("GET", "/api/v1/me/profile")["profile_confirmed_at"] is None
-    saved = expert.ok("PUT", "/api/v1/me/profile", json=profile_body(timezone=" Europe/London ", hourly_rate_expectation="45.50"))
+    saved = expert.ok("PUT", "/api/v1/me/profile", json=profile_body(timezone=" europe/london ", hourly_rate_expectation="45.50"))
     assert saved["timezone"] == "Europe/London" and saved["profile_confirmed_at"]
