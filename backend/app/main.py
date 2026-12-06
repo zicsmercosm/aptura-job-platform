@@ -16,11 +16,12 @@ from app.modules.jobs.router import router as jobs
 from app.modules.notifications.router import router as notifications
 from app.modules.onboarding.router import router as onboarding
 from app.modules.projects.router import router as projects
+from app.modules.workforce.router import router as workforce
 
 app = FastAPI(title="Expert Sourcing Platform API", version="0.1.0")
 register_error_handlers(app)
 
-for r in (auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router,
+for r in (workforce, auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router,
           compliance):
     app.include_router(r)
 

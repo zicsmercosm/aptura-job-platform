@@ -44,6 +44,12 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://app:app@localhost:5432/expert_sourcing"
     secret_key: str = "dev-only-change-me"
     session_ttl_hours: int = 24 * 7
+    # Workforce calendar: weeks run Saturday 00:00 to Saturday 00:00 in this IANA timezone; instants are stored in UTC.
+    operational_timezone: str = "Europe/London"
+    profile_refresh_days: int = 90
+    profile_refresh_reminder_days: int = 7
+    profile_stale_after_days: int = 30
+    staffing_offer_hours: int = 48
     cookie_secure: bool = False
 
     # Storage: "s3" (MinIO locally, S3 in AWS) or "local" (filesystem, tests only)
@@ -146,6 +152,16 @@ class Settings(BaseSettings):
     @property
     def resolved_embedding_model(self) -> str:
         return self.embedding_model or DEFAULT_MODELS[self.resolved_embedding_provider]["embedding"]
+
+    @field_validator("operational_timezone")
+    @classmethod
+    def _valid_timezone(cls, v: str) -> str:
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+        try:
+            ZoneInfo(v)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ConfigError("OPERATIONAL_TIMEZONE must be an IANA timezone name such as Europe/London") from None
+        return v
 
     @model_validator(mode="after")
     def _ai_settings_consistent(self) -> "Settings":

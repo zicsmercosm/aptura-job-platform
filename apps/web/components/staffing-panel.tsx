@@ -1,0 +1,118 @@
+"use client";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { toast } from "sonner";
+import { Breakdown, hrs, sourceLabel, type Capacity } from "@/components/availability";
+import { Badge, Button, Card, Empty, Field, Input, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { ApiError, api, post } from "@/lib/api";
+
+type Req = {
+  id: string; week_start: string; mode: "incremental" | "target"; required_minutes: number; project_allocated_minutes: number;
+  accepted_minutes: number; pending_minutes: number; remaining_minutes: number; skills: string[]; urgency: string; role: string | null;
+  notes: string; status: string;
+};
+type Cand = { expert_id: string; name: string; membership_id?: string; capacity: Capacity; matched_skills: string[]; offerable?: boolean };
+type Detail = Req & { team: Cand[]; pool: Cand[]; offers: { id: string; name: string; minutes: number; status: string; expires_at: string }[] };
+
+function nextSaturday() {
+  const d = new Date();
+  d.setUTCDate(d.getUTCDate() + ((6 - d.getUTCDay() + 7) % 7 || 7));
+  return d.toISOString().slice(0, 10);
+}
+function err(e: unknown) {
+  if (e instanceof ApiError && e.blockedBy.length) toast.error(e.message, { description: e.blockedBy.map((b) => `• ${b.message}`).join("\n") });
+  else toast.error((e as Error).message);
+}
+
+export function StaffingPanel({ projectId }: { projectId: string }) {
+  const qc = useQueryClient();
+  const list = useQuery({ queryKey: ["staffing", projectId], queryFn: () => api<Req[]>(`/ops/projects/${projectId}/staffing-requests`) });
+  const [open, setOpen] = useState<string | null>(null);
+  const [form, setForm] = useState({ week_start: nextSaturday(), mode: "incremental", hours: "8", skills: "", urgency: "normal", role: "", notes: "" });
+  const create = useMutation({
+    mutationFn: () => post<Req>(`/ops/projects/${projectId}/staffing-requests`, {
+      ...form, hours: Number(form.hours), role: form.role || null, skills: form.skills.split(",").map((s) => s.trim()).filter(Boolean),
+    }),
+    onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["staffing", projectId] }); setOpen(r.id); toast.success("Staffing request created"); },
+    onError: err,
+  });
+  return (
+    <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
+      <Card className="h-fit space-y-3">
+        <p className="font-semibold">New staffing request</p>
+        <Field label="Week starting (Saturday)" htmlFor="sw"><Input id="sw" type="date" value={form.week_start} onChange={(e) => setForm({ ...form, week_start: e.target.value })} /></Field>
+        <Field label="Request type" htmlFor="sm" hint={form.mode === "incremental" ? "Extra hours on top of current commitments" : "Total project hours for the week; existing commitments count toward it"}>
+          <Select id="sm" value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}><option value="incremental">Additional hours</option><option value="target">Target total</option></Select>
+        </Field>
+        <Field label="Hours" htmlFor="sh"><Input id="sh" type="number" min={1} value={form.hours} onChange={(e) => setForm({ ...form, hours: e.target.value })} /></Field>
+        <Field label="Skills (comma separated)" htmlFor="ss"><Input id="ss" value={form.skills} onChange={(e) => setForm({ ...form, skills: e.target.value })} /></Field>
+        <Field label="Urgency" htmlFor="su"><Select id="su" value={form.urgency} onChange={(e) => setForm({ ...form, urgency: e.target.value })}><option value="normal">Normal</option><option value="urgent">Urgent</option></Select></Field>
+        <Field label="Role (optional)" htmlFor="sr"><Input id="sr" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} /></Field>
+        <Field label="Notes" htmlFor="sn"><Textarea id="sn" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+        <Button className="w-full" loading={create.isPending} onClick={() => create.mutate()} data-testid="staffing-create">Create request</Button>
+      </Card>
+      <div className="space-y-3">
+        {list.isLoading ? <Spinner /> : !list.data?.length ? <Empty title="No staffing requests">Create one to see team and pool capacity for a week.</Empty> :
+          list.data.map((r) => (
+            <Card key={r.id} className="space-y-2">
+              <button className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => setOpen(open === r.id ? null : r.id)}>
+                <span className="font-medium">Week of {r.week_start}</span>
+                <Badge>{r.mode === "incremental" ? `+${hrs(r.required_minutes)}` : `target ${hrs(r.required_minutes)}`}</Badge>
+                {r.urgency === "urgent" && <Badge tone="danger">Urgent</Badge>}
+                <StatusBadge status={r.status} />
+                <span className="ml-auto text-xs text-muted">allocated {hrs(r.project_allocated_minutes)} · pending {hrs(r.pending_minutes)} · remaining {hrs(r.remaining_minutes)}</span>
+              </button>
+              {open === r.id && <RequestDetail id={r.id} projectId={projectId} />}
+            </Card>
+          ))}
+      </div>
+    </div>
+  );
+}
+
+function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
+  const qc = useQueryClient();
+  const q = useQuery({ queryKey: ["staffing-request", id], queryFn: () => api<Detail>(`/ops/staffing-requests/${id}`), refetchInterval: 5000 });
+  const [hours, setHours] = useState<Record<string, string>>({});
+  const refresh = () => { qc.invalidateQueries({ queryKey: ["staffing-request", id] }); qc.invalidateQueries({ queryKey: ["staffing", projectId] }); };
+  const offer = useMutation({
+    mutationFn: (b: { expert_id: string; hours: number }) => post(`/ops/staffing-requests/${id}/offers`, b),
+    onSuccess: () => { refresh(); toast.success("Offer sent; capacity reserved until it's answered or expires"); },
+    onError: err,
+  });
+  const close = useMutation({ mutationFn: (status: string) => post(`/ops/staffing-requests/${id}/status`, { status }), onSuccess: refresh, onError: err });
+  if (!q.data) return <Spinner />;
+  const d = q.data;
+  const isOpen = ["open", "partially_filled"].includes(d.status);
+  return (
+    <div className="space-y-4 border-t border-border pt-3">
+      {d.notes && <p className="text-sm">{d.notes}</p>}
+      {d.offers.length > 0 && <div className="text-sm"><p className="text-xs font-semibold uppercase text-muted">Offers</p>{d.offers.map((o) => <p key={o.id}>{o.name}: {hrs(o.minutes)} <StatusBadge status={o.status} /></p>)}</div>}
+      <div>
+        <p className="mb-2 text-xs font-semibold uppercase text-muted">Current team</p>
+        {d.team.length === 0 ? <p className="text-sm text-muted">No assigned members.</p> : d.team.map((c) => (
+          <div key={c.expert_id} className="mb-2 rounded-lg border border-border p-3" data-testid="staffing-team-row">
+            <div className="mb-2 flex flex-wrap items-center gap-2"><span className="font-medium">{c.name}</span><Badge tone={c.capacity.confirmed ? "success" : "warning"}>{sourceLabel(c.capacity.source)}</Badge>
+              {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</div>
+            <Breakdown c={c.capacity} />
+            {isOpen && (
+              <div className="mt-2 flex items-center gap-2">
+                <Input type="number" min={0.5} step={0.5} className="w-24" placeholder="hours" value={hours[c.expert_id] ?? ""} onChange={(e) => setHours({ ...hours, [c.expert_id]: e.target.value })} />
+                <Button size="sm" disabled={!hours[c.expert_id]} loading={offer.isPending} onClick={() => offer.mutate({ expert_id: c.expert_id, hours: Number(hours[c.expert_id]) })}>Offer extra hours</Button>
+                {!c.offerable && <span className="text-xs text-muted">{c.capacity.confirmed ? "No spare hours" : "Availability not confirmed: no spare assumed"}</span>}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+      <div>
+        <p className="mb-2 text-xs font-semibold uppercase text-muted">Pool experts with confirmed spare hours</p>
+        {d.pool.length === 0 ? <p className="text-sm text-muted">None for this week.</p> : (
+          <ul className="space-y-1 text-sm">{d.pool.map((c) => <li key={c.expert_id} className="flex flex-wrap items-center gap-2"><span className="font-medium">{c.name}</span> spare {hrs(c.capacity.spare_minutes)} {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</li>)}</ul>
+        )}
+        <p className="mt-1 text-xs text-muted">New engagements go through Ranked matches and an invitation, so vetting and contract checks still apply.</p>
+      </div>
+      {isOpen && <div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => close.mutate("closed")}>Close request</Button><Button size="sm" variant="ghost" onClick={() => close.mutate("cancelled")}>Cancel</Button></div>}
+    </div>
+  );
+}

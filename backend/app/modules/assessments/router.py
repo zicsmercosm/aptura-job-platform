@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.core.db import get_db
-from app.core.errors import forbidden, not_found
+from app.core.errors import not_found
 from app.core.security import current_user, require_expert, require_ops
 from app.integrations.storage import get_storage
 from app.modules.assessments import authoring, service
@@ -17,7 +17,6 @@ from app.modules.assessments.models import (AssessmentAttempt, AssessmentDefinit
 from app.modules.assessments.schemas import (AssessmentIn, AssessmentOut, GenerateIn, GrantIn, PilotFeedbackIn, PilotInviteIn,
                                              ReviewIn, StartIn, SubmitIn, VersionIn, VersionSummary)
 from app.modules.compliance.notices import policy_text
-from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile

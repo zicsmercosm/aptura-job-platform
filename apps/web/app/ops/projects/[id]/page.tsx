@@ -4,6 +4,7 @@ import Link from "next/link";
 import { use, useState } from "react";
 import { toast } from "sonner";
 import { ReasonModal } from "@/components/reason-modal";
+import { StaffingPanel } from "@/components/staffing-panel";
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Modal, PageHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, type Blocker } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -36,7 +37,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
   const { id } = use(params);
   const qc = useQueryClient();
   const project = useQuery({ queryKey: ["project", id], queryFn: () => api<Project>(`/ops/projects/${id}`), refetchInterval: 4000 });
-  const [tab, setTab] = useState<"team" | "matches">("team");
+  const [tab, setTab] = useState<"team" | "matches" | "staffing">("team");
   const status = useMutation({
     mutationFn: (s: string) => post<Project>(`/ops/projects/${id}/status`, { status: s }),
     onSuccess: (p) => qc.setQueryData(["project", id], p),
@@ -62,13 +63,13 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
       </Card>
 
       <div className="mb-4 flex gap-1 border-b border-border">
-        {(["team", "matches"] as const).map((t) => (
+        {(["team", "matches", "staffing"] as const).map((t) => (
           <button key={t} onClick={() => setTab(t)} className={`-mb-px border-b-2 px-4 py-2 text-sm font-medium ${tab === t ? "border-primary text-primary" : "border-transparent text-muted hover:text-foreground"}`}>
-            {t === "team" ? `Team (${active.length})` : "Ranked matches"}
+            {t === "team" ? `Team (${active.length})` : t === "matches" ? "Ranked matches" : "Staffing"}
           </button>
         ))}
       </div>
-      {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : <MatchList p={p} />}
+      {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : tab === "matches" ? <MatchList p={p} /> : <StaffingPanel projectId={p.id} />}
     </>
   );
 }

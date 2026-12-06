@@ -1,6 +1,7 @@
 "use client";
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
+import { AvailabilityCard, ProfileRefreshCard, StaffingOffers } from "@/components/availability";
 import { Card, LinkButton, PageHeader, Spinner, StatusBadge } from "@/components/ui";
 import { useMe } from "@/lib/auth";
 import { useApplications, useMyProjects, useOnboarding, useProfile } from "@/lib/expert-queries";
@@ -43,6 +44,7 @@ export default function ExpertHome() {
   return (
     <div className="space-y-8">
       <PageHeader title={`Hi ${me?.full_name.split(" ")[0] ?? ""}`} subtitle="Here's what needs your attention." />
+      {p.profile_confirmed_at && <div className="space-y-3"><AvailabilityCard /><StaffingOffers /><ProfileRefreshCard /></div>}
       <section aria-labelledby="todo">
         <h2 id="todo" className="mb-3 text-sm font-semibold uppercase tracking-wide text-muted">Next steps</h2>
         {actions.length === 0 ? (

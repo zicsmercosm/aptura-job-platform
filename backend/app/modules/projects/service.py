@@ -274,6 +274,9 @@ def end_membership(db: Session, membership_id: uuid.UUID, action: str, reason: s
     m.ended_at, m.end_reason = clock.now(), reason
     if target == "completed":
         m.ops_rating = rating
+    from app.modules.workforce.service import release_membership
+
+    release_membership(db, m, reason)
     expert = db.get(ExpertProfile, m.expert_id)
     notify(db, expert.user_id, "membership_ended", f"{m.project.name}: {'removed from project' if target == 'removed' else 'project completed'}",
            "", "/expert/projects")
