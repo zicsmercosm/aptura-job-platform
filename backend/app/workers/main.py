@@ -7,7 +7,7 @@ import logging
 import time
 import traceback
 import uuid
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from sqlalchemy import select
 
@@ -20,34 +20,100 @@ from app.workers.handlers import HANDLERS
 
 log = logging.getLogger("worker")
 MAX_ATTEMPTS = 5
+# Status flow: pending -> dispatched (claimed, or published to SQS) -> running (a handler holds the lease) -> done/failed.
+# A 'running' event older than this is assumed to have crashed its worker and is charged an attempt; a 'dispatched'
+# event older than this was never picked up (lost message, queue outage) and is re-queued without charge.
+STALE_AFTER = timedelta(minutes=30)
+RELEASE_BACKOFF = timedelta(seconds=30)  # before retrying an event whose lease could not be taken
 
 
-def _process(event_id: uuid.UUID, topic: str, payload: dict) -> None:
+def _start_lease(event_id: uuid.UUID) -> int | None:
+    """Take ownership of one delivery. Returns the lease token (the attempt number at lease time), or None if
+    this delivery must not run: no outbox row (e.g. after a reset), already processed, or another delivery
+    already holds the lease (a duplicate SQS message) or the event was taken back by stale recovery."""
     with SessionLocal() as db:
-        if db.get(ProcessedEvent, event_id):
-            return
-        HANDLERS[topic](db, payload)
-        db.add(ProcessedEvent(event_id=event_id))
-        ev = db.get(OutboxEvent, event_id)
-        if ev:
-            ev.status = "done"
+        # skip_locked: if a handler holds the row, this delivery is a duplicate; drop it at once instead of
+        # waiting behind a slow AI call (and stalling the rest of this consumer's batch).
+        ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
+        if ev is None:
+            log.info("ignoring delivery %s: no outbox row (e.g. after a reset) or another delivery holds it", event_id)
+            return None
+        if ev.status != "dispatched" or db.get(ProcessedEvent, event_id):
+            log.info("skipping delivery %s: event is %s", event_id, ev.status)
+            return None
+        ev.status, ev.available_at = "running", clock.now()
+        token = ev.attempts
         db.commit()
+        return token
 
 
-def _record_failure(event_id: uuid.UUID, error: str) -> None:
+def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
+    """Run one delivery under a lease; a failure is recorded only against the lease this delivery holds."""
+    token = _start_lease(event_id)
+    if token is None:
+        return
+    handler_started = False
+    try:
+        with SessionLocal() as db:
+            # Hold the outbox row lock for the whole handler transaction. Every path that touches an event locks
+            # the outbox row before any domain row, so the stale sweep and a live handler can't deadlock; the
+            # sweep skips locked rows, so a handler that is still alive is never reclaimed under it.
+            # Blocking lock (not skip_locked): the only other holder can be a duplicate's brief lease check,
+            # and skipping here would leave our own lease unprocessed.
+            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update()
+                           .execution_options(populate_existing=True))
+            if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
+                log.warning("discarding delivery of %s: lease superseded", event_id)
+                return
+            handler_started = True
+            HANDLERS[topic](db, payload)
+            db.add(ProcessedEvent(event_id=event_id))
+            ev.status = "done"
+            db.commit()
+    except Exception:
+        if not handler_started:  # infrastructure failure before the handler ran: not the event's fault
+            log.exception("delivery %s failed before its handler ran; releasing the lease uncharged", event_id)
+            _release_lease(event_id, token)
+            return
+        log.exception("handler failed for %s", topic)
+        _record_failure(event_id, token, traceback.format_exc())
+
+
+def _release_lease(event_id: uuid.UUID, token: int) -> None:
+    """Return a lease whose handler never started to pending after a backoff, without charging an attempt.
+    Only the matching lease is released; if this fails too, the stale sweep reclaims the row."""
+    try:
+        with SessionLocal() as db:
+            ev = get_locked(db, OutboxEvent, event_id)
+            if ev is not None and ev.status == "running" and ev.attempts == token and not db.get(ProcessedEvent, event_id):
+                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
+                db.commit()
+    except Exception:
+        log.exception("could not release the lease on %s; the stale sweep will reclaim it", event_id)
+
+
+def _record_failure(event_id: uuid.UUID, token: int, error: str) -> None:
     with SessionLocal() as db:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None:
             return
-        ev.attempts += 1
-        ev.last_error = error[-2000:]
-        if ev.attempts >= MAX_ATTEMPTS:
-            ev.status = "failed"  # dead-lettered: visible on the ops dashboard
-            _mark_domain_failure(db, ev)
-        else:
-            ev.status = "pending"
-            ev.available_at = clock.now() + timedelta(seconds=5 * 2 ** ev.attempts)
+        # Checked under the row lock: only the delivery holding the current lease records its failure. Stale
+        # recovery or a newer lease changes status/attempts, so a superseded delivery's failure is dropped.
+        if ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
+            return
+        _charge_attempt(db, ev, error)
         db.commit()
+
+
+def _charge_attempt(db, ev: OutboxEvent, error: str) -> None:
+    ev.attempts += 1
+    ev.last_error = error[-2000:]
+    if ev.attempts >= MAX_ATTEMPTS:
+        ev.status = "failed"  # dead-lettered: visible on the ops dashboard
+        _mark_domain_failure(db, ev)
+    else:
+        ev.status = "pending"
+        ev.available_at = clock.now() + timedelta(seconds=5 * 2 ** ev.attempts)
 
 
 def _mark_domain_failure(db, ev: OutboxEvent) -> None:
@@ -74,16 +140,35 @@ def run_db_once(batch: int = 10) -> int:
             .order_by(OutboxEvent.created_at).limit(batch).with_for_update(skip_locked=True)
         ).all()
         claimed = [(e.id, e.topic, e.payload) for e in rows]
+        claimed_at = clock.now()
         for e in rows:
-            e.status = "dispatched"
+            e.status, e.available_at = "dispatched", claimed_at
         db.commit()
+    processed = 0
     for event_id, topic, payload in claimed:
         try:
-            _process(event_id, topic, payload)
-        except Exception:
-            log.exception("handler failed for %s", topic)
-            _record_failure(event_id, traceback.format_exc())
-    return len(claimed)
+            _deliver(event_id, topic, payload)
+            processed += 1
+        except Exception:  # e.g. a DB error taking the lease: don't strand the rest of the batch
+            log.exception("delivery %s failed outside its handler; continuing with the batch", event_id)
+            _release_unstarted(event_id, claimed_at)
+    # Events that could not be delivered are not counted, so a drain loop stops instead of spinning on them.
+    return processed
+
+
+def _release_unstarted(event_id: uuid.UUID, claimed_at: datetime) -> None:
+    """Best effort: hand a claimed event that never got its lease back to polling, free of charge but after a
+    backoff, so a persistent failure isn't retried in a tight loop. Only our own claim is released: a row the
+    stale sweep requeued and another worker re-claimed carries a different claim time.
+    If this fails too, the stale sweep requeues it (dispatched rows are requeued without an attempt)."""
+    try:
+        with SessionLocal() as db:
+            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
+            if ev is not None and ev.status == "dispatched" and ev.available_at == claimed_at:
+                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
+                db.commit()
+    except Exception:
+        log.exception("could not release %s; the stale sweep will requeue it", event_id)
 
 
 def dispatch_to_sqs_once(batch: int = 50) -> int:
@@ -95,9 +180,47 @@ def dispatch_to_sqs_once(batch: int = 50) -> int:
             select(OutboxEvent).where(OutboxEvent.status == "pending", OutboxEvent.available_at <= clock.now())
             .limit(batch).with_for_update(skip_locked=True)
         ).all()
+        now = clock.now()
+        batch_rows = [(e.id, e.topic, e.payload) for e in rows]
         for e in rows:
-            q.publish(str(e.id), e.topic, e.payload)
-            e.status = "dispatched"
+            e.status, e.available_at = "dispatched", now
+        db.commit()  # before publishing, so a consumer never sees a message whose row still reads 'pending'
+    for event_id, topic, payload in batch_rows:
+        try:
+            q.publish(str(event_id), topic, payload)
+        except Exception:
+            log.exception("publish failed for %s; returning it to pending", event_id)
+            with SessionLocal() as db:
+                ev = get_locked(db, OutboxEvent, event_id)
+                # Only undo this dispatch: a newer dispatch (after stale recovery) has a later available_at.
+                if ev is not None and ev.status == "dispatched" and ev.available_at == now:
+                    ev.status = "pending"
+                db.commit()
+    return len(batch_rows)
+
+
+def requeue_stale_once() -> int:
+    """Recover events whose delivery was lost.
+    - 'running' past STALE_AFTER: the handler's worker died mid-run. Charge an attempt, so a job that keeps
+      killing its worker still ends in 'failed' after MAX_ATTEMPTS instead of looping.
+    - 'dispatched' past STALE_AFTER: no handler ever started (lost message, queue outage). Re-queue without
+      charging, so queue delays alone never use up the retry budget.
+    A late duplicate is harmless: the processed_events marker makes it a no-op."""
+    with SessionLocal() as db:
+        rows = db.scalars(
+            select(OutboxEvent).where(OutboxEvent.status.in_(("dispatched", "running")),
+                                      OutboxEvent.available_at <= clock.now() - STALE_AFTER)
+            .with_for_update(skip_locked=True)
+        ).all()
+        for e in rows:
+            if db.get(ProcessedEvent, e.id):
+                e.status = "done"
+            elif e.status == "running":
+                log.warning("handler for %s (%s) did not finish; charging attempt %d", e.id, e.topic, e.attempts + 1)
+                _charge_attempt(db, e, f"Handler did not finish within {STALE_AFTER}; worker presumed lost.")
+            else:
+                log.warning("re-queueing undelivered event %s (%s)", e.id, e.topic)
+                e.status, e.available_at = "pending", clock.now()
         db.commit()
         return len(rows)
 
@@ -108,13 +231,8 @@ def consume_sqs_once() -> int:
     q = get_queue()
     msgs = q.receive(wait_seconds=2)
     for m in msgs:
-        try:
-            _process(uuid.UUID(m.event_id), m.topic, m.payload)
-            q.ack(m)
-        except Exception:
-            log.exception("handler failed for %s", m.topic)
-            _record_failure(uuid.UUID(m.event_id), traceback.format_exc())
-            q.ack(m)  # retry is driven by the outbox row's backoff, not SQS redelivery
+        _deliver(uuid.UUID(m.event_id), m.topic, m.payload)
+        q.ack(m)  # retry is driven by the outbox row's backoff, not SQS redelivery
     return len(msgs)
 
 
@@ -124,6 +242,7 @@ def main() -> None:
     log.info("worker started (queue_backend=%s, ai_provider=%s)", backend, get_settings().ai_provider)
     while True:
         try:
+            requeue_stale_once()
             if backend == "sqs":
                 n = dispatch_to_sqs_once() + consume_sqs_once()
             else:

@@ -1,0 +1,83 @@
+# Local stack that mirrors the AWS shape: Postgres+pgvector (RDS), MinIO (S3), ElasticMQ (SQS),
+# API + worker (ECS services) and the web app. `docker compose up --build`, then open http://localhost:3000
+name: aptura
+
+# Host ports bind to 127.0.0.1 only: the demo credentials below must not be reachable from the network.
+x-backend-env: &backend-env
+  ENVIRONMENT: local
+  DATABASE_URL: postgresql+psycopg://app:app@db:5432/expert_sourcing
+  SECRET_KEY: ${SECRET_KEY:-dev-only-change-me}
+  STORAGE_BACKEND: s3
+  S3_BUCKET: expert-sourcing
+  S3_ENDPOINT_URL: http://minio:9000
+  S3_ACCESS_KEY_ID: minioadmin
+  S3_SECRET_ACCESS_KEY: minioadmin
+  S3_SERVER_SIDE_ENCRYPTION: ""      # local MinIO has no KMS; real S3 keeps the AES256 default
+  QUEUE_BACKEND: ${QUEUE_BACKEND:-sqs}
+  SQS_QUEUE_URL: http://elasticmq:9324/000000000000/expert-sourcing-events
+  SQS_ENDPOINT_URL: http://elasticmq:9324
+  SQS_DLQ_URL: http://elasticmq:9324/000000000000/expert-sourcing-events-dlq
+  SQS_ACCESS_KEY_ID: local             # ElasticMQ gets its own dummy keys, never the Bedrock identity
+  SQS_SECRET_ACCESS_KEY: local
+  AWS_REGION: ${AWS_REGION:-eu-west-2}
+  # Used only by Bedrock (AI_PROVIDER=bedrock); MinIO and ElasticMQ have their own keys above.
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
+  AI_PROVIDER: ${AI_PROVIDER:-fixture}
+  CV_PARSER_MODEL: ${CV_PARSER_MODEL:-eu.anthropic.claude-haiku-5-5}
+  GRADING_MODEL: ${GRADING_MODEL:-eu.anthropic.claude-haiku-5-5}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-amazon.titan-embed-text-v2:0}
+
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: expert_sourcing }
+    ports: ["127.0.0.1:5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U app -d expert_sourcing"], interval: 3s, retries: 20 }
+
+  minio:
+    image: minio/minio:latest
+    command: server /data --console-address ":9001"
+    environment: { MINIO_ROOT_USER: minioadmin, MINIO_ROOT_PASSWORD: minioadmin }
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
+    volumes: [miniodata:/data]
+    healthcheck: { test: ["CMD", "mc", "ready", "local"], interval: 3s, retries: 20 }
+
+  minio-init:
+    image: minio/mc:latest
+    depends_on: { minio: { condition: service_healthy } }
+    entrypoint: ["sh", "-c", "mc alias set local http://minio:9000 minioadmin minioadmin && mc mb --ignore-existing local/expert-sourcing"]
+
+  elasticmq:
+    image: softwaremill/elasticmq-native:latest
+    ports: ["127.0.0.1:9324:9324"]
+    volumes: ["./infra/elasticmq.conf:/opt/elasticmq.conf:ro", "elasticmq-data:/data"]
+
+  api:
+    build: ./backend
+    environment:
+      <<: *backend-env
+      SEED_DEMO: "1"                   # creates demo accounts on first start; never set this outside a demo
+    ports: ["127.0.0.1:8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+      minio-init: { condition: service_completed_successfully }
+      elasticmq: { condition: service_started }
+    healthcheck: { test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"], interval: 5s, retries: 40, start_period: 10s }
+
+  worker:
+    build: ./backend
+    command: ["python", "-m", "app.workers.main"]
+    environment: *backend-env
+    depends_on: { api: { condition: service_healthy } }
+
+  web:
+    build: { context: ./apps/web, args: { API_URL: "http://api:8000" } }
+    ports: ["127.0.0.1:3000:3000"]
+    depends_on: { api: { condition: service_healthy } }
+
+volumes:
+  pgdata:
+  miniodata:
+  elasticmq-data:

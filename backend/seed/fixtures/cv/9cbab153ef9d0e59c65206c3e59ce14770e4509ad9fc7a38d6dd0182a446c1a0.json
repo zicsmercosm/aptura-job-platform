@@ -1,0 +1,56 @@
+{
+  "profile": {
+    "headline": "Data Scientist",
+    "summary": "Data scientist working on forecasting and experimentation.",
+    "years_experience": 4,
+    "skills": [
+      {
+        "name": "Python",
+        "evidence": "Built Python forecasting models"
+      },
+      {
+        "name": "Statistics",
+        "evidence": "statistical analysis of A/B tests"
+      },
+      {
+        "name": "SQL",
+        "evidence": "A/B tests in SQL"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Data science",
+        "evidence": "Data scientist working on forecasting"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MSc Statistics",
+        "institution": "LMU Munich",
+        "year": "2021"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Data Scientist",
+        "organisation": "Rhein Mobility (fictional)",
+        "start": "2022",
+        "end": "present",
+        "summary": "Built Python forecasting models and ran statistical analysis of A/B tests in SQL."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "mid",
+    "strengths": [
+      "Experimentation and statistics"
+    ],
+    "gaps": [
+      "No ML-for-language experience stated"
+    ],
+    "best_fit_domains": [
+      "Data science"
+    ],
+    "flags": []
+  }
+}

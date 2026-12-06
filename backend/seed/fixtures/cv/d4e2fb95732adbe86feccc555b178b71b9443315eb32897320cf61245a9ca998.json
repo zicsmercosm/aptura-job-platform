@@ -1,0 +1,48 @@
+{
+  "profile": {
+    "headline": "Junior Python Developer",
+    "summary": "Junior developer writing Python scripts and automation.",
+    "years_experience": 2,
+    "skills": [
+      {
+        "name": "Python",
+        "evidence": "Writes Python scripts"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Python Developer"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BTech Information Technology",
+        "institution": "Savitribai Phule Pune University",
+        "year": "2023"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Python Developer",
+        "organisation": "Pune Automation (fictional)",
+        "start": "2024",
+        "end": "present",
+        "summary": "Writes Python scripts for test automation."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "junior",
+    "strengths": [
+      "Test automation"
+    ],
+    "gaps": [
+      "Short work history"
+    ],
+    "best_fit_domains": [
+      "Software engineering"
+    ],
+    "flags": []
+  }
+}

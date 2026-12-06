@@ -1,0 +1,66 @@
+{
+  "profile": {
+    "headline": "Senior Financial Analyst, CFA",
+    "summary": "CFA charterholder specialising in equity valuation.",
+    "years_experience": 9,
+    "skills": [
+      {
+        "name": "Financial modelling",
+        "evidence": "Builds financial modelling"
+      },
+      {
+        "name": "Valuation",
+        "evidence": "valuation for European equities"
+      },
+      {
+        "name": "Excel",
+        "evidence": "equities in Excel"
+      },
+      {
+        "name": "IFRS",
+        "evidence": "IFRS reporting"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Finance",
+        "evidence": "CFA charterholder"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MSc Finance",
+        "institution": "Bocconi University",
+        "year": "2015"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Senior Financial Analyst",
+        "organisation": "Milano Capital (fictional)",
+        "start": "2020",
+        "end": "present",
+        "summary": "Builds financial modelling and valuation for European equities in Excel."
+      },
+      {
+        "title": "Analyst",
+        "organisation": "Banca Verde (fictional)",
+        "start": "2017",
+        "end": "2020",
+        "summary": "Credit analysis and IFRS reporting."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Equity valuation",
+      "CFA"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Finance"
+    ],
+    "flags": []
+  }
+}

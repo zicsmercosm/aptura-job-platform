@@ -1,0 +1,50 @@
+{
+  "profile": {
+    "headline": "Chartered Accountant",
+    "summary": "Chartered accountant focused on IFRS reporting.",
+    "years_experience": 5,
+    "skills": [
+      {
+        "name": "IFRS",
+        "evidence": "Prepares IFRS financial statements"
+      },
+      {
+        "name": "Accounting",
+        "evidence": "accounting for revenue"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Finance",
+        "evidence": "Chartered accountant"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BSc Accounting and Finance",
+        "institution": "University of Manchester",
+        "year": "2019"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Senior Accountant",
+        "organisation": "Thames Audit (fictional)",
+        "start": "2021",
+        "end": "present",
+        "summary": "Prepares IFRS financial statements; accounting for revenue and leases."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "mid",
+    "strengths": [
+      "IFRS reporting"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Finance"
+    ],
+    "flags": []
+  }
+}

@@ -1,0 +1,86 @@
+{
+  "profile": {
+    "headline": "Senior Python Engineer",
+    "summary": "Python engineer who has spent the last three years evaluating code written by language models.",
+    "years_experience": 9,
+    "skills": [
+      {
+        "name": "Python",
+        "evidence": "Leads code review of Python"
+      },
+      {
+        "name": "Code review",
+        "evidence": "Leads code review"
+      },
+      {
+        "name": "SQL",
+        "evidence": "Python and SQL services"
+      },
+      {
+        "name": "PyTorch",
+        "evidence": "using PyTorch models"
+      },
+      {
+        "name": "Docker",
+        "evidence": "Built Docker-based data services"
+      },
+      {
+        "name": "Go",
+        "evidence": "Go command-line tools"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Senior Python Engineer"
+      },
+      {
+        "name": "AI training data",
+        "evidence": "evaluating code written by language models"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MEng Computing",
+        "institution": "Imperial College London",
+        "year": "2015"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Senior Python Engineer",
+        "organisation": "Thamesbyte (fictional)",
+        "start": "2021",
+        "end": "present",
+        "summary": "Leads code review of Python and SQL services; built an evaluation harness for LLM-generated code using PyTorch models."
+      },
+      {
+        "title": "Software Engineer",
+        "organisation": "Kestrel Data (fictional)",
+        "start": "2017",
+        "end": "2021",
+        "summary": "Built Docker-based data services and Go command-line tools."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Evaluates LLM-generated code",
+      "Broad Python and SQL depth"
+    ],
+    "gaps": [
+      "Weekly availability not stated"
+    ],
+    "best_fit_domains": [
+      "Software engineering",
+      "AI training data"
+    ],
+    "flags": [
+      {
+        "kind": "date_overlap",
+        "detail": "Kestrel Data end year (2021) equals Thamesbyte start year; confirm the handover month"
+      }
+    ]
+  }
+}

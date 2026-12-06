@@ -1,0 +1,54 @@
+{
+  "profile": {
+    "headline": "Corporate Lawyer",
+    "summary": "Corporate lawyer advising on M&A and commercial contracts.",
+    "years_experience": 11,
+    "skills": [
+      {
+        "name": "Corporate law",
+        "evidence": "Advises on corporate law"
+      },
+      {
+        "name": "Contract law",
+        "evidence": "contract law disputes"
+      },
+      {
+        "name": "Legal drafting",
+        "evidence": "legal drafting of SPAs"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Law",
+        "evidence": "Corporate lawyer"
+      }
+    ],
+    "education": [
+      {
+        "degree": "LLB",
+        "institution": "University College Dublin",
+        "year": "2012"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Senior Associate",
+        "organisation": "Harbour & Finch LLP (fictional)",
+        "start": "2015",
+        "end": "present",
+        "summary": "Advises on corporate law transactions and contract law disputes; legal drafting of SPAs."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Transactional legal work"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Law"
+    ],
+    "flags": []
+  }
+}

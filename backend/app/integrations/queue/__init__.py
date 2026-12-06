@@ -16,11 +16,12 @@ class QueueMessage:
 
 
 class SqsQueue:
-    def __init__(self, queue_url: str, endpoint_url: str | None, region: str):
+    def __init__(self, queue_url: str, endpoint_url: str | None, region: str, access_key: str | None = None, secret_key: str | None = None):
         import boto3
 
         self.url = queue_url
-        self.client = boto3.client("sqs", endpoint_url=endpoint_url, region_name=region)
+        creds = {"aws_access_key_id": access_key, "aws_secret_access_key": secret_key} if access_key else {}
+        self.client = boto3.client("sqs", endpoint_url=endpoint_url, region_name=region, **creds)
 
     def publish(self, event_id: str, topic: str, payload: dict) -> None:
         self.client.send_message(
@@ -46,4 +47,4 @@ def get_queue() -> SqsQueue:
     s = get_settings()
     if not s.sqs_queue_url:
         raise RuntimeError("SQS_QUEUE_URL is required when QUEUE_BACKEND=sqs")
-    return SqsQueue(s.sqs_queue_url, s.sqs_endpoint_url, s.aws_region)
+    return SqsQueue(s.sqs_queue_url, s.sqs_endpoint_url, s.aws_region, s.sqs_access_key_id, s.sqs_secret_access_key)
