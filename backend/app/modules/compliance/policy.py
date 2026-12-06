@@ -371,10 +371,20 @@ def is_write_request(message: str) -> bool:
 
 # --- Onboarding and staffing ---------------------------------------------------------------------------------------
 
-def membership_findings(db: Session, membership, *, stage: str) -> list[Finding]:
-    """Project declarations at the current project policy version, plus confirmed violations (human review)."""
+def confirmed_violation_ids(db: Session, expert_id) -> list[str]:
+    """Ids of the expert's confirmed integrity violations, so an audited review names exactly what ops reviewed."""
     from app.modules.integrity.models import SubmissionSignal
 
+    return sorted(str(x) for x in db.scalars(select(SubmissionSignal.id).where(
+        SubmissionSignal.expert_id == expert_id, SubmissionSignal.status == "confirmed_violation")))
+
+
+def membership_findings(db: Session, membership, *, stage: str,
+                        reviewed_violation_ids: list[str] | None = None) -> list[Finding]:
+    """Project declarations at the current project policy version, plus confirmed violations (human review).
+
+    reviewed_violation_ids: the violations ops reviewed when giving an earlier reason (a staffing offer). A violation
+    confirmed after that review is blocked here, because the earlier reason can't stand in for reviewing it."""
     out = []
     missing = declared(db, "membership", membership.id, project_declarations(db, membership.project_id))
     for d in missing:
@@ -383,10 +393,13 @@ def membership_findings(db: Session, membership, *, stage: str) -> list[Finding]
                            "The expert confirms it when accepting the invitation (or again after a policy change)",
                            f"declarations.{d.key}"))
     if stage in ("staffing", "assignment"):
-        confirmed = db.scalar(select(SubmissionSignal.id).where(SubmissionSignal.expert_id == membership.expert_id,
-                                                                SubmissionSignal.status == "confirmed_violation").limit(1))
-        if confirmed:
-            p = PLATFORM_BY_ID["platform.human_decision"]
+        confirmed = confirmed_violation_ids(db, membership.expert_id)
+        p = PLATFORM_BY_ID["platform.human_decision"]
+        if reviewed_violation_ids is not None and set(confirmed) - set(reviewed_violation_ids):
+            out.append(Finding("confirmed_violation_not_reviewed", p.id, p.version, "blocked",
+                               "An integrity violation was confirmed after ops reviewed this expert",
+                               "Ops review the new finding and make a new offer with a reason", None))
+        elif confirmed:
             out.append(Finding("confirmed_violation_on_record", p.id, p.version, "human_review",
                                "This expert has a confirmed integrity violation on record",
                                "Review it and give a reason to proceed; it is not applied automatically", None))

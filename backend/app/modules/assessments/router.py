@@ -166,11 +166,11 @@ def download_deliverable(file_id: uuid.UUID, user: User = Depends(current_user),
     f = db.get(AttemptFile, file_id)
     if f is None:
         raise not_found("File")
-    if not user.has_role("ops", "admin"):
-        a = db.get(AssessmentAttempt, f.attempt_id)
-        owner = db.scalar(select(ExpertProfile.user_id).where(ExpertProfile.id == a.expert_id))
-        if owner != user.id:
-            raise not_found("File")
+    a = db.get(AssessmentAttempt, f.attempt_id)
+    owner = db.scalar(select(ExpertProfile.user_id).where(ExpertProfile.id == a.expert_id))
+    # Ops see an upload only once the attempt is submitted; before that it is the expert's private draft.
+    if owner != user.id and not (user.has_role("ops", "admin") and a.submitted_at is not None):
+        raise not_found("File")
     return _send(get_storage().get(f.storage_key), f.content_type, f.filename)
 
 
@@ -178,16 +178,20 @@ def download_deliverable(file_id: uuid.UUID, user: User = Depends(current_user),
 
 def _attempt_full(db: Session, a: AssessmentAttempt) -> dict:
     e = db.get(ExpertProfile, a.expert_id)
+    # An unsubmitted attempt is the expert's private draft (it can hold input a policy check refused, such as banking
+    # details): ops see its status, not its answers or uploads.
+    submitted = a.submitted_at is not None
     return {
         "id": str(a.id), "expert_id": str(e.id), "expert_name": e.full_name, "assessment": a.version.definition.name,
         "definition_id": str(a.version.definition_id), "version_id": str(a.version_id), "version": a.version.version, "attempt_no": a.attempt_no,
         "max_attempts": service.attempts_allowed(db, a.expert_id, a.version), "status": a.status, "auto_score": a.auto_score, "final_score": a.final_score,
         "passing_score": a.version.passing_score, "grading_source": a.grading_source, "grading_model": a.grading_model,
         "submitted_at": a.submitted_at.isoformat() if a.submitted_at else None, "decision_reason": a.decision_reason,
-        "questions": a.version.questions, "answers": a.answers, "breakdown": a.breakdown,
+        "questions": a.version.questions, "answers": a.answers if submitted else {}, "breakdown": a.breakdown if submitted else None,
+        "draft_private": not submitted,
         "deliverables": a.version.deliverables, "late": bool(a.deadline_at and a.submitted_at and a.submitted_at > a.deadline_at + service.GRACE),
         "files": [{**_file_out(f), "question_id": f.question_id} for f in db.scalars(
-            select(AttemptFile).where(AttemptFile.attempt_id == a.id).order_by(AttemptFile.created_at))],
+            select(AttemptFile).where(AttemptFile.attempt_id == a.id).order_by(AttemptFile.created_at))] if submitted else [],
         "reference_files": [_file_out(f) for f in authoring.reference_files(db, a.version_id)],
         "grants": [{"reason": g.reason, "at": g.created_at.isoformat()} for g in db.scalars(
             select(AttemptGrant).where(AttemptGrant.expert_id == a.expert_id, AttemptGrant.version_id == a.version_id))],

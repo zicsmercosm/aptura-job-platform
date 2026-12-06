@@ -108,7 +108,11 @@ functions only, and treats the question and all context as untrusted data.
 - **Expert's voice.** Ops share a signal with the expert, who can respond or challenge it under *Reviews of my work*.
   Only a person can record a **confirmed violation**, with a reason, and only after the expert has been shown the
   finding. Confirmed violations are separate from signals and surface at staffing as "human review required", never as
-  an automatic block. Every step is audited.
+  an automatic block. The reason ops give when making an extra-hours offer covers the violations on record at that
+  moment: if another is confirmed before the expert accepts, acceptance stops until ops review it and make a new offer.
+  Every step is audited.
+- **Drafts stay private.** Until an expert submits an attempt, its answers and uploads are their own draft: ops see the
+  attempt's status but not its content (this includes input a policy check refused, such as banking details).
 - **Follow-up questions.** Haiku may suggest neutral follow-up questions from the question prompts and the expert's own
   answers; suggestions that mention AI or copying are dropped, and ops edit them before anything is sent. Haiku is not
   used as an authorship classifier.

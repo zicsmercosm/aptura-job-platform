@@ -139,7 +139,7 @@ def main() -> None:
         fu = ops.post(f"/ops/integrity/attempt/{queued[0]['id']}/followups/suggest")
         checks["followups_provider"] = fu["provider"]
         checks["followups_count"] = len(fu["questions"])
-        checks["followups_avoid_accusation"] = not any(re.search(r"\b(ai|copied|cheat)", q, re.I) for q in fu["questions"])
+        checks["followups_avoid_accusation"] = not any(re.search(r"\bai\b|\b(copied|cheat)", q, re.I) for q in fu["questions"])
 
         # compliance_assistant: ops ask about the policies that apply to this attempt
         oa = ops.post("/ops/assistant", {"message": "Which declarations did this expert have to make, and may they use AI tools?",

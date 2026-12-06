@@ -6,32 +6,46 @@ export type DraftSaveState = { savedAt: string | null; saving: boolean; error: u
 
 /**
  * Server-side draft autosave. Saves `value` a moment after it changes, but only once `dirty` is true (a user edit, or a
- * local copy known to be newer than the server's), so restoring a draft never writes it back over a newer one.
+ * local copy holding edits the server hasn't acknowledged), so restoring a draft never writes it back over a newer one.
  * At most one save is in flight; edits made meanwhile are sent after it finishes, so an older snapshot can never
- * arrive last. A failed save is reported (and kept for retry) instead of being swallowed.
+ * arrive last. A failed save is reported (and kept for retry) instead of being swallowed. Once the editor unmounts,
+ * a late response never starts another save: unsent edits stay with the caller's local copy for recovery.
+ * `onSaved` is told which snapshot the server acknowledged, so the caller can track what is still unsaved.
  */
 export function useDraftSave<T>(url: string, value: T, enabled: boolean, dirty: boolean, initialSavedAt: string | null,
-                                delay = 1500): DraftSaveState {
+                                delay = 1500, onSaved?: (snapshot: T, savedAt: string) => void): DraftSaveState {
   const [savedAt, setSavedAt] = useState<string | null>(initialSavedAt);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const latest = useRef(value);
   const inFlight = useRef(false);
   const pending = useRef(false);
+  const alive = useRef(true);
+  const saved = useRef(onSaved);
   latest.current = value;
+  saved.current = onSaved;
   useEffect(() => setSavedAt(initialSavedAt), [initialSavedAt]);
+  useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, [url]);
 
   const flush = useCallback(() => {
+    if (!alive.current) return;
     if (inFlight.current) { pending.current = true; return; }
     inFlight.current = true;
     pending.current = false;
     setSaving(true);
     const snapshot = latest.current;
     put<{ draft_saved_at: string }>(url, { answers: snapshot })
-      .then((r) => { setSavedAt(r.draft_saved_at); setError(null); })
-      .catch((e) => setError(e))
+      .then((r) => {
+        if (!alive.current) return;
+        setSavedAt(r.draft_saved_at); setError(null); saved.current?.(snapshot, r.draft_saved_at);
+      })
+      .catch((e) => { if (alive.current) setError(e); })
       .finally(() => {
         inFlight.current = false;
+        if (!alive.current) return;  // an abandoned editor never sends again
         setSaving(false);
         if (pending.current || latest.current !== snapshot) flush();
       });

@@ -171,7 +171,8 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
            f"{minutes / 60:g}h in the week of {r.week_start}. Accept or decline before {expires:%a %d %b %H:%M} UTC.", "/expert")
     audit.record(db, actor_id=actor.id, entity_type="allocation_reservation", entity_id=res.id, expert_id=expert_id,
                  action="staffing_offer_made", reason=(review_reason or "").strip() or None if reviewed else None,
-                 meta={"request_id": str(r.id), "minutes": minutes, "compliance_findings": [f["code"] for f in reviewed]})
+                 meta={"request_id": str(r.id), "minutes": minutes, "compliance_findings": [f["code"] for f in reviewed],
+                       "reviewed_violation_ids": cp.confirmed_violation_ids(db, expert_id)})
     return res
 
 
@@ -214,10 +215,14 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         from app.modules.audit.models import AuditEvent
         from app.modules.compliance import policy as cp
 
-        offer_reason = db.scalar(select(AuditEvent.reason).where(AuditEvent.entity_type == "allocation_reservation",
-                                                                 AuditEvent.entity_id == res.id,
-                                                                 AuditEvent.action == "staffing_offer_made").limit(1))
-        cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing")), override_reason=offer_reason,
+        offer = db.execute(select(AuditEvent.reason, AuditEvent.meta).where(AuditEvent.entity_type == "allocation_reservation",
+                                                                          AuditEvent.entity_id == res.id,
+                                                                          AuditEvent.action == "staffing_offer_made").limit(1)).first()
+        offer_reason, offer_meta = (offer[0], offer[1] or {}) if offer else (None, {})
+        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance.
+        cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing",
+                                                      reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or [])),
+                   override_reason=offer_reason,
                    message="This offer needs a compliance check before it can be accepted. Contact the ops team.")
         res.status = "accepted"
         db.add(WeeklyAllocation(membership_id=m.id, expert_id=expert.id, project_id=r.project_id, week_start=res.week_start,

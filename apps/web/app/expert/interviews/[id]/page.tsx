@@ -26,7 +26,8 @@ function QuestionCard({ s, q, i, editable, onBusy }: { s: S; q: S["questions"][n
     mutationFn: (f: File) => { const fd = new FormData(); fd.append("file", f); return api<S>(`/me/interviews/${s.id}/answers/${q.id}/audio`, { method: "POST", form: fd }); },
     onSuccess: (v) => { set(v); toast.success("Recording saved"); }, onError: (e) => toast.error((e as Error).message),
   });
-  const busy = recording || saveText.isPending || upload.isPending;
+  const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
+  const busy = recording || acquiringMic || saveText.isPending || upload.isPending;
   useEffect(() => onBusy(q.id, busy), [q.id, busy, onBusy]);
   const releaseMic = () => {
     if (timer.current) clearTimeout(timer.current);
@@ -49,8 +50,15 @@ function QuestionCard({ s, q, i, editable, onBusy }: { s: S; q: S["questions"][n
     if (recording) { rec.current?.stop(); return; }
     if (acquiring.current) return;  // one microphone request at a time
     acquiring.current = true;
+    setAcquiringMic(true);
     try {
       const own = await navigator.mediaDevices.getUserMedia({ audio: true });
+      // The grant may arrive after the page was left or the interview stopped being editable: release it at once.
+      const live = qc.getQueryData<S>(["interview", s.id]);
+      if (tearingDown.current || (live && live.status !== "in_progress")) {
+        own.getTracks().forEach((t) => t.stop());
+        return;
+      }
       stream.current = own;
       const r = new MediaRecorder(own, { mimeType: "audio/webm" });
       const chunks: Blob[] = [];
@@ -72,6 +80,7 @@ function QuestionCard({ s, q, i, editable, onBusy }: { s: S; q: S["questions"][n
       toast.error("Microphone not available. You can type your answer or upload a recording instead.");
     } finally {
       acquiring.current = false;
+      if (!tearingDown.current) setAcquiringMic(false);
     }
   }
   return (

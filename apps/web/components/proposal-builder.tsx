@@ -95,13 +95,13 @@ function FormEditor({ projectId, form, onDone }: { projectId: string; form: Prop
       <div className="space-y-3">
         <h3 className="font-semibold">Steps</h3>
         {b.sections.map((s, i) => (
-          <div key={i} className="space-y-2 rounded-xl border border-border p-3">
+          <div key={s.id} className="space-y-2 rounded-xl border border-border p-3">
             <div className="flex gap-2">
               <Input aria-label="Step title" value={s.title} onChange={(e) => setSection(i, { ...s, title: e.target.value })} />
               <Button variant="ghost" size="sm" disabled={b.sections.length === 1} onClick={() => setB({ ...b, sections: b.sections.filter((_, j) => j !== i) })}>Remove step</Button>
             </div>
             {s.fields.map((f, k) => (
-              <FieldEditor key={k} f={f} onChange={(nf) => setSection(i, { ...s, fields: s.fields.map((x, j) => (j === k ? nf : x)) })}
+              <FieldEditor key={f.id} f={f} onChange={(nf) => setSection(i, { ...s, fields: s.fields.map((x, j) => (j === k ? nf : x)) })}
                 onRemove={() => setSection(i, { ...s, fields: s.fields.filter((_, j) => j !== k) })} />
             ))}
             <Button variant="secondary" size="sm" onClick={() => setSection(i, { ...s, fields: [...s.fields, { id: newFieldId(), type: "short_text", label: "New question" }] })}>Add question</Button>

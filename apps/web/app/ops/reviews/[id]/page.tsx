@@ -18,6 +18,7 @@ type Attempt = {
   grading_model: string | null; submitted_at: string | null; decision_reason: string | null;
   questions: Q[]; answers: Record<string, string | string[] | number>; breakdown: B[] | null;
   definition_id: string; version_id: string; late: boolean; files: F[]; reference_files: F[]; grants: { reason: string; at: string }[];
+  draft_private?: boolean;
 };
 
 const API = "/api/v1";
@@ -63,6 +64,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-4">
+          {a.draft_private && <Card><p className="text-sm text-muted">This attempt hasn&apos;t been submitted. Its answers and uploads are the expert&apos;s private draft and are shown once they submit.</p></Card>}
           {a.questions.map((q, i) => {
             const b = byQ[q.id];
             const ans = a.answers?.[q.id];

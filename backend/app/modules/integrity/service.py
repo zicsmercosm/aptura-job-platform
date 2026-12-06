@@ -7,7 +7,7 @@ import re
 import uuid
 
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import String, cast, select
 from sqlalchemy.orm import Session
 
 from app.core import clock
@@ -84,9 +84,12 @@ def check_attempt(db: Session, attempt) -> None:
 
     files = [f for f in db.scalars(select(AttemptFile).where(AttemptFile.attempt_id == attempt.id)).all() if selected(attempt, f)]
     for f in files:
+        # The "selected by its answer" condition is in the query, so abandoned uploads can't fill the limit.
         candidates = db.execute(select(AttemptFile, AssessmentAttempt).join(AssessmentAttempt, AssessmentAttempt.id == AttemptFile.attempt_id)
                                 .where(AttemptFile.sha256 == f.sha256, AssessmentAttempt.expert_id != attempt.expert_id,
-                                       AssessmentAttempt.submitted_at.is_not(None)).limit(50)).all()
+                                       AssessmentAttempt.submitted_at.is_not(None),
+                                       AssessmentAttempt.answers[AttemptFile.question_id].astext == cast(AttemptFile.id, String))
+                                .limit(50)).all()
         dup = next(((of, oa) for of, oa in candidates if selected(oa, of)), None)
         if dup:
             _add(db, "attempt", attempt.id, attempt.expert_id, "duplicate_file", "rule",

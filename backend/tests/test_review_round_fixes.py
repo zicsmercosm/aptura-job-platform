@@ -7,6 +7,7 @@ from app.modules.earnings.service import hours_unverified
 from tests.conftest import make_expert
 from tests.test_compliance_integrity import API, LONG, _published_form
 from tests.test_journey import QUIZ, profile_body
+from tests.test_workforce import wed  # noqa: F401, F811  (fixture)
 
 
 def test_draft_save_keeps_stored_rules_and_declarations(ops):
@@ -102,3 +103,64 @@ def test_support_request_keeps_the_assessment_requirement(expert):
         "category": "assessment_adjustment", "message": "I need extra time for the assessment, please.",
         "context": {"assessment_requirement_id": "abc"}})
     assert r["context"].get("requirement_id") == "abc"
+
+
+def test_submit_accepts_every_aggregated_declaration_key():
+    from app.modules.assessments.schemas import SubmitIn
+
+    # platform + assessment + three projects with five declarations each is more than 20 keys
+    keys = [f"project:{i}@1#d{k}" for i in range(3) for k in range(5)] + [f"assessment:x@1#d{k}" for k in range(7)]
+    assert len(SubmitIn(answers={}, declarations=keys).declarations) == 22
+
+
+def test_followup_check_allows_words_that_start_with_ai():
+    import re
+
+    pattern = r"\bai\b|\b(copied|cheat)"
+    assert not re.search(pattern, "What did you aim to achieve with the None sentinel?", re.I)
+    assert re.search(pattern, "Did you use AI here?", re.I) and re.search(pattern, "Was this copied?", re.I)
+
+
+def test_ops_cannot_read_an_unsubmitted_attempt_draft(ops):
+    from tests.test_compliance_integrity import PDF, PRACTICAL, confirmed_expert, job_with
+
+    e, _ = confirmed_expert("dee@test.dev", "Dee Draft")
+    a = ops.ok("POST", f"{API}/ops/assessments", 201, json=PRACTICAL)
+    job = job_with(ops, a["latest"]["id"], "Deck draft")
+    req = e.ok("POST", f"{API}/jobs/{job['id']}/apply", 201, json={})["steps"][0]["requirement_id"]
+    att = e.ok("POST", f"{API}/assessment-requirements/{req}/start", json={"acknowledge_policy": True})
+    f = e.ok("POST", f"{API}/me/attempts/{att['id']}/files", 201, data={"question_id": "q3"}, files={"file": ("deck.pdf", PDF, "application/pdf")})
+    e.ok("PUT", f"{API}/me/attempts/{att['id']}/draft", json={"answers": {"q1": "3", "q3": f["id"]}})
+    seen = ops.ok("GET", f"{API}/ops/attempts/{att['id']}")
+    assert seen["answers"] == {} and seen["files"] == [] and seen["draft_private"] is True
+    assert ops.get(f"{API}/attempt-files/{f['id']}/download").status_code == 404
+    assert e.get(f"{API}/attempt-files/{f['id']}/download").status_code == 200
+
+
+def test_offer_reason_does_not_cover_a_violation_confirmed_later(wed):  # noqa: F811
+    from app.core.db import SessionLocal
+    from app.modules.integrity.models import SubmissionSignal
+    from tests.test_workforce import NEXT, assign, login_ops, ready_expert
+
+    def confirm_violation(eid):
+        import uuid
+
+        eid = uuid.UUID(eid)
+        with SessionLocal() as db:
+            db.add(SubmissionSignal(subject_type="attempt", subject_id=eid, expert_id=eid, kind="duplicate_file", source="rule",
+                                    summary="test", details={}, status="confirmed_violation"))
+            db.commit()
+
+    ops_ = login_ops()
+    p = ops_.ok("POST", f"{API}/ops/projects", 201, json={"name": "Reviewed project", "capacity": 5})
+    e, eid = ready_expert(ops_, "v@test.dev", "Vee Reviewed")
+    assign(ops_, e, eid, p["id"], 20)
+    e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
+    req = ops_.ok("POST", f"{API}/ops/projects/{p['id']}/staffing-requests", 201, json={"week_start": NEXT, "mode": "incremental", "hours": 8})
+    confirm_violation(eid)
+    offer = ops_.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
+                    json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed the duplicate-file finding; old template"})
+    confirm_violation(eid)  # a second, different violation after the review
+    r = e.post(f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True})
+    assert r.status_code == 409
+    assert "confirmed_violation_not_reviewed" in {f["code"] for f in r.json()["error"]["findings"]}

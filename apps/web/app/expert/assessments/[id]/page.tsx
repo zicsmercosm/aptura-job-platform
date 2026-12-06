@@ -2,7 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { use, useCallback, useEffect, useMemo, useState } from "react";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDraftSave } from "@/lib/use-draft-save";
 import { Badge, Button, Card, DeclarationChecklist, type Declaration, ErrorBox, FindingList, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, findingsFor, post } from "@/lib/api";
@@ -64,25 +64,51 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   const anyUploading = Object.values(uploading).some(Boolean);
   const [declared, setDeclared] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
-  const [dirty, setDirty] = useState(false);  // true after an edit, or when this device's copy is newer than the server's
+  const [dirty, setDirty] = useState(false);  // true after an edit, or when this device holds edits the server never acknowledged
+  // Questions edited on this device since the server last acknowledged a save, and the draft that acknowledgement
+  // (or the load) was based on. Recovery is decided by these, never by comparing clocks.
+  const edited = useRef<Set<string>>(new Set());
+  const base = useRef<string | null>(null);
+  const [recovered, setRecovered] = useState<"merged" | null>(null);
+  type Local = { answers: Record<string, string | string[]>; edited: string[]; base: string | null };
+  const persist = useCallback((current: Record<string, string | string[]>) => {
+    if (edited.current.size === 0) { localStorage.removeItem(storageKey); return; }
+    localStorage.setItem(storageKey, JSON.stringify({ answers: current, edited: [...edited.current], base: base.current } satisfies Local));
+  }, [storageKey]);
   useEffect(() => {
     if (!a) return;
-    // Keep whichever copy is newer: this device's (it may hold edits the server never got) or the server-side draft
-    // (saved from another device). Restoring alone never writes anything back.
+    // The server's draft is the starting point; answers edited on this device and never acknowledged by the server
+    // are laid over it, so neither a newer draft from another device nor unsaved local edits are lost.
     const raw = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
-    let local: { answers: Record<string, string | string[]>; at: string } | null = null;
+    let local: Local | null = null;
     try { local = raw ? JSON.parse(raw) : null; } catch { local = null; }
-    if (local && !("at" in local)) local = null;  // copies from before timestamps were kept: the server's copy wins
-    const localNewer = !!local && (!a.draft_saved_at || new Date(local.at) > new Date(a.draft_saved_at));
-    setAnswers(localNewer ? local!.answers : a.answers ?? {});
-    setDirty(localNewer);
+    if (local && !Array.isArray(local.edited)) local = null;  // older copies: the server's draft wins
+    const server = a.answers ?? {};
+    base.current = a.draft_saved_at;
+    const pending = (local?.edited ?? []).filter((q) => local!.answers[q] !== undefined);
+    edited.current = new Set(pending);
+    if (pending.length) {
+      setAnswers({ ...server, ...Object.fromEntries(pending.map((q) => [q, local!.answers[q]])) });
+      setDirty(true);
+      setRecovered(local!.base !== a.draft_saved_at ? "merged" : null);
+    } else {
+      setAnswers(server);
+      setDirty(false);
+    }
   }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => {
-    if (dirty) localStorage.setItem(storageKey, JSON.stringify({ answers, at: new Date().toISOString() }));
-  }, [answers, dirty, storageKey]);
+  useEffect(() => { if (dirty) persist(answers); }, [answers, dirty, persist]);
   // Server-side draft: saved a moment after each change, so answers survive a new device or a cleared browser.
   const inProgress = a?.status === "in_progress";
-  const draft = useDraftSave(`/me/attempts/${id}/draft`, answers, inProgress, dirty, a?.draft_saved_at ?? null);
+  const latestAnswers = useRef(answers);
+  latestAnswers.current = answers;
+  const onSaved = useCallback((snap: Record<string, string | string[]>, savedAt: string) => {
+    base.current = savedAt;
+    // Anything edited after this snapshot was taken is still unsaved.
+    const now = latestAnswers.current;
+    edited.current = new Set([...edited.current].filter((q) => JSON.stringify(now[q]) !== JSON.stringify(snap[q])));
+    persist(now);
+  }, [persist]);
+  const draft = useDraftSave(`/me/attempts/${id}/draft`, answers, inProgress, dirty, a?.draft_saved_at ?? null, 1500, onSaved);
   const left = useCountdown(a?.deadline_at ?? null, a?.server_now);
   const submit = useMutation({
     mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers, declarations: declared }),
@@ -93,7 +119,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
 
   if (isLoading) return <Spinner />;
   if (!a) return <ErrorBox error={error} />;
-  const set = (qid: string, v: string | string[]) => { setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
+  const set = (qid: string, v: string | string[]) => { edited.current.add(qid); setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
   const answered = a.questions.filter((q) => { const v = answers[q.id]; return Array.isArray(v) ? v.length > 0 : !!v?.toString().trim(); }).length;
 
   if (a.status !== "in_progress") {
@@ -178,6 +204,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
           </Card>
         )}
         <ErrorBox error={submit.error} />
+          {recovered && <p className="text-sm text-warning">Answers you changed on this device but hadn&apos;t saved were restored on top of a newer draft saved elsewhere. Check them before you submit.</p>}
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {draft.error ? <span className="text-danger">Draft not saved to the server (kept on this device). <button type="button" className="underline" onClick={draft.retry}>Retry</button></span>
             : draft.saving ? "saving draft…" : draft.savedAt ? `draft saved ${new Date(draft.savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>

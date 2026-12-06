@@ -1,6 +1,6 @@
 import uuid
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -168,7 +168,9 @@ class ReviewIn(BaseModel):
 class SubmitIn(BaseModel):
     # null is a blank answer (drafts can hold it); required-answer checks still apply in the service.
     answers: dict[str, str | list[str] | float | int | None]
-    declarations: list[str] = Field(default_factory=list, max_length=20)  # keys of the required declarations ticked
+    # Keys of the required declarations ticked. An attempt combines the platform's, the assessment's and every live
+    # project's declarations (up to 5 each), so the cap is generous; each key is short and bounded.
+    declarations: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=200)
 
 
 class DraftIn(BaseModel):

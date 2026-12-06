@@ -127,12 +127,13 @@ def test_practical_submission_validation_storage_and_human_review(ops, expert):
     r = expert.post(up, data={"question_id": "q3"}, files={"file": ("deck.pdf", b"<html>not a pdf", "application/pdf")})
     assert r.status_code == 415 and r.json()["error"]["code"] == "file_content_mismatch"
     f = expert.ok("POST", up, 201, data={"question_id": "q3"}, files={"file": ("deck.pdf", PDF, "application/pdf")})
-    # Another expert can't download it; ops can
+    # Another expert can't download it; ops can once it is submitted (before that it is the expert's private draft)
     other = make_expert("eve@test.dev", "Eve")
     assert other.get(f"/api/v1/attempt-files/{f['id']}/download").status_code == 404
-    assert ops.get(f"/api/v1/attempt-files/{f['id']}/download").content == PDF
+    assert ops.get(f"/api/v1/attempt-files/{f['id']}/download").status_code == 404
     res = expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"q1": "3", "q2": "https://example.com/deck"}})
     assert res["status"] == "awaiting_review"  # practical work always waits for a person
+    assert ops.get(f"/api/v1/attempt-files/{f['id']}/download").content == PDF
     detail = ops.ok("GET", f"/api/v1/ops/attempts/{att['id']}")
     assert detail["answers"]["q3"] == f["id"] and detail["breakdown"][0]["earned"] == 1 and detail["files"][0]["filename"] == "deck.pdf"
     r = ops.post(f"/api/v1/ops/attempts/{att['id']}/review", json={"outcome": "passed"})
