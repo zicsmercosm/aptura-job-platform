@@ -83,3 +83,22 @@ def test_overlapping_criterion_names_do_not_share_a_score():
 def test_declaration_keys_carry_the_policy_version():
     d = cp.Declaration("own", "project:x", "3", "text")
     assert d.key == "project:x@3#own"
+
+
+def test_null_draft_answer_is_a_blank_answer_on_submit(ops, expert):
+    from tests.conftest import decl
+    from tests.test_invariants import ONE_TRY, _apply, _job
+
+    quiz = ops.ok("POST", f"{API}/ops/assessments", 201, json=ONE_TRY)
+    req = _apply(expert, _job(ops, quiz["latest"]["id"]))["steps"][0]["requirement_id"]
+    att = expert.ok("POST", f"{API}/assessment-requirements/{req}/start")
+    r = expert.post(f"{API}/me/attempts/{att['id']}/submit", json={"answers": {"q1": "b", "q2": None}, "declarations": decl(expert, att["id"])})
+    # Not rejected as malformed: the blank optional answer is graded like a missing one.
+    assert r.status_code == 200, r.text
+
+
+def test_support_request_keeps_the_assessment_requirement(expert):
+    r = expert.ok("POST", f"{API}/me/support-requests", 201, json={
+        "category": "assessment_adjustment", "message": "I need extra time for the assessment, please.",
+        "context": {"assessment_requirement_id": "abc"}})
+    assert r["context"].get("requirement_id") == "abc"

@@ -65,7 +65,10 @@ def require_policy_acknowledgement(db: Session, user: User, version, acknowledge
 def create_support_request(db: Session, expert, category: str, message: str, context: dict, actor: User) -> SupportRequest:
     if category not in CATEGORIES:
         raise DomainError("invalid_category", f"Category must be one of {', '.join(CATEGORIES)}", 422)
-    allowed_ctx = {k: str(v)[:300] for k, v in (context or {}).items() if k in ("route", "project_id", "attempt_id", "requirement_id", "source")}
+    ctx = dict(context or {})
+    if "assessment_requirement_id" in ctx and "requirement_id" not in ctx:  # the support page's query-string name
+        ctx["requirement_id"] = ctx.pop("assessment_requirement_id")
+    allowed_ctx = {k: str(v)[:300] for k, v in ctx.items() if k in ("route", "project_id", "attempt_id", "requirement_id", "source")}
     r = SupportRequest(expert_id=expert.id, category=category, message=message.strip()[:4000], context=allowed_ctx, status="open")
     db.add(r)
     db.flush()

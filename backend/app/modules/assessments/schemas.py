@@ -166,7 +166,8 @@ class ReviewIn(BaseModel):
 
 
 class SubmitIn(BaseModel):
-    answers: dict[str, str | list[str] | float | int]
+    # null is a blank answer (drafts can hold it); required-answer checks still apply in the service.
+    answers: dict[str, str | list[str] | float | int | None]
     declarations: list[str] = Field(default_factory=list, max_length=20)  # keys of the required declarations ticked
 
 
