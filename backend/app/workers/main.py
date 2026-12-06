@@ -104,14 +104,19 @@ USAGE_KEYS = ("model", "upstream", "prompt_tokens", "completion_tokens", "cost_u
 
 
 def _hand_back(event_id: uuid.UUID, token: int, note: str) -> None:
-    """Return an event no compatible worker has taken yet, uncharged. After WRONG_WORKER_GIVE_UP it is failed
-    (dead-lettered, visible to ops) instead: its target is presumably retired, and it must not cycle forever."""
+    """Return an event no compatible worker has taken yet, uncharged. If an incompatible worker gets it again more
+    than WRONG_WORKER_GIVE_UP after its first hand-back, it is failed (dead-lettered, visible to ops) instead: its
+    target is presumably retired, and it must not cycle forever."""
     with SessionLocal() as db:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
             return
         ev.last_error = note[-2000:]
-        if clock.now() - ev.created_at > WRONG_WORKER_GIVE_UP:
+        # Measured from the first hand-back, not from enqueue, so a queue backlog doesn't count against the event.
+        first = ev.payload.get("_first_handed_back_at")
+        if first is None:
+            ev.payload = {**ev.payload, "_first_handed_back_at": clock.now().isoformat()}
+        if first is not None and clock.now() - datetime.fromisoformat(first) > WRONG_WORKER_GIVE_UP:
             ev.status = "failed"
             ev.last_error = f"No compatible worker within {WRONG_WORKER_GIVE_UP}: {note}"[-2000:]
         else:

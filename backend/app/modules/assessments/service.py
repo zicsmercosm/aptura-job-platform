@@ -98,10 +98,30 @@ def _owned_requirement(db: Session, req_id: uuid.UUID, expert: ExpertProfile) ->
     return req
 
 
+OPEN_APPLICATION = {"submitted", "assessing", "under_review"}
+OPEN_MEMBERSHIP = {"invited", "requirements_pending", "ready"}
+
+
+def _require_open_parent(db: Session, req: AssessmentRequirement) -> None:
+    """Assessment work is only for applications and memberships still in progress (not withdrawn, ended or decided)."""
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    if req.application_id:
+        status = db.get(Application, req.application_id).status
+        open_ = status in OPEN_APPLICATION
+    else:
+        status = db.get(ProjectMembership, req.membership_id).status
+        open_ = status in OPEN_MEMBERSHIP
+    if not open_:
+        raise conflict("parent_closed", f"This step belongs to something that is now {status}; it can't be taken")
+
+
 def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: User) -> AssessmentAttempt:
     # Lock the expert row so two concurrent "start" clicks cannot both pass the attempt-limit check.
     db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())
     req = _owned_requirement(db, req_id, expert)
+    _require_open_parent(db, req)
     if req.status == "satisfied" and not _still_valid(db, req):
         # Persist the repair (re-pointed at another valid pass, or reopened with its parent moved back) before any
         # refusal below (already_satisfied, awaiting_result, attempts_exhausted) rolls the request back.
