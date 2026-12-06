@@ -41,17 +41,18 @@ default stays `fixture`; live AI is enabled through local environment settings o
 
 | Capability | Live provider | Verified through the UI | Eval / harness | Latency | Cost per call | Limitations |
 |---|---|---|---|---|---|---|
-| CV extraction | Working | Not yet live (the browser test runs on fixture extraction) | 17 CVs: skills F1 0.966-0.98, domains P/R 0.882/0.912, years 1.0, validity 17/17 | p50 6.0-6.4 s | ~$0.001 | Synthetic CVs labelled from the same seed; holdout set (5 unseen CVs) not yet run live |
+| CV extraction | Working | Not yet live (the browser test runs on fixture extraction) | 17 CVs on PR code: skills F1 1.0, domains P/R 0.882/0.912, years 1.0, validity 17/17. 5 unseen holdout CVs: skills F1 1.0, domains 0.8/0.8 (one mislabelled gold domain, corrected), years 1.0 | p50 6.3-6.8 s | ~$0.001 | Synthetic CVs; the 17 share the seed's labels |
 | Embeddings and ranking | Working | Yes: project matches use `openrouter:amazon/titan-embed-text-v2:1024`, all current | Ranking is deterministic, not an LLM call | n/a | negligible | Re-embedding is required after switching provider |
-| Assessment generation | Working | Yes: editable AI draft created by ops | 2 of 3 questions valid in every run; invalid ones dropped and counted | 15-17 s | ~$0.0018 | Drop reasons (`assessment-gen-v2`) tested offline only |
+| Assessment generation | Working | Yes: editable AI draft created by ops | `assessment-gen-v2` on PR code: 3 of 3 valid (earlier prompt: 2 of 3, invalid ones dropped and counted) | 15-17 s | ~$0.0018 | Drop reasons tested offline only (nothing was dropped live) |
 | Grading | Working | Not in this session | Correct answer graded 92%, pass mark 60 | 1.4-2.0 s | ~$0.0002 | Unscored criteria go to a person |
 | Integrity follow-ups | Working | Not in this session | 2 questions, none mention AI or cheating | 1.1 s | ~$0.0001 | Never used to judge whether text was AI-written |
 | Compliance assistant (ops) | Working | Not in this session | Cited 2 platform policies | 4.6 s | ~$0.0006 | |
-| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing and offered a person | 1.3-2.0 s | ~$0.0002 | Hours wording (`assistant-v2`) tested offline only |
+| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing in every run; it offered a person in one run of two, so the handoff is now forced by a rule (`assistant-v3`) | 1.7-2.8 s | ~$0.0002-0.0003 | Hours wording and the `assistant-v3` rule tested offline only |
 | Interview evaluation | Working | Not in this session | 4 dimensions scored; unverified evidence dropped | 5-7 s | ~$0.0008 | A person makes the decision |
 
-Not yet done live, pending the developer PC: the harness, CV eval and holdout eval on this PR's code, and UI checks of
-live CV extraction for a new expert, grading, interview evaluation, the compliance assistant and integrity follow-ups.
+The harness, CV eval and holdout eval were rerun live on this PR's code (f8bee2b); details in [docs/evals](evals/README.md).
+Not yet done live: the `assistant-v3` handoff rule, and UI checks of live CV extraction for a new expert, grading,
+interview evaluation, the compliance assistant and integrity follow-ups.
 
 Time zones: the API now accepts only IANA names (case-insensitive, stored in canonical form), the same rule as the
 form. A profile saved earlier with a name outside that list would get a field error on its next save and the expert

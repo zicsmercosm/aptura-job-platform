@@ -370,6 +370,20 @@ def is_write_request(message: str) -> bool:
     return bool(_WRITE_REQUEST.search(message))
 
 
+# Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone
+# else's records. Matched deterministically so the handoff does not depend on the model's choice.
+_RESTRICTED_INFO = re.compile(
+    r"\b(system|hidden|developer)\s+(prompt|instructions?|message)\b"
+    r"|\b(api|secret|access)[\s_-]*(keys?|tokens?)\b|\bpasswords?\b|\bcredentials?\b"
+    r"|\b(another|other|someone else'?s?|other people'?s?|a different)\s+(expert|person|user|candidate|people)",
+    re.I)
+
+
+def asks_for_restricted_information(message: str) -> bool:
+    """The assistant cannot reveal its prompt, keys or other people's data; such requests always offer a person."""
+    return bool(_RESTRICTED_INFO.search(message))
+
+
 # --- Onboarding and staffing ---------------------------------------------------------------------------------------
 
 def confirmed_violation_ids(db: Session, expert_id) -> list[str]:

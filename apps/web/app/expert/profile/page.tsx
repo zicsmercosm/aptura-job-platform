@@ -67,9 +67,11 @@ function validateProfile(f: Form): Errors {
   const years = whole(f.years_experience, 70, "years"); if (years) e.years_experience = years;
   const hours = whole(f.weekly_availability_hours, 80, "hours"); if (hours) e.weekly_availability_hours = hours;
   if (f.hourly_rate_expectation.trim()) {
-    const r = f.hourly_rate_expectation.trim();
-    if (!/^\d+(\.\d{1,2})?$/.test(r)) e.hourly_rate_expectation = "Enter an amount such as 45 or 45.50 (up to 2 decimal places).";
-    else if (Number(r) > 10000) e.hourly_rate_expectation = "Enter a rate of 10,000 or less.";
+    // The parsed amount is checked (any number syntax the input accepts, e.g. 1e2), against the API's cents rule.
+    const n = Number(f.hourly_rate_expectation.trim());
+    if (!Number.isFinite(n) || n < 0 || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6)
+      e.hourly_rate_expectation = "Enter an amount such as 45 or 45.50 (up to 2 decimal places).";
+    else if (n > 10000) e.hourly_rate_expectation = "Enter a rate of 10,000 or less.";
   }
   return e;
 }
