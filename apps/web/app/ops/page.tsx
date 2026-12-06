@@ -90,7 +90,7 @@ export default function Dashboard() {
         </StaggerItem>
 
         <div className="grid gap-6 lg:grid-cols-5">
-          <StaggerItem className="space-y-6 lg:col-span-3">
+          <StaggerItem className="min-w-0 space-y-6 lg:col-span-3">
             <Card className="p-0" aria-labelledby="attention-h">
               <div className="flex items-start justify-between gap-3 px-5 pt-5">
                 <SectionHeader id="attention-h" title="Needs attention" description={items.length ? `${totalAttention} item${totalAttention === 1 ? "" : "s"} across ${items.length} queue${items.length === 1 ? "" : "s"}` : "Every queue is clear."} />
@@ -118,7 +118,7 @@ export default function Dashboard() {
             <OtherQueues />
           </StaggerItem>
 
-          <StaggerItem className="space-y-6 lg:col-span-2">
+          <StaggerItem className="min-w-0 space-y-6 lg:col-span-2">
             <Card>
               <SectionHeader title="Application pipeline" description={`${pipelineTotal} application${pipelineTotal === 1 ? "" : "s"} in total`} />
               <dl className="mt-4 space-y-3.5">

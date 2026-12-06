@@ -89,7 +89,7 @@ export default function ExpertHome() {
         </StaggerItem>
       )}
 
-      <StaggerItem className="grid gap-4 md:grid-cols-2">
+      <StaggerItem className="grid gap-4 md:grid-cols-2 [&>*]:min-w-0">
         <Card>
           <SectionHeader icon={FolderKanban} title="Active projects" description={active.length ? "Open a project for its hub, resources and policies." : undefined} />
           {active.length === 0 ? <p className="mt-3 text-sm text-muted">None yet. Projects appear here once ops assign you.</p> : (

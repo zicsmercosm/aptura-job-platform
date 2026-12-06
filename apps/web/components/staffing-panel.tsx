@@ -2,8 +2,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Breakdown, hrs, sourceLabel, type Capacity } from "@/components/availability";
-import { Badge, Button, Card, Empty, Field, Input, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Breakdown, hrs, SourceBadge, type Capacity } from "@/components/availability";
+import { Badge, Button, Card, Empty, Field, Input, SectionHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, type Finding } from "@/lib/api";
 
 type Req = {
@@ -39,7 +39,7 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
   return (
     <div className="grid gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
       <Card className="h-fit space-y-3">
-        <p className="font-semibold">New staffing request</p>
+        <SectionHeader title="New staffing request" description="See team and pool capacity for one week." />
         <Field label="Week starting (Saturday)" htmlFor="sw"><Input id="sw" type="date" value={form.week_start} onChange={(e) => setForm({ ...form, week_start: e.target.value })} /></Field>
         <Field label="Request type" htmlFor="sm" hint={form.mode === "incremental" ? "Extra hours on top of current commitments" : "Total project hours for the week; existing commitments count toward it"}>
           <Select id="sm" value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}><option value="incremental">Additional hours</option><option value="target">Target total</option></Select>
@@ -60,7 +60,7 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
                 <Badge>{r.mode === "incremental" ? `+${hrs(r.required_minutes)}` : `target ${hrs(r.required_minutes)}`}</Badge>
                 {r.urgency === "urgent" && <Badge tone="danger">Urgent</Badge>}
                 <StatusBadge status={r.status} />
-                <span className="ml-auto text-xs text-muted">allocated {hrs(r.project_allocated_minutes)} · pending {hrs(r.pending_minutes)} · remaining {hrs(r.remaining_minutes)}</span>
+                <span className="tnum ml-auto text-xs text-muted">allocated <span className="font-medium text-foreground">{hrs(r.project_allocated_minutes)}</span> · pending {hrs(r.pending_minutes)} · remaining <span className={r.remaining_minutes ? "font-medium text-warning" : ""}>{hrs(r.remaining_minutes)}</span></span>
               </button>
               {open === r.id && <RequestDetail id={r.id} projectId={projectId} />}
             </Card>
@@ -105,10 +105,10 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
       {d.notes && <p className="text-sm">{d.notes}</p>}
       {d.offers.length > 0 && <div className="text-sm"><p className="text-xs font-semibold uppercase text-muted">Offers</p>{d.offers.map((o) => <p key={o.id}>{o.name}: {hrs(o.minutes)} <StatusBadge status={o.status} /></p>)}</div>}
       <div>
-        <p className="mb-2 text-xs font-semibold uppercase text-muted">Current team</p>
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Current team</p>
         {d.team.length === 0 ? <p className="text-sm text-muted">No assigned members.</p> : d.team.map((c) => (
           <div key={c.expert_id} className="mb-2 rounded-lg border border-border p-3" data-testid="staffing-team-row">
-            <div className="mb-2 flex flex-wrap items-center gap-2"><span className="font-medium">{c.name}</span><Badge tone={c.capacity.confirmed ? "success" : "warning"}>{sourceLabel(c.capacity.source)}</Badge>
+            <div className="mb-2 flex flex-wrap items-center gap-2"><span className="font-medium">{c.name}</span><SourceBadge source={c.capacity.source} />
               {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</div>
             <Breakdown c={c.capacity} />
             {isOpen && reviewOf[c.expert_id] && (
@@ -131,9 +131,9 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
         ))}
       </div>
       <div>
-        <p className="mb-2 text-xs font-semibold uppercase text-muted">Pool experts with confirmed spare hours</p>
+        <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-muted">Pool experts with confirmed spare hours</p>
         {d.pool.length === 0 ? <p className="text-sm text-muted">None for this week.</p> : (
-          <ul className="space-y-1 text-sm">{d.pool.map((c) => <li key={c.expert_id} className="flex flex-wrap items-center gap-2"><span className="font-medium">{c.name}</span> spare {hrs(c.capacity.spare_minutes)} {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</li>)}</ul>
+          <ul className="divide-y divide-border rounded-lg border border-border text-sm">{d.pool.map((c) => <li key={c.expert_id} className="flex flex-wrap items-center gap-2 px-3 py-2"><span className="font-medium">{c.name}</span> <span className="tnum text-success">spare {hrs(c.capacity.spare_minutes)}</span> {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}</li>)}</ul>
         )}
         <p className="mt-1 text-xs text-muted">New engagements go through Ranked matches and an invitation, so vetting and contract checks still apply.</p>
       </div>

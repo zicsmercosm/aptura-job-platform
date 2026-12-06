@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleDashed } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { Badge, Button, Card, ErrorBox, LinkButton, Spinner, StatusBadge } from "@/components/ui";
+import { Badge, Button, Card, ErrorBox, LinkButton, PageSkeleton, SectionHeader, StatusBadge } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { money } from "@/lib/format";
@@ -34,7 +34,7 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
     },
     onError: (e) => toast.error((e as Error).message),
   });
-  if (isLoading) return <Spinner />;
+  if (isLoading) return <PageSkeleton label="Loading job" rows={2} />;
   if (error || !job) return <ErrorBox error={error ?? new Error("Job not found")} />;
   const carried = job.steps.filter((s) => s.carried_over).length;
   const confirmed = !!profile?.profile_confirmed_at;
@@ -49,18 +49,18 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
             {job.visibility === "internal" && <Badge tone="warning">Internal: existing experts</Badge>}
             {job.visibility === "invite_only" && <Badge tone="warning">By invitation</Badge>}
           </div>
-          <h1 className="mt-2 text-2xl font-semibold">{job.title}</h1>
-          <p className="mt-1 text-muted">{job.summary}</p>
+          <h1 className="mt-3 text-[26px] font-semibold leading-tight tracking-tight">{job.title}</h1>
+          <p className="mt-2 leading-relaxed text-muted">{job.summary}</p>
         </div>
-        {job.description && <Card><h2 className="mb-2 font-semibold">About the work</h2><p className="whitespace-pre-line text-sm leading-relaxed">{job.description}</p></Card>}
+        {job.description && <Card><SectionHeader className="mb-2" title="About the work" /><p className="whitespace-pre-line text-sm leading-relaxed">{job.description}</p></Card>}
         {job.requirements.length > 0 && (
           <Card>
-            <h2 className="mb-2 font-semibold">Requirements</h2>
+            <SectionHeader className="mb-2" title="Requirements" />
             <ul className="list-disc space-y-1 pl-5 text-sm">{job.requirements.map((r) => <li key={r}>{r}</li>)}</ul>
           </Card>
         )}
         <Card>
-          <h2 className="mb-3 font-semibold">Application steps</h2>
+          <SectionHeader className="mb-4" title="Application steps" description="What happens after you apply." />
           <ol className="space-y-3 text-sm">
             <li className="flex gap-3"><CheckCircle2 className="size-5 shrink-0 text-success" /><span>Profile from your CV {confirmed && <Badge tone="success">Done</Badge>}</span></li>
             {job.steps.map((s) => (
@@ -81,9 +81,9 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
       </div>
       <aside className="space-y-4">
         <Card className="lg:sticky lg:top-20">
-          <p className="text-2xl font-semibold">{money(job.pay_min, job.pay_max, job.currency, job.pay_unit)}</p>
+          <p className="tnum text-2xl font-semibold tracking-tight">{money(job.pay_min, job.pay_max, job.currency, job.pay_unit)}</p>
           {job.job_type === "evergreen" && <p className="text-xs text-muted">Indicative range. Joining the pool doesn&apos;t guarantee work.</p>}
-          <dl className="mt-4 space-y-1 text-sm">
+          <dl className="mt-4 space-y-2 border-t border-border pt-4 text-sm">
             <div className="flex justify-between"><dt className="text-muted">Location</dt><dd>{job.location}</dd></div>
             {job.weekly_hours && <div className="flex justify-between"><dt className="text-muted">Hours</dt><dd>{job.weekly_hours}</dd></div>}
             {job.skills.length > 0 && <div className="pt-2"><dt className="text-muted">Skills</dt><dd className="mt-1 flex flex-wrap gap-1">{job.skills.map((s) => <Badge key={s}>{s}</Badge>)}</dd></div>}
