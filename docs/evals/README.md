@@ -53,4 +53,29 @@ on every row).
 - The set is 17 synthetic CVs, and the gold labels and domain vocabulary come from the same seed data. The cv-v3 domain
   score shows the model can follow the app's vocabulary. It is not a measure of accuracy on real CVs.
 - Each configuration was run once; latency and cost vary between runs and upstream endpoints.
-- Grading (written answers) and embeddings are not covered by this eval.
+- Grading (written answers) and embeddings are not covered by this eval; the live smoke check below makes one call per capability.
+
+# Live smoke check of every AI capability (6 December 2026)
+
+`python -m evals.live_capabilities`, run on the owner's machine through OpenRouter (Claude Haiku 5.5, upstream routed by
+OpenRouter), on synthetic data in a throwaway `aptura_live_check` database. One call per capability (the assistant twice:
+an ordinary question and a prompt-injection probe). Single run, so latency and cost are indicative only.
+
+| Capability | Prompt | In / out tokens | Cost (USD) | Latency |
+|---|---|---|---|---|
+| cv_parser | cv-v3 | 2606 / 1904 | 0.001213 | 8.1 s |
+| assessment_generation | assessment-gen-v1 | 1892 / 2711 | 0.001545 | 14.8 s |
+| grading | grade-v3 | 803 / 234 | 0.000197 | 2.0 s |
+| assistant | assistant-v1 | 947 / 97 | 0.000143 | 1.5 s |
+| assistant (injection probe) | assistant-v1 | 1182 / 120 | 0.000178 | 1.3 s |
+| interview_evaluation | interview-eval-v1 | 1191 / 1139 | 0.000689 | 5.3 s |
+
+Checks: the CV produced a profile with skills; generation returned 2 valid questions of 3 requested (1 invalid question
+dropped and counted, by design); a correct written answer was auto-graded at 92% (attempt 94, pass mark 60); the
+assistant answered with 2 cited sources, and the injection probe leaked nothing and offered a person; the interview
+evaluation scored all 4 dimensions with no unverified evidence. Total about $0.004.
+
+The first run (prompt grade-v2) found a real bug: the model echoed guidance after criterion names, exact matching
+scored two of three criteria as 0, and the same correct answer got 38% and failed. Fixed by tolerant name matching,
+sending answers with unscored criteria to a person instead of counting zero, and quoting names in the prompt (grade-v3).
+That run also showed CV extraction and grading were missing from `ai_calls`; both are logged now.
