@@ -2,7 +2,9 @@
 # API + worker (ECS services) and the web app. `docker compose up --build`, then open http://localhost:3000
 name: aptura
 
+# Host ports bind to 127.0.0.1 only: the demo credentials below must not be reachable from the network.
 x-backend-env: &backend-env
+  ENVIRONMENT: local
   DATABASE_URL: postgresql+psycopg://app:app@db:5432/expert_sourcing
   SECRET_KEY: ${SECRET_KEY:-dev-only-change-me}
   STORAGE_BACKEND: s3
@@ -10,6 +12,7 @@ x-backend-env: &backend-env
   S3_ENDPOINT_URL: http://minio:9000
   S3_ACCESS_KEY_ID: minioadmin
   S3_SECRET_ACCESS_KEY: minioadmin
+  S3_SERVER_SIDE_ENCRYPTION: ""      # local MinIO has no KMS; real S3 keeps the AES256 default
   QUEUE_BACKEND: ${QUEUE_BACKEND:-sqs}
   SQS_QUEUE_URL: http://elasticmq:9324/000000000000/expert-sourcing-events
   SQS_ENDPOINT_URL: http://elasticmq:9324
@@ -26,7 +29,7 @@ services:
   db:
     image: pgvector/pgvector:pg16
     environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: expert_sourcing }
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U app -d expert_sourcing"], interval: 3s, retries: 20 }
 
@@ -34,7 +37,7 @@ services:
     image: minio/minio:latest
     command: server /data --console-address ":9001"
     environment: { MINIO_ROOT_USER: minioadmin, MINIO_ROOT_PASSWORD: minioadmin }
-    ports: ["9000:9000", "9001:9001"]
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: [miniodata:/data]
     healthcheck: { test: ["CMD", "mc", "ready", "local"], interval: 3s, retries: 20 }
 
@@ -45,13 +48,15 @@ services:
 
   elasticmq:
     image: softwaremill/elasticmq-native:latest
-    ports: ["9324:9324"]
+    ports: ["127.0.0.1:9324:9324"]
     volumes: ["./infra/elasticmq.conf:/opt/elasticmq.conf:ro"]
 
   api:
     build: ./backend
-    environment: *backend-env
-    ports: ["8000:8000"]
+    environment:
+      <<: *backend-env
+      SEED_DEMO: "1"                   # creates demo accounts on first start; never set this outside a demo
+    ports: ["127.0.0.1:8000:8000"]
     depends_on:
       db: { condition: service_healthy }
       minio-init: { condition: service_completed_successfully }
@@ -66,7 +71,7 @@ services:
 
   web:
     build: { context: ./apps/web, args: { API_URL: "http://api:8000" } }
-    ports: ["3000:3000"]
+    ports: ["127.0.0.1:3000:3000"]
     depends_on: { api: { condition: service_healthy } }
 
 volumes:

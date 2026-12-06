@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     # Only for S3-compatible local stores (MinIO). In AWS, leave unset and use the task role.
     s3_access_key_id: str | None = None
     s3_secret_access_key: str | None = None
+    # Explicit SSE on every upload. Set to an empty value only for stores without KMS (local MinIO).
+    s3_server_side_encryption: str | None = "AES256"
     local_storage_dir: str = "/tmp/expert-sourcing-files"
 
     # Queue: "db" (worker claims outbox rows directly) or "sqs" (outbox -> SQS/ElasticMQ -> worker)

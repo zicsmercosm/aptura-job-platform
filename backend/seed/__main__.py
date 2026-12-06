@@ -1,7 +1,10 @@
-"""Demo seed. Idempotent: does nothing if the demo ops account already exists.
+"""Demo seed. Opt-in and idempotent.
 
-    python -m seed            # seed an empty, migrated database
-    python -m seed --reset    # drop everything, migrate, seed
+    SEED_DEMO=1 python -m seed            # seed a migrated database (no-op once complete)
+    SEED_DEMO=1 python -m seed --reset    # empty the database, stored files and queue, migrate, seed
+
+Without SEED_DEMO=1 it does nothing, so a production image never creates the demo accounts.
+It also refuses to run unless ENVIRONMENT is "local".
 
 Everything is created through the real API in-process (and the worker runs in-process), so the seeded
 state passes the same state machines, audit trail and guards as live use. All people are synthetic."""
@@ -15,10 +18,13 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
 import app.core.models_registry  # noqa: F401
+from app.core.config import get_settings
 from app.core.db import SessionLocal, engine
 from app.core.security import hash_password
 from app.main import app
+from app.modules.audit.models import AuditEvent
 from app.modules.auth.models import User, UserRole
+from app.integrations.storage import get_storage
 from app.modules.experts.models import Skill
 from app.modules.pools.models import TalentPool
 from app.workers.main import run_db_once
@@ -29,6 +35,8 @@ SAMPLES = ROOT / "samples" / "cvs"
 PASSWORD = "demo1234"
 OPS_EMAIL = "ops@aptura.dev"
 API = "/api/v1"
+DONE_ACTION = "demo_seed_completed"
+LOCK_ID = 7_242_001  # pg advisory lock: one seeder at a time
 
 MSA = """MASTER SERVICES AGREEMENT (DEMO)
 
@@ -180,11 +188,30 @@ class Expert(Client):
             self.post("/me/contracts/sign", {"template_id": tpl["id"], "typed_name": self.p["name"], "consent": True})
 
 
-def seed() -> None:
+def seed_state() -> str:
+    """'empty', 'complete', or 'partial' (an earlier run failed part-way)."""
     with SessionLocal() as db:
-        if db.scalar(select(User.id).where(User.email == OPS_EMAIL)):
-            print("Demo data already present; use --reset to rebuild.")
-            return
+        ops_id = db.scalar(select(User.id).where(User.email == OPS_EMAIL))
+        if ops_id is None:
+            return "empty"
+        done = db.scalar(select(AuditEvent.id).where(AuditEvent.action == DONE_ACTION).limit(1))
+        return "complete" if done else "partial"
+
+
+def mark_complete() -> None:
+    with SessionLocal() as db:
+        ops_id = db.scalar(select(User.id).where(User.email == OPS_EMAIL))
+        db.add(AuditEvent(actor_id=ops_id, entity_type="system", entity_id=ops_id, action=DONE_ACTION, meta={}))
+        db.commit()
+
+
+def seed() -> None:
+    state = seed_state()
+    if state == "complete":
+        print("Demo data already present; use --reset to rebuild.")
+        return
+    if state == "partial":
+        raise SystemExit("A previous demo seed did not finish. Run `python -m seed --reset` (with SEED_DEMO=1) to rebuild.")
     pools = base_data()
     ops = Client()
     ops.post("/auth/login", {"email": OPS_EMAIL, "password": PASSWORD})
@@ -332,18 +359,58 @@ def seed() -> None:
     Expert("mei")                                                      # CV parsed, profile not confirmed
     ops.post(f"/ops/experts/{tom.id}/notes", {"body": "Strong stats background; good fit for eval-design work if Python review goes well."})
     drain()
+    mark_complete()
     print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
+
+
+def clear_files_and_queue() -> None:
+    """Uploaded CVs and ID documents live outside Postgres; a reset must remove them too."""
+    s = get_settings()
+    if s.storage_backend == "local":
+        import shutil
+
+        shutil.rmtree(s.local_storage_dir, ignore_errors=True)
+    else:
+        storage = get_storage()
+        paginator = storage.client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=storage.bucket):
+            keys = [{"Key": o["Key"]} for o in page.get("Contents", [])]
+            if keys:
+                storage.client.delete_objects(Bucket=storage.bucket, Delete={"Objects": keys})
+    if s.queue_backend == "sqs" and s.sqs_queue_url:
+        import boto3
+
+        # Receive-and-delete rather than PurgeQueue, which SQS rate-limits to once a minute.
+        sqs = boto3.client("sqs", endpoint_url=s.sqs_endpoint_url, region_name=s.aws_region)
+        while msgs := sqs.receive_message(QueueUrl=s.sqs_queue_url, MaxNumberOfMessages=10, WaitTimeSeconds=0).get("Messages", []):
+            sqs.delete_message_batch(QueueUrl=s.sqs_queue_url, Entries=[{"Id": str(i), "ReceiptHandle": m["ReceiptHandle"]} for i, m in enumerate(msgs)])
 
 
 def reset() -> None:
     with engine.begin() as conn:
         conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+    clear_files_and_queue()
     migrate()
 
 
+def main() -> None:
+    if os.environ.get("SEED_DEMO") != "1":
+        print("SEED_DEMO is not 1: skipping demo data.")
+        return
+    if get_settings().environment != "local":
+        raise SystemExit("Refusing to seed demo accounts outside ENVIRONMENT=local.")
+    # One seeder at a time; a second concurrent run waits, then sees the completed marker.
+    with engine.connect() as lock_conn:
+        lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": LOCK_ID})
+        try:
+            if "--reset" in sys.argv:
+                reset()
+            elif "--migrate" in sys.argv:
+                migrate()
+            seed()
+        finally:
+            lock_conn.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": LOCK_ID})
+
+
 if __name__ == "__main__":
-    if "--reset" in sys.argv:
-        reset()
-    elif "--migrate" in sys.argv or os.environ.get("SEED_MIGRATE") == "1":
-        migrate()
-    seed()
+    main()

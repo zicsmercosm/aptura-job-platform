@@ -26,7 +26,11 @@ Sample CVs for the live demo are in [`backend/seed/samples/cvs/`](backend/seed/s
 `alex-morgan-cv.pdf` and `elena-petrova-cv.docx` parse into full profiles with analysis;
 `unknown-cv.pdf` has no fixture, so it shows the honest fallback (keyword matches only, no invented analysis).
 
-Reset everything: `docker compose exec api python -m seed --reset`
+Reset the demo data (database, uploaded files and queue): `docker compose exec api python -m seed --reset`.
+For a clean slate including volumes: `docker compose down -v && docker compose up --build`.
+
+Demo accounts are only created when `SEED_DEMO=1` and `ENVIRONMENT=local` (Compose sets both for the `api` service);
+the image's default command never seeds otherwise. All host ports bind to `127.0.0.1`.
 
 ### Without Docker
 
@@ -35,7 +39,7 @@ Needs Python 3.12+, Node 22+, Postgres 16 with pgvector.
 ```bash
 cd backend && python -m venv .venv && .venv/bin/pip install -r requirements.txt -r requirements-dev.txt
 export DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/expert_sourcing STORAGE_BACKEND=local QUEUE_BACKEND=db
-.venv/bin/python -m seed --reset
+SEED_DEMO=1 .venv/bin/python -m seed --reset
 .venv/bin/uvicorn app.main:app --port 8000 &      # API
 .venv/bin/python -m app.workers.main &            # worker (CV parsing, embeddings, grading)
 cd ../apps/web && npm ci && npm run dev           # http://localhost:3000
