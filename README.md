@@ -104,8 +104,9 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
   eligibility-override flow.
 - **Extraction eval** scores the configured LLM against hand-labelled gold for 17 synthetic CVs: skill precision/recall/F1,
   domain precision/recall, years, evidence-support rate, structured-output validity, latency, tokens, reported cost, and
-  failure examples. In fixture mode it only checks the harness (1.0 by construction). Live results are in
-  [docs/evals](docs/evals) once run; see below.
+  failure examples. In fixture mode it only checks the harness (1.0 by construction). Latest live run (Haiku 5.5 via
+  OpenRouter, prompt cv-v3): skill F1 0.98, domain recall 0.91, years exact 1.0, evidence support 1.0, 17/17 valid,
+  p50 6.4 s, about $0.001 per CV. Full results and failure cases: [docs/evals](docs/evals/README.md).
 
 ## Live AI
 
