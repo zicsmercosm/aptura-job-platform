@@ -87,7 +87,12 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
     onError: (e, b) => {
       // Only eligibility blockers can be overridden, and only by an admin; everything else must be resolved first.
       const m = active.find((x) => x.id === b.mid);
-      if (!b.override && isAdmin && m && e instanceof ApiError && e.blockedBy.length && e.blockedBy.every((x) => x.overridable)) setOverriding({ m, blockers: e.blockedBy });
+      if (b.override && m && e instanceof ApiError && e.code === "override_mismatch" && e.blockedBy.length && e.blockedBy.every((x) => x.overridable)) {
+        // The blockers changed while the dialog was open: show the current ones and wait for a new confirmation.
+        // Same membership, so the dialog keeps its key and the reason already typed.
+        setOverriding({ m, blockers: e.blockedBy });
+        toast.error("The blockers changed. Review them and confirm again.");
+      } else if (!b.override && isAdmin && m && e instanceof ApiError && e.blockedBy.length && e.blockedBy.every((x) => x.overridable)) setOverriding({ m, blockers: e.blockedBy });
       else errorToast(e);
     },
   });

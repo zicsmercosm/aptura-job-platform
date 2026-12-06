@@ -64,8 +64,9 @@ def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str
 
 def refresh_application(db: Session, app_id: uuid.UUID) -> None:
     """Recompute status after a requirement changes (called by the assessment engine)."""
-    app = db.get(Application, app_id)
     db.flush()
+    # Lock and re-read the row so a withdrawal or decision that committed meanwhile is seen, not overwritten.
+    app = get_locked(db, Application, app_id)
     db.refresh(app, ["requirements"])
     if app.status not in ("assessing", "under_review"):
         return
@@ -120,7 +121,7 @@ def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, ac
 
 
 def withdraw(db: Session, expert: ExpertProfile, app_id: uuid.UUID, actor: User) -> Application:
-    app = db.get(Application, app_id)
+    app = get_locked(db, Application, app_id)
     if app is None or app.expert_id != expert.id:
         raise not_found("Application")
     _transition(db, app, "withdrawn", actor.id, "Withdrawn by expert")

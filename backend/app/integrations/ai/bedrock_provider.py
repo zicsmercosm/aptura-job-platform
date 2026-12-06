@@ -26,7 +26,7 @@ def _client():
         "bedrock-runtime",
         region_name=s.aws_region,
         config=Config(connect_timeout=10, read_timeout=s.ai_timeout_seconds,
-                      retries={"max_attempts": s.ai_max_retries + 1, "mode": "standard"}),
+                      retries={"total_max_attempts": s.ai_max_retries + 1, "mode": "standard"}),
     )
 
 

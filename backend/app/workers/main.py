@@ -16,7 +16,7 @@ from app.core import clock
 from app.core.config import get_settings
 from app.core.db import get_locked, SessionLocal
 from app.modules.outbox.models import OutboxEvent, ProcessedEvent
-from app.workers.handlers import HANDLERS
+from app.workers.handlers import HANDLERS, WrongWorker
 
 log = logging.getLogger("worker")
 MAX_ATTEMPTS = 5
@@ -25,6 +25,7 @@ MAX_ATTEMPTS = 5
 # event older than this was never picked up (lost message, queue outage) and is re-queued without charge.
 STALE_AFTER = timedelta(minutes=30)
 RELEASE_BACKOFF = timedelta(seconds=30)  # before retrying an event whose lease could not be taken
+WRONG_WORKER_BACKOFF = timedelta(minutes=5)  # before offering an event this worker can't run to another worker
 
 
 def _start_lease(event_id: uuid.UUID) -> int | None:
@@ -70,6 +71,11 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
             db.add(ProcessedEvent(event_id=event_id))
             ev.status = "done"
             db.commit()
+    except WrongWorker as exc:
+        # Not the event's fault (e.g. a worker still on the old embedding space during a switch): give it back
+        # uncharged so a compatible worker can take it, and leave the reason visible on the outbox row.
+        log.warning("handing back %s: %s", event_id, exc)
+        _release_lease(event_id, token, backoff=WRONG_WORKER_BACKOFF, note=str(exc))
     except Exception:
         if not handler_started:  # infrastructure failure before the handler ran: not the event's fault
             log.exception("delivery %s failed before its handler ran; releasing the lease uncharged", event_id)
@@ -79,14 +85,16 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
         _record_failure(event_id, token, traceback.format_exc())
 
 
-def _release_lease(event_id: uuid.UUID, token: int) -> None:
+def _release_lease(event_id: uuid.UUID, token: int, backoff: timedelta = RELEASE_BACKOFF, note: str | None = None) -> None:
     """Return a lease whose handler never started to pending after a backoff, without charging an attempt.
     Only the matching lease is released; if this fails too, the stale sweep reclaims the row."""
     try:
         with SessionLocal() as db:
             ev = get_locked(db, OutboxEvent, event_id)
             if ev is not None and ev.status == "running" and ev.attempts == token and not db.get(ProcessedEvent, event_id):
-                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
+                ev.status, ev.available_at = "pending", clock.now() + backoff
+                if note:
+                    ev.last_error = note[-2000:]
                 db.commit()
     except Exception:
         log.exception("could not release the lease on %s; the stale sweep will reclaim it", event_id)
@@ -165,7 +173,9 @@ def _release_unstarted(event_id: uuid.UUID, claimed_at: datetime) -> None:
         with SessionLocal() as db:
             ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
             if ev is not None and ev.status == "dispatched" and ev.available_at == claimed_at:
-                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
+                ev.status, ev.available_at = "pending", clock.now() + backoff
+                if note:
+                    ev.last_error = note[-2000:]
                 db.commit()
     except Exception:
         log.exception("could not release %s; the stale sweep will requeue it", event_id)

@@ -9,11 +9,15 @@ from app.modules.assessments.service import grade_attempt
 from app.modules.experts.cv import embed_profile, process_cv
 from app.modules.projects.service import embed_project
 
+class WrongWorker(AIConfigError):
+    """This worker can't run the event, but a correctly configured one can: hand it back without charging an attempt."""
+
+
 def _check_space(payload: dict) -> None:
     """Bulk re-embed events name the space they were queued for; refuse them on a differently configured worker."""
     wanted = payload.get("embedding_space")
     if wanted and wanted != get_embedder().space_id:
-        raise AIConfigError(f"Event targets embedding space {wanted}, but this worker is configured for {get_embedder().space_id}")
+        raise WrongWorker(f"Event targets embedding space {wanted}, but this worker is configured for {get_embedder().space_id}")
 
 
 def _embed_profile(db: Session, p: dict) -> None:

@@ -92,19 +92,25 @@ def _month_index(value: str | None, today: date, end: bool) -> int | None:
     m = _YM.match(value)
     if not m:
         return None
-    return int(m.group(1)) * 12 + (int(m.group(2)) - 1 if m.group(2) else 0)
+    month = int(m.group(2)) if m.group(2) else 1
+    if not 1 <= month <= 12:
+        return None
+    return int(m.group(1)) * 12 + month - 1
 
 
 def years_from_employment(employment: list[dict], today: date | None = None) -> int | None:
     """Whole years covered by the extracted employment dates, overlaps merged. None if any role's dates are unusable,
     so a partial history never produces a confident-looking number. Year-only dates count from January."""
     today = today or clock.now().date()
+    now = today.year * 12 + today.month - 1
     spans = []
     for job in employment or []:
         start, end = _month_index(job.get("start"), today, False), _month_index(job.get("end"), today, True)
         if start is None or end is None or end < start:
             return None
-        spans.append((start, end))
+        if start > now:  # a role that has not started yet adds no experience
+            continue
+        spans.append((start, min(end, now)))  # never count time after the reference date
     if not spans:
         return None
     total, cur_s, cur_e = 0, None, None

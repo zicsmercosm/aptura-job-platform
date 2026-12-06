@@ -174,7 +174,10 @@ docker-compose.yml  Postgres+pgvector, MinIO, ElasticMQ, api, worker, web
 - **Bedrock path** is implemented but was not smoke-tested from the build sandbox (no AWS credentials there). The S3 and SQS adapters
   were tested against an AWS API emulator; the Compose file uses MinIO and ElasticMQ.
 - **An expired project-test pass can only be retaken while attempts remain** on that assessment version (attempt limits
-  are per version for life). Ops can publish a new version if an expert has used them all.
+  are per version for life). Existing memberships and applications stay linked to the version they were created with,
+  so publishing a new version does not help them: there is no ops action yet to reset attempts or re-point an existing
+  step. The only route today is a new project or job that uses the new version (an expert can't be invited twice to the
+  same project or apply twice to the same job). Planned: an audited ops action to grant one more attempt.
 - **No infrastructure-as-code** yet; the AWS mapping is in the architecture note.
 - Cross-portal updates use short polling (4–5 s) rather than websockets.
 - Audit timestamps in seed data are all "today", since the seed runs through the live API.

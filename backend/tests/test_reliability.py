@@ -328,6 +328,10 @@ def test_stale_link_to_an_expired_pass_is_repaired_and_kept(ops, expert):
     ([{"start": "2010", "end": "2012"}, {"start": "2020", "end": "2023"}], 5),  # gap not counted
     ([{"start": "2019", "end": None}], None),  # unusable end date
     ([{"start": "around 2019", "end": "present"}], None),
+    ([{"start": "2020-00", "end": "2021-12"}], None),  # month 00 is not a month
+    ([{"start": "2020-13", "end": "2021-12"}], None),
+    ([{"start": "2020-01", "end": "2028-01"}], 6),  # future end capped at the reference date
+    ([{"start": "2020", "end": "2022"}, {"start": "2027", "end": "2029"}], 2),  # a role not started yet adds nothing
     ([], None),
 ])
 def test_years_derived_from_employment_dates(jobs, expected):
@@ -347,3 +351,19 @@ def test_finalize_profile_keeps_model_years_and_fills_missing_ones():
     assert finalize_profile({**base, "years_experience": 4}, "", date(2026, 12, 6))["years_experience"] == 4
     filled = finalize_profile({**base, "years_experience": None}, "", date(2026, 12, 6))
     assert filled["years_experience"] == 6 and filled["years_experience_source"] == "employment_dates"
+
+
+def test_wrong_space_event_is_handed_back_without_charging_an_attempt():
+    from app.modules.outbox.models import OutboxEvent
+    from app.modules.outbox.service import enqueue
+    from app.workers.main import run_db_once
+
+    with SessionLocal() as db:
+        enqueue(db, "project.changed", {"project_id": "00000000-0000-0000-0000-000000000000",
+                                        "embedding_space": "openrouter:x/y:1024"}, "reembed-wrong-space")
+        db.commit()
+    run_db_once()
+    with SessionLocal() as db:
+        ev = db.scalar(select(OutboxEvent).where(OutboxEvent.topic == "project.changed"))
+        assert ev.status == "pending" and ev.attempts == 0
+        assert "embedding space" in ev.last_error and ev.available_at > clock.now() + timedelta(minutes=4)
