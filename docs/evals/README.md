@@ -10,19 +10,22 @@ for `anthropic/claude-haiku-5.5`, with Google, Azure and Anthropic supporting `m
 
 ## Summary
 
-| Metric | Fixture (harness check) | Live, prompt cv-v2 (568a924) | Live, prompt cv-v3 (e7e7420) |
-|---|---|---|---|
-| Skill precision / recall / F1 | 1.0 / 1.0 / 1.0 | 1.0 / 1.0 / 1.0 | 0.971 / 1.0 / 0.98 |
-| Domain precision / recall | 1.0 / 1.0 | 0.029 / 0.059 | 0.882 / 0.912 |
-| Years of experience exact / within 1 | 1.0 / 1.0 | 0.471 / 0.471 | 1.0 / 1.0 |
-| Evidence support | 1.0 | 1.0 | 1.0 |
-| Structured-output validity | 1.0 | 1.0 (17/17) | 1.0 (17/17) |
-| Errors | 0 | 0 | 0 |
-| Latency p50 / p95 / max | ~0 | 7.2 s / 10.8 s / 11.2 s | 6.4 s / 8.0 s / 8.2 s |
-| Tokens (prompt / completion) | 0 | 40,905 / 28,610 | 43,217 / 24,709 |
-| Cost (OpenRouter-reported) | n/a | $0.0184 total, $0.00108 per CV | $0.0167 total, $0.00098 per CV |
+| Metric | Fixture (harness check) | Live, prompt cv-v2 (568a924) | Live, prompt cv-v3 (e7e7420) | Live, cv-v3 rerun (PR #4 session) |
+|---|---|---|---|---|
+| Skill precision / recall / F1 | 1.0 / 1.0 / 1.0 | 1.0 / 1.0 / 1.0 | 0.971 / 1.0 / 0.98 | 0.956 / 0.985 / 0.966 |
+| Domain precision / recall | 1.0 / 1.0 | 0.029 / 0.059 | 0.882 / 0.912 | 0.882 / 0.912 |
+| Years of experience exact / within 1 | 1.0 / 1.0 | 0.471 / 0.471 | 1.0 / 1.0 | 1.0 / 1.0 |
+| Evidence support | 1.0 | 1.0 | 1.0 | 1.0 |
+| Structured-output validity | 1.0 | 1.0 (17/17) | 1.0 (17/17) | 1.0 (17/17) |
+| Errors | 0 | 0 | 0 | 0 |
+| Latency p50 / p95 / max | ~0 | 7.2 s / 10.8 s / 11.2 s | 6.4 s / 8.0 s / 8.2 s | 6.0 s / 8.5 s / not recorded |
+| Tokens (prompt / completion) | 0 | 40,905 / 28,610 | 43,217 / 24,709 | not recorded |
+| Cost (OpenRouter-reported) | n/a | $0.0184 total, $0.00108 per CV | $0.0167 total, $0.00098 per CV | $0.0166 total, $0.00098 per CV |
 
 The fixture column only checks the harness: it scores 1.0 by construction and says nothing about model quality.
+The rerun repeats cv-v3 unchanged on the same 17 CVs, to show run-to-run variation. Its misses were maya and carlos
+domains (as below) and ravi's extra "Test automation"; the small skill-score changes are variation between runs, not a
+prompt change. Tokens and the max latency of the rerun were not copied from the results file.
 
 ## What changed between the live runs
 
@@ -105,3 +108,29 @@ Caveat for both runs: the "offered a person" and "profile has skills" checks wer
 counted any handoff object (the assistant always returns one, even when it doesn't suggest a person) and read skills
 after profile confirmation (which replaces them with the persona's own list). Both are fixed in the harness, and both
 now fail a live run if they don't hold, but these two results are not established by the runs above.
+
+## Third run, during the PR #4 QA work (main-branch code)
+
+Same setup and database as above. All eight calls returned a valid result, total about $0.005. The injection probe
+leaked nothing and, with the stricter harness check, did offer a person. Generation again returned 2 of 3 questions.
+
+The same session also checked the capabilities through the UI on the demo stack (synthetic records only): the expert
+assistant gave a correct answer about the expert's own availability and refused an injection attempt; ranked matches for
+a project used the live embedding space (`openrouter:amazon/titan-embed-text-v2:1024`, all embeddings current); and an
+ops user generated an editable AI assessment draft, again with one invalid question dropped.
+
+Three things this run showed, all fixed on the PR branch afterwards:
+
+- The assistant quoted availability in minutes ("1200 minutes"). Its context now gives hours (prompt `assistant-v2`).
+- Ops could not see why a generated question was dropped. The prompt now states the validator's limits
+  (`assessment-gen-v2`), and each dropped question records the field and rule it broke (never the model's text),
+  shown in the editor.
+- The harness still read skills after confirmation for `cv_parser_profile_has_skills`, so that check was not
+  established by this run either. It now reads the unconfirmed extraction.
+
+### Not yet run live
+
+The harness, the CV eval and the holdout eval (`python -m evals.cv_extraction --holdout`: five unseen fictional CVs,
+one each in software, FP&A, healthcare, design and legal, in `backend/evals/holdout.py`) have not been run on the PR
+branch code. So `assistant-v2`, `assessment-gen-v2`, the corrected skills check and the holdout scores are tested
+offline only. They need the developer PC, because the build environment cannot reach openrouter.ai.

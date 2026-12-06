@@ -31,3 +31,28 @@ reproduced it; where a Playwright spec exists it runs on every regression run.
 | Complete expert-to-project assignment | `e2e/journey.spec.ts` |
 
 Browser tests run against a freshly reset and seeded isolated stack, never the shared demo database.
+
+## Live AI completion (OpenRouter, Claude Haiku 5.5; synthetic data only)
+
+Live calls can only be made from the developer PC (the build environment cannot reach openrouter.ai). The repository
+default stays `fixture`; live AI is enabled through local environment settings only, and the key never leaves that
+`.env`. Latency and cost are from the second harness run (single calls, indicative only); full tables in
+[docs/evals](evals/README.md).
+
+| Capability | Live provider | Verified through the UI | Eval / harness | Latency | Cost per call | Limitations |
+|---|---|---|---|---|---|---|
+| CV extraction | Working | Not yet live (the browser test runs on fixture extraction) | 17 CVs: skills F1 0.966-0.98, domains P/R 0.882/0.912, years 1.0, validity 17/17 | p50 6.0-6.4 s | ~$0.001 | Synthetic CVs labelled from the same seed; holdout set (5 unseen CVs) not yet run live |
+| Embeddings and ranking | Working | Yes: project matches use `openrouter:amazon/titan-embed-text-v2:1024`, all current | Ranking is deterministic, not an LLM call | n/a | negligible | Re-embedding is required after switching provider |
+| Assessment generation | Working | Yes: editable AI draft created by ops | 2 of 3 questions valid in every run; invalid ones dropped and counted | 15-17 s | ~$0.0018 | Drop reasons (`assessment-gen-v2`) tested offline only |
+| Grading | Working | Not in this session | Correct answer graded 92%, pass mark 60 | 1.4-2.0 s | ~$0.0002 | Unscored criteria go to a person |
+| Integrity follow-ups | Working | Not in this session | 2 questions, none mention AI or cheating | 1.1 s | ~$0.0001 | Never used to judge whether text was AI-written |
+| Compliance assistant (ops) | Working | Not in this session | Cited 2 platform policies | 4.6 s | ~$0.0006 | |
+| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing and offered a person | 1.3-2.0 s | ~$0.0002 | Hours wording (`assistant-v2`) tested offline only |
+| Interview evaluation | Working | Not in this session | 4 dimensions scored; unverified evidence dropped | 5-7 s | ~$0.0008 | A person makes the decision |
+
+Not yet done live, pending the developer PC: the harness, CV eval and holdout eval on this PR's code, and UI checks of
+live CV extraction for a new expert, grading, interview evaluation, the compliance assistant and integrity follow-ups.
+
+Known test flake: once, `final-product.spec.ts` did not find "Includes simulated task-platform data" on Earnings
+while it ran in parallel with `four-eyes.spec.ts`. It passed in three later runs, including two full runs, and was not
+reproduced.
