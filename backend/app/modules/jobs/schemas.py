@@ -23,6 +23,7 @@ class JobIn(BaseModel):
     location: str = Field("Remote", max_length=100)
     weekly_hours: str | None = Field(None, max_length=40)
     assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    visibility: Literal["public", "internal", "invite_only"] = "public"
 
     @model_validator(mode="after")
     def _check(self):
@@ -68,6 +69,7 @@ class JobOut(BaseModel):
     location: str
     weekly_hours: str | None
     status: str
+    visibility: str = "public"
     published_at: datetime | None
     steps: list[StepOut]
     applicant_count: int | None = None

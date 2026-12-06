@@ -11,6 +11,7 @@ export type Job = {
   pool_id: string | null; pool_name: string | null; title: string; summary: string; description: string;
   requirements: string[]; skills: string[]; domain: string | null; pay_min: string | null; pay_max: string | null;
   pay_unit: string; currency: string; location: string; weekly_hours: string | null; status: string;
+  visibility: "public" | "internal" | "invite_only";
   published_at: string | null; steps: Step[]; applicant_count: number | null;
   my_application: { id: string; status: string } | null;
 };
@@ -46,6 +47,7 @@ export type Membership = {
   steps: { requirement_id: string; name: string; status: string; carried_over: boolean; score: number | null }[];
   blockers: { code: string; message: string; overridable?: boolean }[];
   eligibility_override: { codes: string[]; messages: string[]; reason: string; by: string; at: string } | null;
+  credit?: { channel: string; via: "application" | "project_invitation"; credited_to: string | null } | null;
 };
 
 export type Project = {
@@ -58,5 +60,6 @@ export type Project = {
 
 export type Assessment = {
   id: string; name: string; description: string; kind: string; skill_tags: string[];
+  versions?: { id: string; version: number; status: string }[];
   latest: { id: string; version: number; question_count: number; passing_score: number; max_attempts: number; validity_days: number; time_limit_minutes: number | null; auto_decide: boolean } | null;
 };

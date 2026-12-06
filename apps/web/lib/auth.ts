@@ -28,12 +28,14 @@ export function homeFor(me: Me) {
 export function useRequireRole(role: "expert" | "ops") {
   const { data: me, isLoading } = useMe();
   const router = useRouter();
+  const qc = useQueryClient();
   const allowed = !!me && (role === "ops" ? me.roles.some((r) => r === "ops" || r === "admin") : me.roles.includes("expert"));
   useEffect(() => {
     if (isLoading) return;
-    if (!me) router.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`);
+    // Session ended without sign-out: drop cached data so the next person on this browser never sees it.
+    if (!me) { qc.removeQueries({ predicate: (q) => q.queryKey[0] !== "me" }); router.replace(`/login?next=${encodeURIComponent(window.location.pathname)}`); }
     else if (!allowed) router.replace(homeFor(me));
-  }, [me, isLoading, allowed, router]);
+  }, [me, isLoading, allowed, router, qc]);
   return { me, ready: allowed };
 }
 

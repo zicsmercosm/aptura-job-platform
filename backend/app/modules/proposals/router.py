@@ -1,0 +1,138 @@
+import uuid
+
+from fastapi import APIRouter, Depends
+from sqlalchemy.orm import Session
+
+from app.core.db import get_db
+from app.core.errors import not_found
+from app.core.security import require_expert, require_ops
+from app.modules.auth.models import User
+from app.modules.experts import service as experts
+from app.modules.integrity import service as integrity
+from app.modules.proposals import service
+from app.modules.proposals.models import Proposal, ProposalForm
+from app.modules.proposals.schemas import DecideIn, DraftIn, FormIn, StartIn, SubmitIn
+
+router = APIRouter(prefix="/api/v1", tags=["proposals"])
+
+
+# --- Ops ---------------------------------------------------------------------------------------------------------------
+
+@router.get("/ops/projects/{project_id}/proposal-forms")
+def list_forms(project_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return [service.form_out(db, f) for f in service.forms_for_project(db, project_id)]
+
+
+@router.post("/ops/projects/{project_id}/proposal-forms", status_code=201)
+def create_form(project_id: uuid.UUID, body: FormIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    f = service.create_form(db, project_id, body, user)
+    db.commit()
+    return service.form_out(db, f)
+
+
+@router.get("/ops/proposal-forms/{form_id}")
+def get_form(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    f = db.get(ProposalForm, form_id)
+    if f is None:
+        raise not_found("Proposal form")
+    return service.form_out(db, f)
+
+
+@router.put("/ops/proposal-forms/{form_id}")
+def update_form(form_id: uuid.UUID, body: FormIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    f = service.update_form(db, form_id, body, user)
+    db.commit()
+    return service.form_out(db, f)
+
+
+@router.post("/ops/proposal-forms/{form_id}/publish")
+def publish_form(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    f = service.publish_form(db, form_id, user)
+    db.commit()
+    return service.form_out(db, f)
+
+
+@router.post("/ops/proposal-forms/{form_id}/versions", status_code=201)
+def new_version(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    f = service.new_version(db, form_id, user)
+    db.commit()
+    return service.form_out(db, f)
+
+
+@router.post("/ops/proposal-forms/{form_id}/close")
+def close_form(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    f = service.close_form(db, form_id, user)
+    db.commit()
+    return service.form_out(db, f)
+
+
+@router.get("/ops/proposals")
+def ops_proposals(status: str | None = None, form_id: uuid.UUID | None = None, user: User = Depends(require_ops),
+                  db: Session = Depends(get_db)):
+    return [service.proposal_out(db, p, ops=True) for p in service.ops_list(db, status, form_id)]
+
+
+@router.get("/ops/proposals/{proposal_id}")
+def ops_proposal(proposal_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = db.get(Proposal, proposal_id)
+    if p is None:
+        raise not_found("Proposal")
+    service.ensure_not_draft_for_ops(p)
+    return service.proposal_out(db, p, ops=True) | {
+        "form": service.form_out(db, p.form, ops=False),
+        "integrity": {"detector": integrity.detector_status(),
+                      "signals": [integrity.signal_out(s, True) for s in integrity.for_subject(db, "proposal", p.id)]}}
+
+
+@router.post("/ops/proposals/{proposal_id}/decide")
+def decide(proposal_id: uuid.UUID, body: DecideIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = service.decide(db, proposal_id, body.outcome, body.reason, user)
+    db.commit()
+    return service.proposal_out(db, p, ops=True)
+
+
+# --- Expert ------------------------------------------------------------------------------------------------------------
+
+@router.get("/me/proposal-forms")
+def open_forms(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    return service.open_forms(db, experts.profile_for_user(db, user))
+
+
+@router.get("/me/proposals")
+def my_proposals(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    return [service.proposal_out(db, p) for p in service.mine(db, experts.profile_for_user(db, user))]
+
+
+@router.post("/me/proposal-forms/{form_id}/proposals", status_code=201)
+def start(form_id: uuid.UUID, body: StartIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    p = service.start(db, experts.profile_for_user(db, user), form_id, body.role, body.category, user)
+    db.commit()
+    return service.proposal_out(db, p)
+
+
+@router.get("/me/proposals/{proposal_id}")
+def my_proposal(proposal_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    p = service._own(db, experts.profile_for_user(db, user), proposal_id)
+    return service.proposal_out(db, p) | {"form": service.form_out(db, p.form, ops=False),
+                                         "required_declarations": [d.out() for d in service.required_declarations(db, p)]}
+
+
+@router.put("/me/proposals/{proposal_id}/draft")
+def save_draft(proposal_id: uuid.UUID, body: DraftIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    p = service.save_draft(db, experts.profile_for_user(db, user), proposal_id, body.answers)
+    db.commit()
+    return {"draft_saved_at": p.draft_saved_at.isoformat()}
+
+
+@router.post("/me/proposals/{proposal_id}/submit")
+def submit(proposal_id: uuid.UUID, body: SubmitIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    p = service.submit(db, experts.profile_for_user(db, user), proposal_id, body.answers, body.declarations, user)
+    db.commit()
+    return service.proposal_out(db, p)
+
+
+@router.post("/me/proposals/{proposal_id}/withdraw")
+def withdraw(proposal_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    p = service.withdraw(db, experts.profile_for_user(db, user), proposal_id, user)
+    db.commit()
+    return service.proposal_out(db, p)

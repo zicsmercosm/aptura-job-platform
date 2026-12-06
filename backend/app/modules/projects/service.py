@@ -49,8 +49,11 @@ def _apply(db: Session, p: Project, body: ProjectIn) -> None:
         setattr(p, f, getattr(body, f))
     p.currency = body.currency.upper()
     for vid in body.assessment_version_ids:
-        if db.get(AssessmentVersion, vid) is None:
+        v = db.get(AssessmentVersion, vid)
+        if v is None:
             raise not_found("Assessment version")
+        if v.status != "published":
+            raise DomainError("version_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
     p.assessments = [ProjectAssessment(assessment_version_id=v, position=i) for i, v in enumerate(dict.fromkeys(body.assessment_version_ids))]
 
 
@@ -123,7 +126,7 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
     m = ProjectMembership(project_id=project.id, expert_id=expert.id, status="invited", invited_by=actor.id,
                           invited_at=clock.now(), match_snapshot=match_snapshot)
     m.terms = [EngagementTerms(version=1, role=body.role, rate=body.rate, currency=body.currency.upper(),
-                               weekly_hours=body.weekly_hours, notes=body.notes)]
+                               weekly_hours=body.weekly_hours, rate_unit=body.rate_unit, notes=body.notes)]
     db.add(m)
     try:
         db.flush()
@@ -138,7 +141,17 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
     return m
 
 
-def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept: bool, actor: User) -> ProjectMembership:
+def own_membership(db: Session, expert: ExpertProfile, membership_id: uuid.UUID) -> ProjectMembership:
+    m = db.get(ProjectMembership, membership_id)
+    if m is None or m.expert_id != expert.id:
+        raise not_found("Membership")
+    return m
+
+
+def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept: bool, actor: User,
+            declarations: list[str] | None = None) -> ProjectMembership:
+    from app.modules.compliance import policy as cp
+
     m = get_locked(db, ProjectMembership, membership_id)
     if m is None or m.expert_id != expert.id:
         raise not_found("Invitation")
@@ -147,6 +160,11 @@ def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept
     if not accept:
         _transition(db, m, "declined", actor.id)
     else:
+        # Onboarding checkpoint: the project's declarations (confidentiality and the project's own) at the current
+        # project policy version.
+        required = cp.project_declarations(db, m.project_id)
+        cp.enforce(cp.Decision(cp.missing_declarations(required, declarations)))
+        cp.record_declarations(db, actor.id, "membership", m.id, required)
         m.current_terms.accepted_at = clock.now()
         reqs = _requirements(db, m)
         _transition(db, m, "ready" if all(r.status == "satisfied" for r in reqs) else "requirements_pending", actor.id)
@@ -208,6 +226,12 @@ def assignment_blockers(db: Session, m: ProjectMembership, project: Project) -> 
     expert = db.get(ExpertProfile, m.expert_id)
     blockers.extend(evaluate(project, expert).blockers)
     blockers.extend(readiness(db, m.expert_id).blockers)
+    # Shared compliance policy service: project declarations at the current policy version (blocked) and a confirmed
+    # integrity violation on record (human review: an admin can proceed with a reason, like other eligibility checks).
+    from app.modules.compliance.policy import membership_findings
+
+    for f in membership_findings(db, m, stage="assignment"):
+        blockers.append(Blocker(f.code, f.explanation, overridable=f.severity == "human_review"))
     assigned = db.scalar(select(func.count()).where(ProjectMembership.project_id == project.id, ProjectMembership.status == "assigned")) or 0
     if m.status != "assigned" and assigned >= project.capacity:
         blockers.append(Blocker("capacity_full", f"Project is at capacity ({assigned}/{project.capacity})"))
@@ -271,6 +295,9 @@ def end_membership(db: Session, membership_id: uuid.UUID, action: str, reason: s
     m.ended_at, m.end_reason = clock.now(), reason
     if target == "completed":
         m.ops_rating = rating
+    from app.modules.workforce.service import release_membership
+
+    release_membership(db, m, reason)
     expert = db.get(ExpertProfile, m.expert_id)
     notify(db, expert.user_id, "membership_ended", f"{m.project.name}: {'removed from project' if target == 'removed' else 'project completed'}",
            "", "/expert/projects")
@@ -298,7 +325,14 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
         steps=steps, blockers=[BlockerOut(code=b.code, message=b.message, overridable=b.overridable) for b in blockers],
         # Ops-only record (admin id, internal rationale); the expert's own view leaves it out.
         eligibility_override=m.eligibility_override if include_blockers else None,
+        credit=_credit(db, m) if include_blockers else None,
     )
+
+
+def _credit(db: Session, m: ProjectMembership) -> dict:
+    from app.modules.sourcing.service import membership_credit
+
+    return membership_credit(db, m)
 
 
 def to_project_out(db: Session, p: Project, with_members: bool = False) -> ProjectOut:
@@ -315,5 +349,6 @@ def to_project_out(db: Session, p: Project, with_members: bool = False) -> Proje
         id=p.id, name=p.name, client_name=p.client.name if p.client else None, description=p.description, status=p.status,
         capacity=p.capacity, assigned_count=assigned, mandatory_skills=p.mandatory_skills, preferred_skills=p.preferred_skills,
         domains=p.domains, min_years_experience=p.min_years_experience, default_rate=p.default_rate, currency=p.currency,
-        weekly_hours=p.weekly_hours, start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
+        weekly_hours=p.weekly_hours, payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
+        start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
     )

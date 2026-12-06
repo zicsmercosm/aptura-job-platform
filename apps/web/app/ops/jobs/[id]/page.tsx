@@ -6,6 +6,7 @@ import { toast } from "sonner";
 import { OfferModal } from "@/components/offer-modal";
 import { ProfileSummary } from "@/components/profile-summary";
 import { ReasonModal } from "@/components/reason-modal";
+import { SourcingPanel } from "@/components/sourcing-panel";
 import { Badge, Button, Card, Empty, ErrorBox, PageHeader, Spinner, StatusBadge } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { date, money } from "@/lib/format";
@@ -52,6 +53,10 @@ export default function OpsJob({ params }: { params: Promise<{ id: string }> }) 
         </div>
       </Card>
 
+      <details className="mb-6" data-testid="sourcing-details">
+        <summary className="mb-3 cursor-pointer text-lg font-semibold">Sourcing: invitations, links and funnel <Badge tone={j.visibility === "public" ? "neutral" : "warning"}>{j.visibility.replace("_", " ")}</Badge></summary>
+        <SourcingPanel jobId={j.id} published={j.status === "published"} />
+      </details>
       <h2 className="mb-3 text-lg font-semibold">Applicants ({apps.data?.length ?? 0})</h2>
       {apps.isLoading ? <Spinner /> : !apps.data?.length ? <Empty title="No applicants yet">Applicants appear here as soon as they apply.</Empty> : (
         <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)]">

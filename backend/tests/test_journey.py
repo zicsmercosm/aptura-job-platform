@@ -1,5 +1,5 @@
 """The P0 end-to-end journey across both roles, at the API level."""
-from tests.conftest import cv_pdf, drain, make_expert
+from tests.conftest import cv_pdf, drain, make_expert, decl, accept_invitation
 
 QUIZ = {
     "name": "Python fundamentals",
@@ -48,7 +48,7 @@ def answer_quiz(expert, req_id, correct=True):
     att = expert.ok("POST", f"/api/v1/assessment-requirements/{req_id}/start")
     assert "correct" not in str(att["questions"]), "answer key leaked"
     answers = {"q1": "b", "q2": ["a", "c"]} if correct else {"q1": "a", "q2": ["b"]}
-    return expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": answers})
+    return expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": answers})
 
 
 def test_full_journey(ops, expert):
@@ -117,7 +117,7 @@ def test_full_journey(ops, expert):
     m = ops.ok("POST", f"/api/v1/ops/projects/{project['id']}/invitations", 201, json={"expert_id": expert_id, "rate": 55})
     r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
     assert r.status_code == 409 and r.json()["error"]["blocked_by"][0]["code"] == "terms_not_accepted"
-    expert.ok("POST", f"/api/v1/me/invitations/{m['id']}/respond", json={"accept": True})
+    accept_invitation(expert, m['id'])
     m = ops.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign")
     assert m["status"] == "assigned"
     mine = expert.ok("GET", "/api/v1/me/projects")
@@ -203,7 +203,7 @@ def test_capacity_and_removal_keeps_history(ops):
     ms = []
     for e, eid in zip(experts, ids):
         m = ops.ok("POST", f"/api/v1/ops/projects/{p['id']}/invitations", 201, json={"expert_id": eid, "rate": 40})
-        e.ok("POST", f"/api/v1/me/invitations/{m['id']}/respond", json={"accept": True})
+        accept_invitation(e, m['id'])
         ms.append(m)
     ops.ok("POST", f"/api/v1/ops/memberships/{ms[0]['id']}/assign")
     r = ops.post(f"/api/v1/ops/memberships/{ms[1]['id']}/assign")

@@ -13,6 +13,7 @@ from app.core import clock
 from app.core.errors import DomainError
 from app.integrations.ai import get_embedder, get_llm
 from app.integrations.storage import get_storage
+from app.modules.ai_usage import service as ai_usage
 from app.modules.experts.models import CvExtraction, ExpertDocument, ExpertEmbedding, ExpertProfile, Skill
 
 PDF = "application/pdf"
@@ -167,6 +168,8 @@ def process_cv(db: Session, document_id: str, generation: int) -> None:
         doc.processing_error = None
         return
 
+    if result.source == "ai":
+        ai_usage.record(db, "cv_parser", result.prompt_version, result.model_id, result.usage, subject_type="document", subject_id=doc.id)
     profile = finalize_profile(result.output.profile.model_dump(), text_norm)
     db.add(
         CvExtraction(

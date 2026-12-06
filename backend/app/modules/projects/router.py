@@ -6,7 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.errors import not_found
+from app.core.errors import DomainError, not_found
 from app.core.security import require_expert, require_ops
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
@@ -113,6 +113,34 @@ def my_projects(user: User = Depends(require_expert), db: Session = Depends(get_
 def respond(membership_id: uuid.UUID, body: dict, user: User = Depends(require_expert), db: Session = Depends(get_db)):
     if "accept" not in body:
         raise not_found("Decision")
-    m = service.respond(db, experts.profile_for_user(db, user), membership_id, bool(body["accept"]), user)
+    decl = body.get("declarations") or []
+    if not isinstance(decl, list) or not all(isinstance(x, str) for x in decl):
+        raise DomainError("invalid_declarations", "declarations must be a list of declaration keys", 422)
+    m = service.respond(db, experts.profile_for_user(db, user), membership_id, bool(body["accept"]), user, decl)
     db.commit()
     return service.to_membership_out(db, m, include_blockers=False)
+
+
+@router.get("/me/memberships/{membership_id}/declarations")
+def membership_declarations(membership_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    """The project declarations at the current project policy version, and which are still to be made."""
+    from app.modules.compliance import policy as cp
+
+    m = service.own_membership(db, experts.profile_for_user(db, user), membership_id)
+    required = cp.project_declarations(db, m.project_id)
+    missing = {d.key for d in cp.declared(db, "membership", m.id, required)}
+    return [d.out() | {"declared": d.key not in missing} for d in required]
+
+
+@router.post("/me/memberships/{membership_id}/declarations")
+def make_declarations(membership_id: uuid.UUID, body: dict, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    """Re-declare after a project policy change (new version)."""
+    from app.modules.compliance import policy as cp
+
+    m = service.own_membership(db, experts.profile_for_user(db, user), membership_id)
+    required = cp.project_declarations(db, m.project_id)
+    outstanding = cp.declared(db, "membership", m.id, required)
+    cp.enforce(cp.Decision(cp.missing_declarations(outstanding, body.get("declarations") or [])))
+    cp.record_declarations(db, user.id, "membership", m.id, outstanding)
+    db.commit()
+    return [d.out() | {"declared": True} for d in required]

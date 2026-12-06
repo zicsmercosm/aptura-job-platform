@@ -2,15 +2,38 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { use, useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card, ErrorBox, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
-import { api, post } from "@/lib/api";
+import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useDraftSave } from "@/lib/use-draft-save";
+import { Badge, Button, Card, DeclarationChecklist, type Declaration, ErrorBox, FindingList, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { api, findingsFor, post } from "@/lib/api";
 
-type Q = { id: string; type: "mcq" | "multi_select" | "short_text" | "long_text"; prompt: string; points: number; options?: { id: string; text: string }[]; criteria?: string[]; max_words?: number | null };
+function FileAnswer({ attemptId, q, files, onUploaded, onBusy }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void; onBusy: (id: string, busy: boolean) => void }) {
+  const up = useMutation({
+    mutationFn: (file: File) => { const form = new FormData(); form.append("question_id", q.id); form.append("file", file); return api<FileRef>(`/me/attempts/${attemptId}/files`, { method: "POST", form }); },
+    onSuccess: onUploaded,
+  });
+  useEffect(() => onBusy(q.id, up.isPending), [q.id, up.isPending, onBusy]);  // submit waits for a replacement upload
+  const mine = files.filter((f) => f.question_id === q.id);
+  return (
+    <div className="space-y-2 text-sm">
+      <input type="file" aria-label={`Upload for ${q.id}`} accept={(q.allowed_types ?? []).map((t) => "." + t).join(",") || undefined}
+        onChange={(e) => e.target.files?.[0] && up.mutate(e.target.files[0])} />
+      <p className="text-xs text-muted">Accepted: {(q.allowed_types?.length ? q.allowed_types : ["pdf", "docx", "xlsx", "pptx", "csv", "txt", "md", "zip", "png", "jpg"]).join(", ")}. Reviewed by a person; never sent to an AI model.</p>
+      {up.isPending && <p className="text-muted">Uploading…</p>}
+      <ErrorBox error={up.error} />
+      {mine.length > 0 && <p>Uploaded: {mine.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/attempt-files/${f.id}/download`}>{f.filename}</a>)} (the latest is submitted)</p>}
+    </div>
+  );
+}
+
+type Q = { id: string; type: "mcq" | "multi_select" | "short_text" | "long_text" | "numeric" | "url" | "file"; prompt: string; points: number; required?: boolean; allowed_types?: string[]; options?: { id: string; text: string }[]; criteria?: string[]; max_words?: number | null };
+type FileRef = { id: string; filename: string; size_bytes: number; question_id?: string };
 type Attempt = {
   id: string; assessment: string; instructions: string; status: string; attempt_no: number; max_attempts: number;
+  deliverables: string[]; reference_files: FileRef[]; files: FileRef[];
   deadline_at: string | null; server_now: string; questions: Q[]; answers: Record<string, string | string[]>;
   final_score: number | null; passing_score: number; feedback: string[];
+  draft_saved_at: string | null; required_declarations: Declaration[];
 };
 
 function useCountdown(deadline: string | null, serverNow: string | undefined) {
@@ -34,24 +57,142 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     queryKey: ["attempt", id], queryFn: () => api<Attempt>(`/me/attempts/${id}`),
     refetchInterval: (q) => (q.state.data && q.state.data.status !== "in_progress" && !["passed", "failed"].includes(q.state.data.status) ? 3000 : false),
   });
-  const storageKey = `attempt-${id}`;
+  // This device's unsaved answers, one record per tab (so one tab's save never deletes another tab's unsaved work).
+  const prefix = `attempt-${id}:`;
+  const tabKey = useRef<string>("");
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
+  const [uploading, setUploading] = useState<Record<string, boolean>>({});
+  const onBusy = useCallback((qid: string, b: boolean) => setUploading((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
+  const anyUploading = Object.values(uploading).some(Boolean);
+  const [declared, setDeclared] = useState<string[]>([]);
+  const [reviewing, setReviewing] = useState(false);
+  const [dirty, setDirty] = useState(false);  // true after an edit, or when this device holds edits the server never acknowledged
+  // Questions edited here since the server last acknowledged them. Recovery is decided by these, never by comparing
+  // clocks, and autosave sends only these, so a stale tab can't overwrite answers it never touched.
+  const edited = useRef<Set<string>>(new Set());
+  // Questions this tab has edited at all (even once saved): another tab's idle record never overrides them.
+  const touched = useRef<Set<string>>(new Set());
+  const [recovered, setRecovered] = useState(false);
+  type Local = { answers: Record<string, string | string[]>; edited: string[]; at: number };
+  const persist = useCallback((current: Record<string, string | string[]>) => {
+    if (!tabKey.current) return;
+    if (edited.current.size === 0) { localStorage.removeItem(tabKey.current); return; }
+    const mine = [...edited.current];
+    localStorage.setItem(tabKey.current, JSON.stringify({ answers: Object.fromEntries(mine.map((q) => [q, current[q]])), edited: mine, at: Date.now() } satisfies Local));
+  }, []);
   useEffect(() => {
     if (!a) return;
-    const saved = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
-    setAnswers(saved ? JSON.parse(saved) : a.answers ?? {});
+    // This tab's record key survives a reload of the tab (sessionStorage) and is new in a new tab.
+    let tab = sessionStorage.getItem(prefix + "tab");
+    if (!tab) { tab = Math.random().toString(36).slice(2); sessionStorage.setItem(prefix + "tab", tab); }
+    tabKey.current = prefix + tab;
+    // The server's draft is the starting point; unsaved answers from this device's records are laid over it (oldest
+    // first), so neither a newer draft from another device nor unsaved local edits are lost. Another tab's record is
+    // taken over only once it has been idle for a while (that tab was closed or can't save); a busy tab keeps its own.
+    const STALE_MS = 2 * 60_000;
+    const records: { key: string; rec: Local }[] = [];
+    // The single record of earlier versions: a raw answer map, or {answers, at}. Its answers are recovered where they
+    // differ from the server's draft, then the old key is removed.
+    const legacyRaw = localStorage.getItem(`attempt-${id}`);
+    if (legacyRaw) {
+      try {
+        const old = JSON.parse(legacyRaw) as Record<string, unknown> | null;
+        const map = (old && typeof old === "object" && "answers" in old && typeof old.answers === "object" ? old.answers : old) as Record<string, string | string[]> | null;
+        const srv = a.answers ?? {};
+        const changed = Object.keys(map ?? {}).filter((q) => JSON.stringify(map![q]) !== JSON.stringify(srv[q] ?? null));
+        // Always listed, so it is removed below even when nothing differs (its answers are then already saved).
+        records.push({ key: `attempt-${id}`, rec: { answers: map ?? {}, edited: changed, at: 0 } });
+      } catch { /* unreadable: nothing to recover */ }
+    }
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(prefix) || key === prefix + "tab") continue;
+      try {
+        const rec = JSON.parse(localStorage.getItem(key) ?? "null") as Local | null;
+        const mine = key === tabKey.current;
+        if (rec && Array.isArray(rec.edited) && rec.answers && (mine || Date.now() - (rec.at ?? 0) > STALE_MS)) records.push({ key, rec });
+      } catch { /* ignore a corrupt record */ }
+    }
+    records.sort((x, y) => (x.rec.at ?? 0) - (y.rec.at ?? 0));
+    const pending: Record<string, string | string[]> = {};
+    for (const { rec } of records) for (const q of rec.edited) if (rec.answers[q] !== undefined) pending[q] = rec.answers[q];
+    const server = a.answers ?? {};
+    edited.current = new Set(Object.keys(pending));
+    const merged = { ...server, ...pending };
+    setAnswers(merged);
+    setDirty(edited.current.size > 0);
+    setRecovered(Object.keys(pending).some((q) => JSON.stringify(server[q]) !== JSON.stringify(pending[q])));
+    persist(merged);
+    for (const { key } of records) if (key !== tabKey.current) localStorage.removeItem(key);
   }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { if (Object.keys(answers).length) localStorage.setItem(storageKey, JSON.stringify(answers)); }, [answers, storageKey]);
+  useEffect(() => { if (dirty) persist(answers); }, [answers, dirty, persist]);
+  // Server-side draft: the edited answers are saved a moment after each change, so they survive a new device or a
+  // cleared browser.
+  const inProgress = a?.status === "in_progress";
+  const latestAnswers = useRef(answers);
+  latestAnswers.current = answers;
+  // A record from another tab that was still busy at load is taken over once it goes idle, without a reload. Answers
+  // edited in this tab win; the other tab's answers fill only questions this tab hasn't touched.
+  useEffect(() => {
+    if (a?.status !== "in_progress") return;
+    const STALE_MS = 2 * 60_000;
+    const t = setInterval(() => {
+      const adopted: Record<string, string | string[]> = {};
+      const keys: string[] = [];
+      const idle: Local[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key || !key.startsWith(prefix) || key === prefix + "tab" || key === tabKey.current) continue;
+        try {
+          const rec = JSON.parse(localStorage.getItem(key) ?? "null") as Local | null;
+          if (!rec || !Array.isArray(rec.edited) || !rec.answers || Date.now() - (rec.at ?? 0) <= STALE_MS) continue;
+          idle.push(rec);
+          keys.push(key);
+        } catch { /* ignore a corrupt record */ }
+      }
+      if (!keys.length) return;
+      idle.sort((x, y) => (x.at ?? 0) - (y.at ?? 0));  // oldest first, so the newest unsaved answer wins
+      for (const rec of idle) for (const q of rec.edited) {
+        if (rec.answers[q] !== undefined && !edited.current.has(q) && !touched.current.has(q)) adopted[q] = rec.answers[q];
+      }
+      for (const q of Object.keys(adopted)) edited.current.add(q);
+      const next = { ...latestAnswers.current, ...adopted };
+      persist(next);  // copied into this tab's record before the idle records are removed
+      keys.forEach((k) => localStorage.removeItem(k));
+      if (Object.keys(adopted).length) { setAnswers(next); setDirty(true); setRecovered(true); }
+    }, 30_000);
+    return () => clearInterval(t);
+  }, [a?.status, prefix, persist]); // eslint-disable-line react-hooks/exhaustive-deps
+  const unsaved = useMemo(() => Object.fromEntries([...edited.current].map((q) => [q, answers[q] ?? null])), [answers]);
+  const onSaved = useCallback((snap: Record<string, string | string[] | null>) => {
+    // An answer stays unsaved if it wasn't in the snapshot or has changed since.
+    const now = latestAnswers.current;
+    edited.current = new Set([...edited.current].filter((q) => !(q in snap) || JSON.stringify(now[q] ?? null) !== JSON.stringify(snap[q])));
+    persist(now);
+  }, [persist]);
+  // Each save reads what is still unsaved at send time, so a save queued during a request never resends an answer
+  // that request settled (it could overwrite a newer value saved elsewhere).
+  const readUnsaved = useCallback(() => {
+    if (edited.current.size === 0) return null;
+    const now = latestAnswers.current;
+    return Object.fromEntries([...edited.current].map((q) => [q, now[q] ?? null])) as Record<string, string | string[] | null>;
+  }, []);
+  const draft = useDraftSave(`/me/attempts/${id}/draft`, unsaved, inProgress && Object.keys(unsaved).length > 0, dirty,
+                             a?.draft_saved_at ?? null, 1500, onSaved, readUnsaved);
   const left = useCountdown(a?.deadline_at ?? null, a?.server_now);
   const submit = useMutation({
-    mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers }),
-    onSuccess: (res) => { localStorage.removeItem(storageKey); qc.setQueryData(["attempt", id], res); qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "attempt" }); },
+    mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers, declarations: declared }),
+    onSuccess: (res) => {
+      Object.keys(localStorage).filter((k) => k.startsWith(prefix)).forEach((k) => localStorage.removeItem(k));
+      edited.current = new Set();
+      qc.setQueryData(["attempt", id], res); qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "attempt" }); },
+    onError: () => setReviewing(true),  // show the findings next to the declarations and answers
   });
   useEffect(() => { if (left === 0 && a?.status === "in_progress" && !submit.isPending) submit.mutate(); }, [left]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (isLoading) return <Spinner />;
   if (!a) return <ErrorBox error={error} />;
-  const set = (qid: string, v: string | string[]) => setAnswers((prev) => ({ ...prev, [qid]: v }));
+  const set = (qid: string, v: string | string[]) => { edited.current.add(qid); touched.current.add(qid); setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
   const answered = a.questions.filter((q) => { const v = answers[q.id]; return Array.isArray(v) ? v.length > 0 : !!v?.toString().trim(); }).length;
 
   if (a.status !== "in_progress") {
@@ -67,7 +208,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
               {a.feedback.length > 0 && <div className="mt-4 space-y-2">{a.feedback.map((f, i) => <p key={i} className="rounded-lg bg-surface-2 p-3 text-sm">{f}</p>)}</div>}
             </>
           ) : (
-            <p className="text-sm">Submitted. Your written answers are being reviewed; you&apos;ll get a notification with the result.</p>
+            <p className="text-sm">Submitted. A person reviews written and practical answers before any decision; you&apos;ll get a notification with the result.</p>
           )}
           <Button className="mt-5" variant="secondary" onClick={() => router.push("/expert/applications")}>Back to applications</Button>
         </Card>
@@ -81,12 +222,21 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         actions={left !== null && (
           <Badge tone={left < 120_000 ? "danger" : "info"} className="text-sm"><Clock className="size-4" />{Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")} left</Badge>
         )} />
-      {a.instructions && <Card className="mb-4 text-sm">{a.instructions}</Card>}
-      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submit.mutate(); }}>
+      {(a.instructions || a.deliverables.length > 0 || a.reference_files.length > 0) && (
+        <Card className="mb-4 space-y-2 text-sm">
+          {a.instructions && <p className="whitespace-pre-wrap">{a.instructions}</p>}
+          {a.deliverables.length > 0 && <div><p className="font-medium">Deliverables</p><ul className="list-disc pl-5">{a.deliverables.map((d) => <li key={d}>{d}</li>)}</ul></div>}
+          {a.reference_files.length > 0 && <p>Reference files: {a.reference_files.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/assessment-files/${f.id}/download`}>{f.filename}</a>)}</p>}
+        </Card>
+      )}
+      <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (reviewing) submit.mutate(); else setReviewing(true); }}>
         {a.questions.map((q, i) => (
           <Card key={q.id}>
             <fieldset>
-              <legend className="mb-3 font-medium"><span className="text-muted">{i + 1}.</span> {q.prompt}</legend>
+              <legend className="mb-3 font-medium"><span className="text-muted">{i + 1}.</span> {q.prompt}{q.required && <span className="text-danger"> *</span>}</legend>
+              {q.type === "numeric" && <Input type="number" step="any" aria-label={`Answer to question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
+              {q.type === "url" && <Input type="url" placeholder="https://" aria-label={`Link for question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
+              {q.type === "file" && <FileAnswer attemptId={a.id} q={q} files={a.files} onUploaded={(f) => { qc.setQueryData(["attempt", id], { ...a, files: [...a.files, f] }); set(q.id, f.id); }} onBusy={onBusy} />}
               {q.type === "mcq" && q.options?.map((o) => (
                 <label key={o.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-surface-2">
                   <input type="radio" name={q.id} value={o.id} checked={answers[q.id] === o.id} onChange={() => set(q.id, o.id)} />
@@ -113,13 +263,29 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
                   <Textarea aria-label={`Answer to question ${i + 1}`} rows={q.type === "long_text" ? 8 : 3} value={(answers[q.id] as string) ?? ""} maxLength={20000} onChange={(e) => set(q.id, e.target.value)} />
                 </>
               )}
+              <FindingList findings={findingsFor(submit.error, `answers.${q.id}`)} />
             </fieldset>
           </Card>
         ))}
+        {reviewing && (
+          <Card className="space-y-3" aria-label="Review and confirm">
+            <h2 className="font-semibold">Review and confirm</h2>
+            <p className="text-sm">{answered} of {a.questions.length} questions answered.
+              {a.questions.filter((q) => q.required && !answers[q.id]?.toString().trim()).length > 0 && <span className="text-danger"> Some required questions are still empty.</span>}</p>
+            <DeclarationChecklist items={a.required_declarations} checked={declared} onChange={setDeclared} />
+            <p className="text-xs text-muted">Declarations are recorded with the policy version shown. They are not consent to data processing.</p>
+          </Card>
+        )}
         <ErrorBox error={submit.error} />
-        <div className="flex items-center justify-between">
-          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · answers are saved on this device</p>
-          <Button type="submit" loading={submit.isPending}>Submit answers</Button>
+          {recovered && <p className="text-sm text-warning">Answers you changed on this device but hadn&apos;t saved yet were restored. Check them before you submit.</p>}
+        <div className="flex items-center justify-between gap-3">
+          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {draft.error ? <span className="text-danger">Draft not saved to the server (kept on this device). <button type="button" className="underline" onClick={draft.retry}>Retry</button></span>
+            : draft.saving ? "saving draft…" : draft.savedAt ? `draft saved ${new Date(draft.savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>
+          <div className="flex gap-2">
+            {reviewing && <Button type="button" variant="secondary" onClick={() => setReviewing(false)}>Back to answers</Button>}
+            <Button type="submit" loading={submit.isPending} disabled={anyUploading || (reviewing && declared.length < a.required_declarations.length)}
+              title={anyUploading ? "Wait for the upload to finish" : undefined}>{reviewing ? "Confirm and submit" : "Review and submit"}</Button>
+          </div>
         </div>
       </form>
     </>

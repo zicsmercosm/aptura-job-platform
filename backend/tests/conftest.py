@@ -94,3 +94,13 @@ def cv_pdf(text_body: str) -> bytes:
 def drain():
     while run_db_once():
         pass
+
+
+def decl(client: Api, attempt_id: str) -> list[str]:
+    """Keys of every declaration this attempt requires (the expert ticks them all)."""
+    return [d["key"] for d in client.ok("GET", f"/api/v1/me/attempts/{attempt_id}")["required_declarations"]]
+
+
+def accept_invitation(client: Api, membership_id: str) -> dict:
+    keys = [d["key"] for d in client.ok("GET", f"/api/v1/me/memberships/{membership_id}/declarations")]
+    return client.ok("POST", f"/api/v1/me/invitations/{membership_id}/respond", json={"accept": True, "declarations": keys})

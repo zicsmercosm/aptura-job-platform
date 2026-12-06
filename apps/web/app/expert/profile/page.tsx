@@ -111,6 +111,7 @@ function ProfileEditor() {
             <Button size="sm" variant={p.cv ? "secondary" : "primary"} loading={upload.isPending} onClick={() => fileRef.current?.click()}><FileUp className="size-4" /> {p.cv ? "Upload new CV" : "Upload CV"}</Button>
           </div>
         </div>
+        <p className="mt-2 text-xs text-muted" data-testid="ai-notice">Your CV is read by an AI model to pre-fill this profile; you check and correct everything before it is used, and no decision is made by AI. <a className="underline" href="/expert/support?category=data_request">Questions about your data</a></p>
         {processing && <p className="mt-3 flex items-center gap-2 text-sm text-muted"><Spinner label="Reading your CV" /></p>}
         {p.cv?.processing_error && <p className="mt-3 text-sm text-warning">{p.cv.processing_error}</p>}
         {p.extraction && (

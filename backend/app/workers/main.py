@@ -271,12 +271,34 @@ def consume_sqs_once() -> int:
     return len(msgs)
 
 
+SCHEDULE_EVERY_SECONDS = 60
+
+
+def _run_scheduler() -> None:
+    """Recurring workforce jobs (availability prompts, rollover, profile refresh, offer expiry). Idempotent, so
+    several workers (or EventBridge in AWS) running it is harmless."""
+    from app.modules.workforce.scheduler import run_due
+
+    try:
+        with SessionLocal() as db:
+            ran = run_due(db)
+            db.commit()
+        for r in ran:
+            log.info("scheduled job %s: %s", r["job"], r["result"])
+    except Exception:
+        log.exception("scheduler run failed; will retry next interval")
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     backend = get_settings().queue_backend
     log.info("worker started (queue_backend=%s, llm=%s, embeddings=%s)", backend, get_settings().resolved_llm_provider,
              get_settings().resolved_embedding_provider)
+    last_schedule = 0.0
     while True:
+        if time.monotonic() - last_schedule >= SCHEDULE_EVERY_SECONDS:
+            last_schedule = time.monotonic()
+            _run_scheduler()
         try:
             requeue_stale_once()
             if backend == "sqs":

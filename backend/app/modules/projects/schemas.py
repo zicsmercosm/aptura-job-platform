@@ -28,6 +28,8 @@ class InviteIn(BaseModel):
     rate: Decimal = Field(ge=0)
     currency: str = Field("USD", min_length=3, max_length=3)
     weekly_hours: int | None = Field(None, ge=1, le=80)
+    # How pay is calculated, separate from how often it is paid (the project's payment frequency).
+    rate_unit: Literal["hour", "task", "fixed"] = "hour"
     role: str = Field("expert", max_length=64)
     notes: str = Field("", max_length=4000)
 
@@ -91,6 +93,7 @@ class MembershipOut(BaseModel):
     steps: list[StepStatus]
     blockers: list[BlockerOut]
     eligibility_override: dict | None = None
+    credit: dict | None = None  # ops only: who brought the expert to this project (referral credit)
 
 
 class ProjectOut(BaseModel):
@@ -108,6 +111,8 @@ class ProjectOut(BaseModel):
     default_rate: Decimal | None
     currency: str
     weekly_hours: int | None
+    payment_frequency: str = "weekly"
+    monthly_cutoff_day: int = 25
     start_date: date | None
     end_date: date | None
     assessments: list[dict]

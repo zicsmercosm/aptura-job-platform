@@ -1,12 +1,13 @@
 "use client";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { PublicHeader } from "@/components/public-header";
 import { Button, Card, ErrorBox, Field, Input } from "@/components/ui";
-import { post } from "@/lib/api";
+import { api, post } from "@/lib/api";
 import { homeFor } from "@/lib/auth";
+import { currentRef } from "@/lib/ref";
 import type { Me } from "@/lib/types";
 
 export function AuthForm({ mode }: { mode: "login" | "register" }) {
@@ -16,6 +17,11 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
   const next = params.get("next");
+  const [informed, setInformed] = useState(false);
+  const notices = useQuery({
+    queryKey: ["notices"], enabled: mode === "register",
+    queryFn: () => api<Record<string, { version: string; title: string; text: string }>>("/notices"),
+  });
 
   async function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -23,12 +29,16 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     setLoading(true);
     setError(null);
     try {
-      const me = await post<Me>(`/auth/${mode}`, Object.fromEntries(f));
+      const body: Record<string, unknown> = Object.fromEntries(f);
+      delete body.informed;
+      if (mode === "register") { body.acknowledged_notices = Object.entries(notices.data ?? {}).map(([k, n]) => `${k}:${n.version}`); body.ref = currentRef(); }
+      const me = await post<Me>(`/auth/${mode}`, body);
       qc.setQueryData(["me"], me);
       const dest = next && next.startsWith("/") ? next : mode === "register" ? "/expert/profile" : homeFor(me);
       router.push(dest);
     } catch (err) {
       setError(err);
+      if ((err as { code?: string }).code === "notice_changed") { setInformed(false); qc.invalidateQueries({ queryKey: ["notices"] }); }
     } finally {
       setLoading(false);
     }
@@ -47,8 +57,24 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
             <Field label="Password" htmlFor="password" hint={mode === "register" ? "At least 8 characters" : undefined}>
               <Input id="password" name="password" type="password" required minLength={mode === "register" ? 8 : 1} autoComplete={mode === "login" ? "current-password" : "new-password"} />
             </Field>
+            {mode === "register" && (
+              <div className="space-y-2 rounded-lg border border-border p-3 text-sm" data-testid="notices">
+                {notices.data ? Object.entries(notices.data).map(([k, n]) => (
+                  <details key={k}>
+                    <summary className="cursor-pointer font-medium">{n.title} <span className="text-xs text-muted">({n.version})</span></summary>
+                    <p className="mt-1 text-muted">{n.text}</p>
+                  </details>
+                )) : notices.isError ? (
+                  <p className="text-danger">Couldn&apos;t load the notices. <button type="button" className="underline" onClick={() => notices.refetch()}>Try again</button></p>
+                ) : <p className="text-muted">Loading notices…</p>}
+                <label className="flex items-start gap-2">
+                  <input type="checkbox" name="informed" required checked={informed} onChange={(e) => setInformed(e.target.checked)} className="mt-1" />
+                  <span>I have read the privacy notice and how AI is used. <span className="text-muted">(This records that you were informed. It is not consent.)</span></span>
+                </label>
+              </div>
+            )}
             <ErrorBox error={error} />
-            <Button className="w-full" loading={loading} type="submit">{mode === "login" ? "Sign in" : "Create profile"}</Button>
+            <Button className="w-full" loading={loading} type="submit" disabled={mode === "register" && (!informed || !notices.data)}>{mode === "login" ? "Sign in" : "Create profile"}</Button>
           </form>
           <p className="mt-4 text-center text-sm text-muted">
             {mode === "login" ? <>New here? <Link className="text-primary" href={`/register${next ? `?next=${next}` : ""}`}>Create a profile</Link></> :

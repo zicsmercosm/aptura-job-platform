@@ -22,7 +22,9 @@ test("admin override of an eligibility blocker is explicit and recorded", async 
   const project = await (await ops.request.post("/api/v1/ops/projects", { headers: H, data: { name, mandatory_skills: ["Rust"] } })).json();
   const me = await (await expert.request.get("/api/v1/auth/me", { headers: H })).json();
   const m = await (await ops.request.post(`/api/v1/ops/projects/${project.id}/invitations`, { headers: H, data: { expert_id: me.expert_id, rate: 50 } })).json();
-  expect((await expert.request.post(`/api/v1/me/invitations/${m.id}/respond`, { headers: H, data: { accept: true } })).ok()).toBeTruthy();
+  const decl = await (await expert.request.get(`/api/v1/me/memberships/${m.id}/declarations`, { headers: H })).json();
+  const declarations = decl.map((d: { key: string }) => d.key);
+  expect((await expert.request.post(`/api/v1/me/invitations/${m.id}/respond`, { headers: H, data: { accept: true, declarations } })).ok()).toBeTruthy();
 
   await ops.goto(`/ops/projects/${project.id}`);
   const member = ops.getByTestId("member-row").filter({ hasText: "Maya Chen" });

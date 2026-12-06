@@ -11,7 +11,7 @@ from app.core.security import hash_password
 from app.modules.auth.models import User, UserRole
 from app.modules.experts.cv import _norm, evidence_supported
 from app.modules.projects.models import ProjectMembership
-from tests.conftest import Api, drain, make_expert
+from tests.conftest import Api, drain, make_expert, decl, accept_invitation
 from tests.test_journey import QUIZ, answer_quiz, profile_body
 
 
@@ -42,7 +42,7 @@ def onboarded(ops, email="grace@test.dev", name="Grace Hopper", **profile):
 
 def invite_and_accept(ops, expert, eid, project_id):
     m = ops.ok("POST", f"/api/v1/ops/projects/{project_id}/invitations", 201, json={"expert_id": eid, "rate": 40})
-    expert.ok("POST", f"/api/v1/me/invitations/{m['id']}/respond", json={"accept": True})
+    accept_invitation(expert, m['id'])
     return m
 
 
@@ -277,9 +277,9 @@ def test_overlong_written_answers_are_refused_not_truncated(ops, expert):
     expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
     app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
     att = expert.ok("POST", f"/api/v1/assessment-requirements/{app['steps'][0]['requirement_id']}/start")
-    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"w1": "x" * (MAX_ANSWER_CHARS + 1)}})
+    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"w1": "x" * (MAX_ANSWER_CHARS + 1)}})
     assert r.status_code == 422 and r.json()["error"]["code"] == "answer_too_long"
-    assert expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"w1": "A full answer"}})["status"] == "grading"
+    assert expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"w1": "A full answer"}})["status"] == "grading"
 
 
 def test_reembed_events_are_refused_by_a_worker_in_another_space():
@@ -434,7 +434,7 @@ def test_expired_step_stays_open_while_a_sibling_retake_is_unresolved(ops, exper
     resumed = expert.ok("POST", f"/api/v1/assessment-requirements/{b}/start")  # B reopens and resumes it
     assert resumed["id"] == att["id"]
     assert expert.ok("GET", f"/api/v1/me/applications/{apps[1]['id']}")["status"] == "assessing"
-    expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"q1": "b", "q2": ["a", "c"]}})
+    expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {"q1": "b", "q2": ["a", "c"]}})
     for x in apps:
         assert expert.ok("GET", f"/api/v1/me/applications/{x['id']}")["status"] == "under_review"
 
@@ -539,7 +539,7 @@ def test_attempt_cannot_be_submitted_after_its_application_is_withdrawn(ops, exp
     app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
     att = expert.ok("POST", f"/api/v1/assessment-requirements/{app['steps'][0]['requirement_id']}/start")
     expert.ok("POST", f"/api/v1/me/applications/{app['id']}/withdraw")
-    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {}})
+    r = expert.post(f"/api/v1/me/attempts/{att['id']}/submit", json={"declarations": decl(expert, att['id']), "answers": {}})
     assert r.status_code == 409 and r.json()["error"]["code"] == "parent_closed"
 
 

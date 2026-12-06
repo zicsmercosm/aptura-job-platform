@@ -25,10 +25,12 @@ class AssessmentDefinition(IdMixin, TimestampMixin, Base):
 
 
 class AssessmentVersion(IdMixin, TimestampMixin, Base):
-    """Immutable once created. Editing an assessment publishes a new version.
+    """A draft is editable; once published a version is immutable (a change is a new version). Only published
+    versions can be attached to jobs or projects, so a passed attempt always refers to exactly what was taken.
 
-    questions: [{id, type: mcq|multi_select|short_text|long_text, prompt, points,
-                 options: [{id, text}], correct: [option_id], rubric: [{criterion, weight, guidance}]}]
+    questions: [{id, type: mcq|multi_select|short_text|long_text|numeric|url|file, prompt, points, required,
+                 options: [{id, text}], correct: [option_id], correct_value, tolerance, allowed_types,
+                 rubric: [{criterion, weight, guidance}]}]
     """
 
     __tablename__ = "assessment_versions"
@@ -43,6 +45,14 @@ class AssessmentVersion(IdMixin, TimestampMixin, Base):
     time_limit_minutes: Mapped[int | None] = mapped_column(Integer)
     # If true and the result is fully deterministic (quiz), pass/fail is decided automatically.
     auto_decide: Mapped[bool] = mapped_column(Boolean, default=True)
+    status: Mapped[str] = mapped_column(String(16), default="published")  # draft | published
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    deliverables: Mapped[list] = mapped_column(JSONB, default=list)  # expected deliverables for practical work
+    # Candidate-facing rules: permitted tools, confidentiality / ownership / permitted use of work samples, adjustments.
+    policy: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # How the draft was produced: {source: ai|template, model, prompt_version, inputs}. None = written by hand.
+    generation: Mapped[dict | None] = mapped_column(JSONB)
     definition: Mapped[AssessmentDefinition] = relationship(lazy="joined", back_populates="versions")
 
 
@@ -56,6 +66,7 @@ class AssessmentAttempt(IdMixin, TimestampMixin, Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    draft_saved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # server-side draft of answers
     answers: Mapped[dict] = mapped_column(JSONB, default=dict)
     auto_score: Mapped[int | None] = mapped_column(Integer)  # percent, as recommended by grader
     breakdown: Mapped[list] = mapped_column(JSONB, default=list)  # per question / criterion with evidence
@@ -92,3 +103,57 @@ class AssessmentRequirement(IdMixin, TimestampMixin, Base):
     satisfying_attempt_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("assessment_attempts.id"))
     carried_over: Mapped[bool] = mapped_column(Boolean, default=False)
     version: Mapped[AssessmentVersion] = relationship(lazy="joined")
+
+
+class AssessmentFile(IdMixin, TimestampMixin, Base):
+    """A reference document for a practical assessment (private storage; downloaded through an authorised endpoint)."""
+
+    __tablename__ = "assessment_files"
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assessment_versions.id", ondelete="CASCADE"), index=True)
+    filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(100))
+    storage_key: Mapped[str] = mapped_column(String(400))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+    uploaded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+
+
+class AttemptFile(IdMixin, TimestampMixin, Base):
+    """A candidate deliverable uploaded for a file question. Reviewed by a person; never sent to an LLM."""
+
+    __tablename__ = "attempt_files"
+    attempt_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assessment_attempts.id", ondelete="CASCADE"), index=True)
+    question_id: Mapped[str] = mapped_column(String(40))
+    filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(100))
+    storage_key: Mapped[str] = mapped_column(String(400))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)
+
+
+class PilotReview(IdMixin, TimestampMixin, Base):
+    """A selected domain expert's feedback on one draft version. The reviewer sees only that version and may not
+    take it as a candidate afterwards."""
+
+    __tablename__ = "assessment_pilot_reviews"
+    __table_args__ = (UniqueConstraint("version_id", "expert_id"),)
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assessment_versions.id", ondelete="CASCADE"), index=True)
+    expert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expert_profiles.id", ondelete="CASCADE"), index=True)
+    invited_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    status: Mapped[str] = mapped_column(String(16), default="invited")  # invited | submitted
+    clarity_rating: Mapped[int | None] = mapped_column(Integer)  # 1-5
+    difficulty_rating: Mapped[int | None] = mapped_column(Integer)  # 1-5
+    feedback: Mapped[str | None] = mapped_column(Text)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    version: Mapped[AssessmentVersion] = relationship(lazy="joined")
+
+
+class AttemptGrant(IdMixin, TimestampMixin, Base):
+    """An audited extra attempt on one version for one expert. Earlier attempts are kept as they were."""
+
+    __tablename__ = "assessment_attempt_grants"
+    expert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expert_profiles.id", ondelete="CASCADE"), index=True)
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("assessment_versions.id"), index=True)
+    extra: Mapped[int] = mapped_column(Integer, default=1)
+    reason: Mapped[str] = mapped_column(Text)
+    granted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))

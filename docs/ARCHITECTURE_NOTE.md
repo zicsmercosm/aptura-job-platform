@@ -2,7 +2,12 @@
 
 The full design, including the parts not built in two days, is in [architecture.md](architecture.md). This note describes what
 the repository actually contains. Decision records: [ADR 0001](adr/0001-keep-nextjs-as-presentation-layer.md) (Next.js stays,
-as presentation only) and [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md) (AI providers and embedding spaces).
+as presentation only), [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md) (AI providers and embedding spaces),
+[ADR 0003](adr/0003-operational-week-and-capacity-ledger.md) (operational week and capacity ledger),
+[ADR 0004](adr/0004-read-only-support-assistant.md) (read-only support assistant),
+[ADR 0005](adr/0005-earnings-and-mock-task-platform.md) (earnings and the mock task platform) and
+[ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer). Compliance controls:
+[COMPLIANCE.md](COMPLIANCE.md).
 
 ## Shape
 
@@ -57,7 +62,7 @@ on the ops dashboard with a retry button.
 | `.env` | Secrets Manager / SSM Parameter Store, task IAM roles instead of keys |
 | Logs | CloudWatch Logs; EventBridge Scheduler for periodic jobs (offer expiry, profile refresh) |
 
-## Data model (34 tables)
+## Data model (63 tables)
 
 ```mermaid
 erDiagram
@@ -125,6 +130,31 @@ Key decisions:
   computed from the current project text (`projects.embedding_content_hash`), expert vector from the current profile version and
   content. Otherwise it is left out and the matches screen says so. `python -m app.tools.reembed` fills a new space.
 
+## Final-product modules
+
+Added in the final PR, each as its own module under `backend/app/modules` with an additive migration (`0003` to `0009`):
+
+| Module | What it owns | Key rules |
+|---|---|---|
+| `assessments` (extended), `compliance` | Draft/publish versions, AI-assisted drafting, numeric/URL/file deliverables, reference files, pilot reviews, notices, acknowledgements, support requests | Files are checked by content and always marked by a person; notices are versioned and acknowledgement is not consent |
+| `workforce` | Weekly availability, recurring and one-off allocations, staffing requests, reservations, scheduler runs, profile refresh | Saturday-to-Saturday week in `OPERATIONAL_TIMEZONE` (default Europe/London); total, commitments, allocations, reservations and spare kept apart; lock order request → availability → membership → reservation ([ADR 0003](adr/0003-operational-week-and-capacity-ledger.md)) |
+| `sourcing` | Job visibility (public, internal, invite-only), job invitations, recommendations, campaign/agency/referral links, visits, attribution, funnel | Visibility enforced in every job query; a link only attributes, it never grants access; referral credit goes to whoever brought the expert to that job or project (an ops invitation credits that ops user, a link credits its agency, campaign or referrer; found in the pool or via their own link: no credit; with no invitation and no link for that job, a sign-up link counts only if it names that same job, otherwise the sign-up source is never a fallback; a membership's credit comes from an application made before the invitation, else the inviting ops user; agency and outbound links always name a job, and only campaign links may be general, for reporting); visitors hashed with HMAC |
+| `hub`, `assistant`, `expert_dashboard` | Project Hub resources, the support assistant, the expert home summary | Hub access by membership and audience; assistant over allowlisted read-only functions ([ADR 0004](adr/0004-read-only-support-assistant.md)) |
+| `earnings` | Work records, payouts, performance feedback, payment policy per project, `TaskPlatformProvider` | Four-eyes approval, rate snapshots, per-currency totals, simulated data labelled ([ADR 0005](adr/0005-earnings-and-mock-task-platform.md)) |
+| `interviews` | Templates, sessions, written and recorded answers, AI suggestions, human decisions | Text-only AI evaluation on separate dimensions, no voice inference ([ADR 0006](adr/0006-reduced-scope-async-interviewer.md)) |
+| `compliance` (policy service) | Platform-mandatory policies, versioned project policies, recorded declarations, dry-run checks, integration status | One hierarchy (platform > project > assessment > proposal); a lower level cannot weaken a protected rule; outcomes allowed / warning / human_review / blocked with structured findings ([ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md)) |
+| `proposals` | Versioned proposal forms (steps, roles, categories, limits, declarations), server-side drafts, profile prefill, ops decisions | At most two open (draft or submitted) proposals per expert across all forms, with the limit taken from the form being started; approving a proposal never awards a qualification ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)) |
+| `integrity` | Submission signals (duplicate files, similar answers, profile inconsistency, detector), reviewer notes, follow-ups, expert responses, decisions | Signals are evidence for a person, never a score; no automatic penalty; detector disabled by default |
+| `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
+
+The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
+from the demo command `python -m app.modules.workforce.scheduler --at <ISO time>` (refused outside local, test and
+demo environments, since it writes with a simulated clock), never sends a prompt twice.
+
+Rollback note for sourcing: once ops publish an internal or invite-only job, an API older than migration `0005` must not
+serve traffic, because it has no audience check and would list the job publicly. Roll back the API only after setting
+such jobs back to public or closing them.
+
 ## Security
 
 Argon2 password hashes; random session tokens stored hashed; HTTP-only SameSite cookies; a custom-header CSRF check on mutations;
@@ -145,7 +175,35 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   the handler leaves the same state as one killed mid-handler, so the 30-minute sweep charges it an attempt. Telling them
   apart would need a commit between the row lock and the handler, which the lock-through-handler design rules out.
 
-- **Retakes after expiry** are limited by the version's lifetime attempt count; ops can publish a new version if needed.
+- **Retakes after expiry** are limited by the version's lifetime attempt count; ops can grant an extra attempt (audited).
+- **Grant racing a final review (accepted trade-off).** If ops grant an extra attempt at the same moment another
+  reviewer fails the expert's last attempt, the review can still close the step and reject the application, because
+  grants and exhaustion use different lock paths (unifying them risks a lock-order cycle with submission). The grant is
+  kept, so ops can see it and grant again to reopen. Low probability: it needs two ops users acting on the same expert
+  within one request's duration.
+- **Internal visibility** follows the expert's relationship with Aptura: an accepted platform offer or an assigned or
+  completed project. An expert removed from one project usually keeps their accepted offer and so stays internal; that
+  is intended, since removal is about one project, not the platform relationship.
+
+- **Similarity** is 5-word shingle overlap, so paraphrased copying is not caught; embedding similarity is deferred.
+- **Ashby, Deel and Pangram** are disabled adapters only. The local identity check and typed-name signature are not Deel.
+- **Accepted review trade-offs (documented, not fixed in this PR):** replaced Project Hub files keep their old object in
+  storage (no delete in `StorageProvider` yet; a post-commit cleanup job is the follow-up); a target staffing request
+  marked filled stays filled if commitments later drop (ops create a new request); the capacity list omits an expert
+  whose only obligation is a current-week allocation kept after their membership ended mid-week; an invitation revoked
+  at the same instant as an application can still let that one application through; campaign-link lists are capped at
+  500 per job (ops-made links listed first) until pagination exists; submitting an assessment finalises the answers
+  shown in that editor (an older open tab submits its own view, normally after the expert reviews it; at the deadline
+  it auto-submits without another review, with declarations checked earlier, and can replace newer answers saved
+  from another tab); drafts have no server
+  revision check, so an unsaved edit taken over from an idle tab (2+ minutes) can still overwrite a newer value saved
+  from elsewhere for that one question (another tab's record is taken over only once idle, checked every 30 seconds); a
+  browser upgrading from the pre-PR local-only draft restores its differing answers over the server draft once (the
+  old record has no timestamp to compare); a deadline auto-submit can win against a file replacement still uploading,
+  finalising the previously uploaded file.
+- **Task-platform hours** are treated as unverified; an approver (any ops user other than
+  the one who entered or imported the record) must confirm them before approving an hourly record. There is no separate
+  finance role yet.
 
 ## Migrations
 
@@ -153,11 +211,17 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
 - `0002` (Phase 2, additive and reversible): `projects.embedding_content_hash`, `project_memberships.eligibility_override`.
   Existing project vectors have no hash, so they count as stale until `python -m app.tools.reembed` runs (the seed does this
   automatically on a fresh database).
+- `0003` to `0008` (final product, all additive): assessment intelligence and compliance, workforce, sourcing (existing
+  jobs stay public; existing applications are attributed as inbound), Project Hub, earnings (existing projects default to
+  weekly payment) and interviews.
+- `0009` (refinement, additive and reversible): `project_policies`, `submission_declarations`, `submission_signals`,
+  `proposal_forms`, `proposals`, `assessment_attempts.draft_saved_at`; widens `payouts.period_key` to 64 characters and
+  lets `projects.payment_frequency` be `on_acceptance`. Existing projects have no project policy (platform rules apply) and
+  existing attempts have no declarations recorded.
 
 ## Next steps (ordered backlog, one PR each)
 
-1. AI interviewer as an assessment type, and the read-only page-aware support assistant (design §9, §10).
-2. Weekly availability (Saturday–Saturday operational week) and staffing requests in the ops project workspace (§11).
-3. `TaskPlatformProvider` with a deterministic mock for work records, performance and access provisioning.
-4. CV refresh requests and payment policies, if time allows.
-5. CDK stack for the AWS mapping above, with CI running the API tests, Playwright and the extraction eval.
+1. Automated retention, subject-access export and erasure (see [COMPLIANCE.md](COMPLIANCE.md)).
+2. A real `TaskPlatformProvider` for the client's task platform, and email notifications through SES.
+3. Transcription for interview audio, only after an accuracy review across accents; until then audio stays human-only.
+4. CDK stack for the AWS mapping above, with CI running the API tests, Playwright and the extraction eval.

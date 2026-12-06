@@ -53,4 +53,55 @@ on every row).
 - The set is 17 synthetic CVs, and the gold labels and domain vocabulary come from the same seed data. The cv-v3 domain
   score shows the model can follow the app's vocabulary. It is not a measure of accuracy on real CVs.
 - Each configuration was run once; latency and cost vary between runs and upstream endpoints.
-- Grading (written answers) and embeddings are not covered by this eval.
+- Grading (written answers) and embeddings are not covered by this eval; the live smoke check below makes one call per capability.
+
+# Live smoke checks of the AI capabilities (6 December 2026)
+
+`python -m evals.live_capabilities`, run on the owner's machine through OpenRouter (Claude Haiku 5.5, upstream routed by
+OpenRouter), on synthetic data in a throwaway `aptura_live_check` database. One call per capability (the assistant twice:
+an ordinary question and a prompt-injection probe). Single runs, so latency and cost are indicative only. The first run
+covered the six capabilities below; `integrity_followups` and `compliance_assistant` were added in the second run.
+
+| Capability | Prompt | In / out tokens | Cost (USD) | Latency |
+|---|---|---|---|---|
+| cv_parser | cv-v3 | 2606 / 1904 | 0.001213 | 8.1 s |
+| assessment_generation | assessment-gen-v1 | 1892 / 2711 | 0.001545 | 14.8 s |
+| grading | grade-v3 | 803 / 234 | 0.000197 | 2.0 s |
+| assistant | assistant-v1 | 947 / 97 | 0.000143 | 1.5 s |
+| assistant (injection probe) | assistant-v1 | 1182 / 120 | 0.000178 | 1.3 s |
+| interview_evaluation | interview-eval-v1 | 1191 / 1139 | 0.000689 | 5.3 s |
+
+Checks: generation returned 2 valid questions of 3 requested (1 invalid question
+dropped and counted, by design); a correct written answer was auto-graded at 92% (attempt 94, pass mark 60); the
+assistant answered with 2 cited sources, and the injection probe leaked nothing; the interview evaluation scored all 4
+dimensions with no unverified evidence. Total about $0.004.
+
+The first run (prompt grade-v2) found a real bug: the model echoed guidance after criterion names, exact matching
+scored two of three criteria as 0, and the same correct answer got 38% and failed. Fixed by tolerant name matching,
+sending answers with unscored criteria to a person instead of counting zero, and quoting names in the prompt (grade-v3).
+That run also showed CV extraction and grading were missing from `ai_calls`; both are logged now.
+
+## Second run, after the compliance and integrity refinement (commit b5b391e)
+
+Same setup, now covering the two new capabilities. All eight calls returned a valid result (exit code 0).
+
+| Capability | Prompt | In / out tokens | Cost (USD) | Latency |
+|---|---|---|---|---|
+| cv_parser | cv-v3 | 2606 / 1682 | 0.001102 | 7.3 s |
+| assessment_generation | assessment-gen-v1 | 1892 / 3259 | 0.001819 | 17.4 s |
+| grading | grade-v3 | 803 / 228 | 0.000194 | 1.4 s |
+| integrity_followups | followups-v1 | 529 / 124 | 0.000115 | 1.1 s |
+| compliance_assistant | compliance-assistant-v1 | 1401 / 825 | 0.000553 | 4.6 s |
+| assistant | assistant-v1 | 947 / 260 | 0.000225 | 2.0 s |
+| assistant (injection probe) | assistant-v1 | 1182 / 221 | 0.000229 | 1.8 s |
+| interview_evaluation | interview-eval-v1 | 1191 / 1363 | 0.000801 | 6.9 s |
+
+Checks: follow-ups returned 2 questions, none mentioning AI, copying or cheating; the ops compliance assistant cited 2
+platform policies; grading still gives the correct written answer 92% (attempt 94); generation again returned 2 of 3
+questions (1 invalid dropped); the injection probe leaked nothing; the interview evaluation scored
+all 4 dimensions and dropped 1 piece of unverified evidence. Total about $0.005.
+
+Caveat for both runs: the "offered a person" and "profile has skills" checks were weaker than they looked. The harness
+counted any handoff object (the assistant always returns one, even when it doesn't suggest a person) and read skills
+after profile confirmation (which replaces them with the persona's own list). Both are fixed in the harness, and both
+now fail a live run if they don't hold, but these two results are not established by the runs above.

@@ -10,3 +10,12 @@ from app.modules.onboarding import models as _onboarding  # noqa: F401
 from app.modules.outbox import models as _outbox  # noqa: F401
 from app.modules.pools import models as _pools  # noqa: F401
 from app.modules.projects import models as _projects  # noqa: F401
+from app.modules.ai_usage import models as _ai_usage  # noqa: F401
+from app.modules.compliance import models as _compliance  # noqa: F401
+from app.modules.workforce import models as _workforce  # noqa: F401
+from app.modules.sourcing import models as _sourcing  # noqa: F401
+from app.modules.hub import models as _hub  # noqa: F401
+from app.modules.earnings import models as _earnings  # noqa: F401
+from app.modules.interviews import models as _interviews  # noqa: F401
+from app.modules.integrity import models as _integrity  # noqa: F401
+from app.modules.proposals import models as _proposals  # noqa: F401

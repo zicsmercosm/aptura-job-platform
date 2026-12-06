@@ -27,7 +27,7 @@ APPLICATION = StateMachine(
         "submitted": {"assessing", "under_review", "withdrawn", "rejected"},
         "assessing": {"under_review", "rejected", "withdrawn"},
         "under_review": {"accepted", "rejected", "assessing", "withdrawn"},
-        "rejected": {"under_review"},  # audited reopening by ops
+        "rejected": {"under_review", "assessing"},  # audited reopening by ops; assessing after an extra attempt
         "accepted": set(),
         "withdrawn": set(),
     },
@@ -63,5 +63,27 @@ MEMBERSHIP = StateMachine(
         "completed": set(),
         "removed": set(),
         "declined": set(),
+    },
+)
+
+PROPOSAL = StateMachine(
+    "Proposal",
+    {
+        "draft": {"submitted", "withdrawn"},
+        "submitted": {"accepted", "rejected", "withdrawn"},
+        "accepted": set(),
+        "rejected": set(),
+        "withdrawn": set(),
+    },
+)
+
+SIGNAL = StateMachine(
+    "Integrity signal",
+    {
+        "open": {"shared", "dismissed"},
+        "shared": {"responded", "dismissed", "confirmed_violation"},
+        "responded": {"dismissed", "confirmed_violation"},
+        "dismissed": set(),
+        "confirmed_violation": {"dismissed"},  # a person can reverse it on appeal, with a reason
     },
 )

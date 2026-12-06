@@ -24,15 +24,21 @@ def _expert_id(db: Session, user: User | None) -> uuid.UUID | None:
 @router.get("/jobs", response_model=list[JobOut])
 def public_jobs(q: str | None = None, job_type: str | None = None, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
     eid = _expert_id(db, user)
-    return [service.to_job_out(db, j, expert_id=eid) for j in service.list_jobs(db, published_only=True, q=q, job_type=job_type)]
+    jobs = service.list_jobs(db, published_only=True, q=q, job_type=job_type, viewer_expert_id=eid)
+    return [service.to_job_out(db, j, expert_id=eid) for j in jobs]
 
 
 @router.get("/jobs/{job_id}", response_model=JobOut)
 def public_job(job_id: uuid.UUID, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
+    from app.modules.sourcing import access, service as sourcing
+
     job = service.get_job(db, job_id)
-    if job.status != "published" and not (user and user.has_role("ops", "admin")):
-        raise not_found("Job")
-    return service.to_job_out(db, job, expert_id=_expert_id(db, user))
+    if not access.can_view(db, job, user):
+        raise not_found("Job")  # same answer for missing, draft and not-visible: no existence leak
+    eid = _expert_id(db, user)
+    sourcing.mark_viewed(db, job, eid)
+    db.commit()
+    return service.to_job_out(db, job, expert_id=eid)
 
 
 @router.get("/ops/jobs", response_model=list[JobOut])

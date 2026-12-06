@@ -733,3 +733,15 @@ Hand over repo, README, this architecture note, test results, known limitations 
 - Communication clarity is a separate job-relevant report dimension; filler/repetition observations are descriptive and do not decide eligibility. Actual task performance and speech ability are not inferred from transcript alone.
 - Exact model IDs, regional access, model costs, AI accuracy, latency and production privacy requirements need live verification. No implementation or benchmark results are asserted in this note.
 - Next: implement P0; measure extraction/matching quality, add staffing and support features, stage on AWS and harden access/data policies; then integrate real speech, identity, e-signature, payments and external performance feeds as justified.
+
+## 20. As-built refinement (final PR)
+
+The build added three modules on top of sections 1 to 19; [ARCHITECTURE_NOTE.md](ARCHITECTURE_NOTE.md) has the
+as-built details and [PR3_GAP_ANALYSIS.md](PR3_GAP_ANALYSIS.md) the gap analysis.
+
+- **Shared compliance policy service** (platform > project > assessment > proposal, versioned, structured findings),
+  used at publication, start, submission, onboarding and staffing ([ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md)).
+- **Proposals**, a workflow separate from qualification and task work ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)).
+- **Submission integrity** signals for human review only; the AI-content detector is disabled by default.
+- Payments separate the calculation (hourly, per accepted task, fixed) from the frequency (weekly, monthly, on
+  acceptance); task-platform hours are unverified until a second ops user (not the one who entered or imported the record) confirms them when approving.
