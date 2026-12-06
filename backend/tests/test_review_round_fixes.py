@@ -164,3 +164,47 @@ def test_offer_reason_does_not_cover_a_violation_confirmed_later(wed):  # noqa: 
     r = e.post(f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True})
     assert r.status_code == 409
     assert "confirmed_violation_not_reviewed" in {f["code"] for f in r.json()["error"]["findings"]}
+    # The blocked offer is released, so its hours return and ops can make a fresh offer after reviewing.
+    assert e.ok("GET", f"{API}/me/staffing-offers")[0]["status"] == "released"
+    ops_.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
+            json={"expert_id": eid, "hours": 4, "review_reason": "Reviewed both findings; proceeding with the offer"})
+
+
+def test_removal_before_assignment_does_not_make_an_expert_internal(ops):
+    import uuid
+    from datetime import UTC, datetime
+
+    from app.core.db import SessionLocal
+    from app.modules.projects.models import ProjectMembership
+    from app.modules.sourcing.access import is_internal
+    from tests.test_sourcing import expert
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Removed early", "capacity": 5})
+    _, eid = expert("rm@test.dev", "Removed Early")
+    with SessionLocal() as db:
+        m = ProjectMembership(project_id=uuid.UUID(p["id"]), expert_id=uuid.UUID(eid), status="removed")
+        db.add(m)
+        db.commit()
+        assert not is_internal(db, uuid.UUID(eid))
+        m.assigned_at = datetime.now(UTC)  # removed after working on the project: still internal
+        db.commit()
+        assert is_internal(db, uuid.UUID(eid))
+
+
+def test_replaced_upload_stays_private_after_submission(ops):
+    from tests.conftest import decl
+    from tests.test_compliance_integrity import PDF, PRACTICAL, confirmed_expert, job_with
+
+    e, _ = confirmed_expert("rep@test.dev", "Rep Laced")
+    a = ops.ok("POST", f"{API}/ops/assessments", 201, json=PRACTICAL)
+    job_ = job_with(ops, a["latest"]["id"], "Deck replaced")
+    req = e.ok("POST", f"{API}/jobs/{job_['id']}/apply", 201, json={})["steps"][0]["requirement_id"]
+    att = e.ok("POST", f"{API}/assessment-requirements/{req}/start", json={"acknowledge_policy": True})
+    up = f"{API}/me/attempts/{att['id']}/files"
+    first = e.ok("POST", up, 201, data={"question_id": "q3"}, files={"file": ("old.pdf", PDF + b" old", "application/pdf")})
+    second = e.ok("POST", up, 201, data={"question_id": "q3"}, files={"file": ("new.pdf", PDF, "application/pdf")})
+    e.ok("POST", f"{API}/me/attempts/{att['id']}/submit", json={"answers": {"q1": "3", "q3": second["id"]}, "declarations": decl(e, att["id"])})
+    seen = ops.ok("GET", f"{API}/ops/attempts/{att['id']}")
+    assert [f["id"] for f in seen["files"]] == [second["id"]]
+    assert ops.get(f"{API}/attempt-files/{first['id']}/download").status_code == 404
+    assert ops.get(f"{API}/attempt-files/{second['id']}/download").status_code == 200

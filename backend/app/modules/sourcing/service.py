@@ -250,30 +250,28 @@ def attribute_signup(db: Session, profile: ExpertProfile, ref: str | None) -> No
 
 
 def attribute_application(db: Session, expert: ExpertProfile, job: Job, application: Application, ref: str | None) -> str:
-    """Precedence: a live invitation (outbound) > a valid link for this job or a general link > the sign-up
-    source > inbound. A self-referral counts as inbound. Decided once, server-side."""
+    """First touch keeps the credit, permanently (product owner's rule): whoever first brought the expert to the
+    platform (an agency, a referrer, a campaign or ops outreach, recorded at sign-up) is credited for every later
+    application. A later invitation or link is recorded as a touch in the note, never as the credit. An expert can
+    never refer themselves, and someone who signed up with no source stays inbound. Decided once, server-side."""
     inv = db.scalar(select(JobInvitation).where(JobInvitation.job_id == job.id, JobInvitation.expert_id == expert.id,
                                                 JobInvitation.status.in_(("sent", "viewed"))).with_for_update())
-    link = live_link(db, ref)
-    self_referral = bool(link and link.referrer_expert_id == expert.id)
-    if link and link.job_id not in (None, job.id):
-        link = None
-    if link and link.referrer_expert_id == expert.id:
-        link = None
     if inv is not None:
         inv.status, inv.responded_at = "applied", clock.now()
-        channel, link = "outbound", None
-    elif link is not None:
-        channel = link.channel
-    else:
-        signup = db.scalar(select(Attribution).where(Attribution.expert_id == expert.id, Attribution.job_id.is_(None)))
-        channel, link = (signup.channel, db.get(CampaignLink, signup.link_id) if signup.link_id else None) if signup else ("inbound", None)
-        if link and link.referrer_expert_id == expert.id:
-            channel, link = "inbound", None
-    note = (f"self-referral not counted (credited to {channel})" if channel != "inbound" else "self-referral counted as inbound") \
-        if self_referral and inv is None else (
-        "first touch at sign-up" if inv is None and ref is None and link else None)
-    _record(db, expert.id, job.id, channel, link=link, invitation=inv, application_id=application.id, note=note)
+    used = live_link(db, ref)
+    self_referral = bool(used and used.referrer_expert_id == expert.id)
+    if used and (used.job_id not in (None, job.id) or self_referral):
+        used = None
+    signup = db.scalar(select(Attribution).where(Attribution.expert_id == expert.id, Attribution.job_id.is_(None)))
+    first = db.get(CampaignLink, signup.link_id) if signup and signup.link_id else None
+    if first is not None and first.referrer_expert_id == expert.id:
+        first = None  # can't happen at sign-up, but an expert never credits themselves
+    channel = signup.channel if signup is not None and (first is not None or signup.channel != "referral") else "inbound"
+    touches = [t for t in ("ops invitation" if inv is not None else None,
+                           f"{used.channel} link" if used is not None and (first is None or used.id != first.id) else None,
+                           "own referral link ignored" if self_referral else None) if t]
+    note = f"first touch kept; later touch: {', '.join(touches)}" if touches else None
+    _record(db, expert.id, job.id, channel, link=first, invitation=inv, application_id=application.id, note=note)
     return channel
 
 

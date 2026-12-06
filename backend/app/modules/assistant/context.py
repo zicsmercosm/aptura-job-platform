@@ -68,7 +68,8 @@ def my_assessments(db: Session, e: ExpertProfile, _rid=None):
     reqs = db.scalars(select(AssessmentRequirement).join(Application, Application.id == AssessmentRequirement.application_id)
                       .where(Application.expert_id == e.id, AssessmentRequirement.status == "pending")).all()
     project_reqs = db.scalars(select(AssessmentRequirement).join(ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id)
-                              .where(ProjectMembership.expert_id == e.id, AssessmentRequirement.status == "pending")).all()
+                              .where(ProjectMembership.expert_id == e.id, AssessmentRequirement.status == "pending",
+                                     ProjectMembership.status.in_(("invited", "requirements_pending", "ready")))).all()
     return _src("assessments", "Your pending assessments", "/expert/applications" if reqs or not project_reqs else "/expert/projects", {"pending": [
         {"name": r.version.definition.name, "time_limit_minutes": r.version.time_limit_minutes,
          "passing_score": r.version.passing_score, "for": "application"} for r in reqs] + [

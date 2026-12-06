@@ -57,7 +57,9 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     queryKey: ["attempt", id], queryFn: () => api<Attempt>(`/me/attempts/${id}`),
     refetchInterval: (q) => (q.state.data && q.state.data.status !== "in_progress" && !["passed", "failed"].includes(q.state.data.status) ? 3000 : false),
   });
-  const storageKey = `attempt-${id}`;
+  // This device's unsaved answers, one record per tab (so one tab's save never deletes another tab's unsaved work).
+  const prefix = `attempt-${id}:`;
+  const tabKey = useRef<string>("");
   const [answers, setAnswers] = useState<Record<string, string | string[]>>({});
   const [uploading, setUploading] = useState<Record<string, boolean>>({});
   const onBusy = useCallback((qid: string, b: boolean) => setUploading((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
@@ -65,54 +67,70 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   const [declared, setDeclared] = useState<string[]>([]);
   const [reviewing, setReviewing] = useState(false);
   const [dirty, setDirty] = useState(false);  // true after an edit, or when this device holds edits the server never acknowledged
-  // Questions edited on this device since the server last acknowledged a save, and the draft that acknowledgement
-  // (or the load) was based on. Recovery is decided by these, never by comparing clocks.
+  // Questions edited here since the server last acknowledged them. Recovery is decided by these, never by comparing
+  // clocks, and autosave sends only these, so a stale tab can't overwrite answers it never touched.
   const edited = useRef<Set<string>>(new Set());
-  const base = useRef<string | null>(null);
-  const [recovered, setRecovered] = useState<"merged" | null>(null);
-  type Local = { answers: Record<string, string | string[]>; edited: string[]; base: string | null };
+  const [recovered, setRecovered] = useState(false);
+  type Local = { answers: Record<string, string | string[]>; edited: string[]; at: number };
   const persist = useCallback((current: Record<string, string | string[]>) => {
-    if (edited.current.size === 0) { localStorage.removeItem(storageKey); return; }
-    localStorage.setItem(storageKey, JSON.stringify({ answers: current, edited: [...edited.current], base: base.current } satisfies Local));
-  }, [storageKey]);
+    if (!tabKey.current) return;
+    if (edited.current.size === 0) { localStorage.removeItem(tabKey.current); return; }
+    const mine = [...edited.current];
+    localStorage.setItem(tabKey.current, JSON.stringify({ answers: Object.fromEntries(mine.map((q) => [q, current[q]])), edited: mine, at: Date.now() } satisfies Local));
+  }, []);
   useEffect(() => {
     if (!a) return;
-    // The server's draft is the starting point; answers edited on this device and never acknowledged by the server
-    // are laid over it, so neither a newer draft from another device nor unsaved local edits are lost.
-    const raw = typeof window !== "undefined" ? localStorage.getItem(storageKey) : null;
-    let local: Local | null = null;
-    try { local = raw ? JSON.parse(raw) : null; } catch { local = null; }
-    if (local && !Array.isArray(local.edited)) local = null;  // older copies: the server's draft wins
-    const server = a.answers ?? {};
-    base.current = a.draft_saved_at;
-    const pending = (local?.edited ?? []).filter((q) => local!.answers[q] !== undefined);
-    edited.current = new Set(pending);
-    if (pending.length) {
-      setAnswers({ ...server, ...Object.fromEntries(pending.map((q) => [q, local!.answers[q]])) });
-      setDirty(true);
-      setRecovered(local!.base !== a.draft_saved_at ? "merged" : null);
-    } else {
-      setAnswers(server);
-      setDirty(false);
+    // This tab's record key survives a reload of the tab (sessionStorage) and is new in a new tab.
+    let tab = sessionStorage.getItem(prefix + "tab");
+    if (!tab) { tab = Math.random().toString(36).slice(2); sessionStorage.setItem(prefix + "tab", tab); }
+    tabKey.current = prefix + tab;
+    // The server's draft is the starting point; unsaved answers from this device's records are laid over it (oldest
+    // first), so neither a newer draft from another device nor unsaved local edits are lost. Records of other tabs are
+    // taken over: this tab now saves them (an open tab rewrites its own record on its next change or save).
+    const records: { key: string; rec: Local }[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key || !key.startsWith(prefix) || key === prefix + "tab") continue;
+      try {
+        const rec = JSON.parse(localStorage.getItem(key) ?? "null") as Local | null;
+        if (rec && Array.isArray(rec.edited) && rec.answers) records.push({ key, rec });
+      } catch { /* ignore a corrupt record */ }
     }
+    records.sort((x, y) => (x.rec.at ?? 0) - (y.rec.at ?? 0));
+    const pending: Record<string, string | string[]> = {};
+    for (const { rec } of records) for (const q of rec.edited) if (rec.answers[q] !== undefined) pending[q] = rec.answers[q];
+    localStorage.removeItem(`attempt-${id}`);  // the single shared record of earlier versions
+    const server = a.answers ?? {};
+    edited.current = new Set(Object.keys(pending));
+    const merged = { ...server, ...pending };
+    setAnswers(merged);
+    setDirty(edited.current.size > 0);
+    setRecovered(Object.keys(pending).some((q) => JSON.stringify(server[q]) !== JSON.stringify(pending[q])));
+    persist(merged);
+    for (const { key } of records) if (key !== tabKey.current) localStorage.removeItem(key);
   }, [a?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { if (dirty) persist(answers); }, [answers, dirty, persist]);
-  // Server-side draft: saved a moment after each change, so answers survive a new device or a cleared browser.
+  // Server-side draft: the edited answers are saved a moment after each change, so they survive a new device or a
+  // cleared browser.
   const inProgress = a?.status === "in_progress";
   const latestAnswers = useRef(answers);
   latestAnswers.current = answers;
-  const onSaved = useCallback((snap: Record<string, string | string[]>, savedAt: string) => {
-    base.current = savedAt;
-    // Anything edited after this snapshot was taken is still unsaved.
+  const unsaved = useMemo(() => Object.fromEntries([...edited.current].map((q) => [q, answers[q] ?? null])), [answers]);
+  const onSaved = useCallback((snap: Record<string, string | string[] | null>) => {
+    // An answer stays unsaved if it wasn't in the snapshot or has changed since.
     const now = latestAnswers.current;
-    edited.current = new Set([...edited.current].filter((q) => JSON.stringify(now[q]) !== JSON.stringify(snap[q])));
+    edited.current = new Set([...edited.current].filter((q) => !(q in snap) || JSON.stringify(now[q] ?? null) !== JSON.stringify(snap[q])));
     persist(now);
   }, [persist]);
-  const draft = useDraftSave(`/me/attempts/${id}/draft`, answers, inProgress, dirty, a?.draft_saved_at ?? null, 1500, onSaved);
+  const draft = useDraftSave(`/me/attempts/${id}/draft`, unsaved, inProgress && Object.keys(unsaved).length > 0, dirty,
+                             a?.draft_saved_at ?? null, 1500, onSaved);
   const left = useCountdown(a?.deadline_at ?? null, a?.server_now);
   const submit = useMutation({
     mutationFn: () => post<Attempt>(`/me/attempts/${id}/submit`, { answers, declarations: declared }),
-    onSuccess: (res) => { localStorage.removeItem(storageKey); qc.setQueryData(["attempt", id], res); qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "attempt" }); },
+    onSuccess: (res) => {
+      Object.keys(localStorage).filter((k) => k.startsWith(prefix)).forEach((k) => localStorage.removeItem(k));
+      edited.current = new Set();
+      qc.setQueryData(["attempt", id], res); qc.invalidateQueries({ predicate: (q) => q.queryKey[0] !== "attempt" }); },
     onError: () => setReviewing(true),  // show the findings next to the declarations and answers
   });
   useEffect(() => { if (left === 0 && a?.status === "in_progress" && !submit.isPending) submit.mutate(); }, [left]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -204,7 +222,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
           </Card>
         )}
         <ErrorBox error={submit.error} />
-          {recovered && <p className="text-sm text-warning">Answers you changed on this device but hadn&apos;t saved were restored on top of a newer draft saved elsewhere. Check them before you submit.</p>}
+          {recovered && <p className="text-sm text-warning">Answers you changed on this device but hadn&apos;t saved yet were restored. Check them before you submit.</p>}
         <div className="flex items-center justify-between gap-3">
           <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {draft.error ? <span className="text-danger">Draft not saved to the server (kept on this device). <button type="button" className="underline" onClick={draft.retry}>Retry</button></span>
             : draft.saving ? "saving draft…" : draft.savedAt ? `draft saved ${new Date(draft.savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>

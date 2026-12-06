@@ -379,12 +379,14 @@ def confirmed_violation_ids(db: Session, expert_id) -> list[str]:
         SubmissionSignal.expert_id == expert_id, SubmissionSignal.status == "confirmed_violation")))
 
 
-def membership_findings(db: Session, membership, *, stage: str,
-                        reviewed_violation_ids: list[str] | None = None) -> list[Finding]:
+def membership_findings(db: Session, membership, *, stage: str, reviewed_violation_ids: list[str] | None = None,
+                        confirmed_ids: list[str] | None = None) -> list[Finding]:
     """Project declarations at the current project policy version, plus confirmed violations (human review).
 
     reviewed_violation_ids: the violations ops reviewed when giving an earlier reason (a staffing offer). A violation
-    confirmed after that review is blocked here, because the earlier reason can't stand in for reviewing it."""
+    confirmed after that review is blocked here, because the earlier reason can't stand in for reviewing it.
+    confirmed_ids: the violations the caller already read (with the expert row locked), so what it records as reviewed
+    is exactly what this check evaluated."""
     out = []
     missing = declared(db, "membership", membership.id, project_declarations(db, membership.project_id))
     for d in missing:
@@ -393,7 +395,7 @@ def membership_findings(db: Session, membership, *, stage: str,
                            "The expert confirms it when accepting the invitation (or again after a policy change)",
                            f"declarations.{d.key}"))
     if stage in ("staffing", "assignment"):
-        confirmed = confirmed_violation_ids(db, membership.expert_id)
+        confirmed = confirmed_ids if confirmed_ids is not None else confirmed_violation_ids(db, membership.expert_id)
         p = PLATFORM_BY_ID["platform.human_decision"]
         if reviewed_violation_ids is not None and set(confirmed) - set(reviewed_violation_ids):
             out.append(Finding("confirmed_violation_not_reviewed", p.id, p.version, "blocked",

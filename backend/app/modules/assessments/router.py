@@ -168,8 +168,10 @@ def download_deliverable(file_id: uuid.UUID, user: User = Depends(current_user),
         raise not_found("File")
     a = db.get(AssessmentAttempt, f.attempt_id)
     owner = db.scalar(select(ExpertProfile.user_id).where(ExpertProfile.id == a.expert_id))
-    # Ops see an upload only once the attempt is submitted; before that it is the expert's private draft.
-    if owner != user.id and not (user.has_role("ops", "admin") and a.submitted_at is not None):
+    # Ops see an upload only once the attempt is submitted, and only if an answer selected it; drafts and replaced
+    # uploads stay the expert's own.
+    selected = str((a.answers or {}).get(f.question_id) or "") == str(f.id)
+    if owner != user.id and not (user.has_role("ops", "admin") and a.submitted_at is not None and selected):
         raise not_found("File")
     return _send(get_storage().get(f.storage_key), f.content_type, f.filename)
 
@@ -190,8 +192,10 @@ def _attempt_full(db: Session, a: AssessmentAttempt) -> dict:
         "questions": a.version.questions, "answers": a.answers if submitted else {}, "breakdown": a.breakdown if submitted else None,
         "draft_private": not submitted,
         "deliverables": a.version.deliverables, "late": bool(a.deadline_at and a.submitted_at and a.submitted_at > a.deadline_at + service.GRACE),
+        # Only the file each answer selected: an upload the expert replaced (perhaps to remove something) stays theirs.
         "files": [{**_file_out(f), "question_id": f.question_id} for f in db.scalars(
-            select(AttemptFile).where(AttemptFile.attempt_id == a.id).order_by(AttemptFile.created_at))] if submitted else [],
+            select(AttemptFile).where(AttemptFile.attempt_id == a.id).order_by(AttemptFile.created_at))
+            if str((a.answers or {}).get(f.question_id) or "") == str(f.id)] if submitted else [],
         "reference_files": [_file_out(f) for f in authoring.reference_files(db, a.version_id)],
         "grants": [{"reason": g.reason, "at": g.created_at.isoformat()} for g in db.scalars(
             select(AttemptGrant).where(AttemptGrant.expert_id == a.expert_id, AttemptGrant.version_id == a.version_id))],

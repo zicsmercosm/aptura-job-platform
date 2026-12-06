@@ -159,8 +159,10 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     # Staffing checkpoint of the shared compliance policy service.
     from app.modules.compliance import policy as cp
 
-    reviewed = cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing")), override_reason=review_reason,
-                          message="Compliance review needed before this offer")
+    get_locked(db, ExpertProfile, expert_id)  # integrity confirmations for this expert wait for this offer
+    violation_ids = cp.confirmed_violation_ids(db, expert_id)
+    reviewed = cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing", confirmed_ids=violation_ids)),
+                          override_reason=review_reason, message="Compliance review needed before this offer")
     expires = clock.now() + timedelta(hours=expires_in_hours or get_settings().staffing_offer_hours)
     res = AllocationReservation(staffing_request_id=r.id, membership_id=m.id, expert_id=expert_id, week_start=r.week_start,
                                 minutes=minutes, status="offered", expires_at=expires, offered_by=actor.id)
@@ -172,7 +174,7 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     audit.record(db, actor_id=actor.id, entity_type="allocation_reservation", entity_id=res.id, expert_id=expert_id,
                  action="staffing_offer_made", reason=(review_reason or "").strip() or None if reviewed else None,
                  meta={"request_id": str(r.id), "minutes": minutes, "compliance_findings": [f["code"] for f in reviewed],
-                       "reviewed_violation_ids": cp.confirmed_violation_ids(db, expert_id)})
+                       "reviewed_violation_ids": violation_ids})
     return res
 
 
@@ -219,10 +221,24 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
                                                                           AuditEvent.entity_id == res.id,
                                                                           AuditEvent.action == "staffing_offer_made").limit(1)).first()
         offer_reason, offer_meta = (offer[0], offer[1] or {}) if offer else (None, {})
-        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance.
-        cp.enforce(cp.Decision(cp.membership_findings(db, m, stage="staffing",
-                                                      reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or [])),
-                   override_reason=offer_reason,
+        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance. The expert row
+        # lock makes a concurrent confirmation wait until this acceptance commits (or be seen here first).
+        get_locked(db, ExpertProfile, expert.id)
+        decision = cp.Decision(cp.membership_findings(db, m, stage="staffing",
+                                                      reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or []))
+        if any(f.code == "confirmed_violation_not_reviewed" for f in decision.findings):
+            # This offer can't be accepted any more: release it, so its hours return to capacity and ops can review
+            # the new finding and make a fresh offer.
+            res.status = "released"
+            audit.record(db, actor_id=actor.id, entity_type="allocation_reservation", entity_id=res.id, expert_id=expert.id,
+                         action="staffing_offer_released", reason="A new integrity violation needs review first")
+            notify_ops(db, "staffing_offer_released", f"Offer to {expert.full_name} released",
+                       "An integrity violation was confirmed after the offer; review it before offering again",
+                       f"/ops/projects/{r.project_id}")
+            _refresh_status(db, r)
+            db.commit()
+            raise cp.policy_error(decision, "This offer needs a compliance check before it can be accepted. Contact the ops team.")
+        cp.enforce(decision, override_reason=offer_reason,
                    message="This offer needs a compliance check before it can be accepted. Contact the ops team.")
         res.status = "accepted"
         db.add(WeeklyAllocation(membership_id=m.id, expert_id=expert.id, project_id=r.project_id, week_start=res.week_start,

@@ -29,7 +29,10 @@ def expert_id_for(db: Session, user: User | None) -> uuid.UUID | None:
 def _internal_clause(expert_id):
     return or_(
         exists().where(Offer.expert_id == expert_id, Offer.status == "accepted"),
-        exists().where(ProjectMembership.expert_id == expert_id, ProjectMembership.status.in_(("assigned", "completed", "removed"))),
+        exists().where(ProjectMembership.expert_id == expert_id, ProjectMembership.status.in_(("assigned", "completed"))),
+        # Removed after having worked on the project: still an internal expert. Removed before assignment: not.
+        exists().where(ProjectMembership.expert_id == expert_id, ProjectMembership.status == "removed",
+                       ProjectMembership.assigned_at.is_not(None)),
     )
 
 

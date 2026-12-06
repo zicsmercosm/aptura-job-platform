@@ -265,15 +265,18 @@ def required_declarations(db: Session, attempt: AssessmentAttempt):
 
 
 def _draft_answers(questions: list[dict], answers: dict) -> dict:
-    known = {q["id"] for q in questions}
+    by_id = {q["id"]: q for q in questions}
     out = {}
     for k, v in answers.items():
-        if k not in known:
+        if k not in by_id:
             continue
         if isinstance(v, str):
             v = v[:MAX_ANSWER_CHARS + 1000]
         elif isinstance(v, list):
-            v = [str(x)[:40] for x in v[:30]]
+            # Lossless for every real selection (bounded by the question's own options), so a saved draft never
+            # drops a choice the expert made; anything else is discarded rather than truncated.
+            allowed = {str(o.get("id")) for o in by_id[k].get("options") or []}
+            v = [x for x in dict.fromkeys(str(x) for x in v[:500]) if x in allowed]
         elif isinstance(v, float) and not math.isfinite(v):
             v = None
         out[k] = v

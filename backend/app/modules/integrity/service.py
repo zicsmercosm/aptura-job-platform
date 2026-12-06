@@ -260,6 +260,10 @@ def decide(db: Session, signal_id: uuid.UUID, decision: str, reason: str, actor:
     if decision == "confirmed_violation" and s.kind == "ai_content_detector":
         raise conflict("detector_not_evidence", "A detector score alone can't confirm a violation. Ask follow-up questions "
                        "and record a violation on that evidence instead")
+    if decision == "confirmed_violation":
+        # Serialises with staffing checks for this expert (they lock the same row), so an offer or acceptance either
+        # sees this violation or finishes before it is confirmed.
+        get_locked(db, ExpertProfile, s.expert_id)
     prev = s.status
     SIGNAL.assert_can(prev, decision)
     s.status, s.decided_by, s.decided_at, s.decision_reason = decision, actor.id, clock.now(), reason.strip()
