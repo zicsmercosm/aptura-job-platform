@@ -34,7 +34,7 @@ export default function ApplicationPage({ params }: { params: Promise<{ id: stri
       </Card>
       <h2 className="mb-3 font-semibold">Assessment steps</h2>
       {app.steps.length === 0 ? <p className="text-sm text-muted">This job has no assessment steps.</p> : (
-        <div className="space-y-3">{app.steps.map((s) => <StepRow key={s.requirement_id} step={s} canStart={app.status === "assessing"} />)}</div>
+        <div className="space-y-3">{app.steps.map((s) => <StepRow key={s.requirement_id} step={s} canStart={app.status === "assessing" || (app.status === "under_review" && s.status === "expired")} />)}</div>
       )}
       {["submitted", "assessing", "under_review"].includes(app.status) && (
         <div className="mt-8">

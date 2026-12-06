@@ -93,13 +93,16 @@ def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, ac
         raise not_found("Application")
     expert = db.get(ExpertProfile, app.expert_id)
     if decision == "accept":
-        from app.modules.assessments.service import _still_valid
+        from app.modules.assessments.service import _still_valid, valid_pass
+
+        def expired(r) -> bool:  # linked pass expired and no other valid pass on the same version
+            return not _still_valid(db, r) and valid_pass(db, app.expert_id, r.version_id) is None
 
         blockers = [
             Blocker("assessment_incomplete", f"'{r.version.definition.name}' is not passed yet")
             if r.status != "satisfied" else
             Blocker("assessment_expired", f"The pass for '{r.version.definition.name}' has expired and must be retaken")
-            for r in app.requirements if r.status != "satisfied" or not _still_valid(db, r)
+            for r in app.requirements if r.status != "satisfied" or expired(r)
         ]
         if blockers or app.status != "under_review":
             raise conflict("not_ready", "This application can't be accepted yet", blockers or [Blocker("status", f"Application is {app.status}")])

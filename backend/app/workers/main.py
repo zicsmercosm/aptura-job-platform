@@ -27,6 +27,7 @@ MAX_ATTEMPTS = 5
 STALE_AFTER = timedelta(minutes=30)
 RELEASE_BACKOFF = timedelta(seconds=30)  # before retrying an event whose lease could not be taken
 WRONG_WORKER_BACKOFF = timedelta(minutes=5)  # before offering an event this worker can't run to another worker
+WRONG_WORKER_GIVE_UP = timedelta(hours=24)  # then a never-compatible event is failed rather than offered forever
 
 
 def _start_lease(event_id: uuid.UUID) -> int | None:
@@ -76,7 +77,7 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
         # Not the event's fault (e.g. a worker still on the old embedding space during a switch): give it back
         # uncharged so a compatible worker can take it, and leave the reason visible on the outbox row.
         log.warning("handing back %s: %s", event_id, exc)
-        _release_lease(event_id, token, backoff=WRONG_WORKER_BACKOFF, note=str(exc))
+        _hand_back(event_id, token, str(exc))
     except Exception as exc:
         if not handler_started:  # infrastructure failure before the handler ran: not the event's fault
             log.exception("delivery %s failed before its handler ran; releasing the lease uncharged", event_id)
@@ -86,22 +87,36 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
         _record_failure(event_id, token, traceback.format_exc(), usage=getattr(exc, "usage", None))
 
 
-def _release_lease(event_id: uuid.UUID, token: int, backoff: timedelta = RELEASE_BACKOFF, note: str | None = None) -> None:
+def _release_lease(event_id: uuid.UUID, token: int) -> None:
     """Return a lease whose handler never started to pending after a backoff, without charging an attempt.
     Only the matching lease is released; if this fails too, the stale sweep reclaims the row."""
     try:
         with SessionLocal() as db:
             ev = get_locked(db, OutboxEvent, event_id)
             if ev is not None and ev.status == "running" and ev.attempts == token and not db.get(ProcessedEvent, event_id):
-                ev.status, ev.available_at = "pending", clock.now() + backoff
-                if note:
-                    ev.last_error = note[-2000:]
+                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
                 db.commit()
     except Exception:
         log.exception("could not release the lease on %s; the stale sweep will reclaim it", event_id)
 
 
 USAGE_KEYS = ("model", "upstream", "prompt_tokens", "completion_tokens", "cost_usd", "latency_ms")
+
+
+def _hand_back(event_id: uuid.UUID, token: int, note: str) -> None:
+    """Return an event no compatible worker has taken yet, uncharged. After WRONG_WORKER_GIVE_UP it is failed
+    (dead-lettered, visible to ops) instead: its target is presumably retired, and it must not cycle forever."""
+    with SessionLocal() as db:
+        ev = get_locked(db, OutboxEvent, event_id)
+        if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
+            return
+        ev.last_error = note[-2000:]
+        if clock.now() - ev.created_at > WRONG_WORKER_GIVE_UP:
+            ev.status = "failed"
+            ev.last_error = f"No compatible worker within {WRONG_WORKER_GIVE_UP}: {note}"[-2000:]
+        else:
+            ev.status, ev.available_at = "pending", clock.now() + WRONG_WORKER_BACKOFF
+        db.commit()
 
 
 def _record_failure(event_id: uuid.UUID, token: int, error: str, usage: dict | None = None) -> None:
@@ -180,9 +195,7 @@ def _release_unstarted(event_id: uuid.UUID, claimed_at: datetime) -> None:
         with SessionLocal() as db:
             ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True))
             if ev is not None and ev.status == "dispatched" and ev.available_at == claimed_at:
-                ev.status, ev.available_at = "pending", clock.now() + backoff
-                if note:
-                    ev.last_error = note[-2000:]
+                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
                 db.commit()
     except Exception:
         log.exception("could not release %s; the stale sweep will requeue it", event_id)

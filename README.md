@@ -140,6 +140,9 @@ docker compose run --rm api python -m app.tools.reembed     # queues every profi
 ```
 
 Until then, ranking leaves semantic similarity out (the matches screen says so) rather than mixing spaces.
+Every worker that reads the queue must run this version (or later) before you queue a re-embed: older workers ignore
+the event's target space. A worker configured for another space hands the event back without using an attempt;
+if no compatible worker takes it within 24 hours it is marked failed with "No compatible worker" in its error.
 
 **Running the extraction eval live** (first check that OpenRouter can route the request as configured):
 

@@ -405,7 +405,44 @@ def test_expired_pass_blocks_acceptance_and_a_refused_retake_still_reopens(ops, 
 
     r = ops.post(f"/api/v1/ops/applications/{app['id']}/decision", json={"decision": "accept"})
     assert r.status_code == 409 and codes(r) == {"assessment_expired"}
+    shown = expert.ok("GET", f"/api/v1/me/applications/{app['id']}")
+    assert shown["status"] == "under_review" and shown["steps"][0]["status"] == "expired"  # the page offers a retake
 
     r = expert.post(f"/api/v1/assessment-requirements/{req}/start")  # the only attempt is used up
     assert r.status_code == 409 and r.json()["error"]["code"] == "attempts_exhausted"
     assert expert.ok("GET", f"/api/v1/me/applications/{app['id']}")["status"] == "assessing"  # reopening was kept
+
+
+def test_unstarted_claim_is_released_after_the_short_backoff():
+    from app.modules.outbox.models import OutboxEvent
+    from app.modules.outbox.service import enqueue
+    from app.workers.main import RELEASE_BACKOFF, _release_unstarted
+
+    with SessionLocal() as db:
+        enqueue(db, "project.changed", {"project_id": "00000000-0000-0000-0000-000000000000"}, "unstarted-claim")
+        db.flush()
+        ev = db.scalar(select(OutboxEvent).where(OutboxEvent.idempotency_key == "unstarted-claim"))
+        claimed_at = clock.now()
+        ev.status, ev.available_at = "dispatched", claimed_at
+        db.commit()
+        eid = ev.id
+    _release_unstarted(eid, claimed_at)
+    with SessionLocal() as db:
+        ev = db.get(OutboxEvent, eid)
+        assert ev.status == "pending" and ev.attempts == 0 and ev.available_at >= claimed_at + RELEASE_BACKOFF
+
+
+def test_wrong_space_event_is_failed_once_no_compatible_worker_appears():
+    from app.modules.outbox.models import OutboxEvent
+    from app.modules.outbox.service import enqueue
+    from app.workers.main import WRONG_WORKER_GIVE_UP, run_db_once
+
+    with SessionLocal() as db:
+        enqueue(db, "project.changed", {"project_id": "00000000-0000-0000-0000-000000000000",
+                                        "embedding_space": "openrouter:x/y:1024"}, "reembed-retired-space")
+        db.commit()
+    clock.set_now(clock.now() + WRONG_WORKER_GIVE_UP + timedelta(minutes=1))
+    run_db_once()
+    with SessionLocal() as db:
+        ev = db.scalar(select(OutboxEvent).where(OutboxEvent.topic == "project.changed"))
+        assert ev.status == "failed" and ev.attempts == 0 and "No compatible worker" in ev.last_error
