@@ -181,7 +181,7 @@ resetting that database. For a new expert, register any `@example.com` address a
   payments.
 
 **Latest results** (6 December 2026, cloud sandbox, fixture AI, PR #4 after the QA remediation): backend `pytest`
-157 passed; web `npm run lint` (typegen + `tsc`) clean; `npm run build` succeeded; Playwright 7 of 7 passed on a
+158 passed; web `npm run lint` (typegen + `tsc`) clean; `npm run build` succeeded; Playwright 7 of 7 passed on a
 freshly reset and seeded stack (journey, ops-only access, admin override, compliance with assistant restriction and
 integrity review, final-product scenario, new-expert profile confirmation, four-eyes approval). A fresh database ran
 all migrations and the full seed without errors. The QA findings, their root causes and the retests are in
