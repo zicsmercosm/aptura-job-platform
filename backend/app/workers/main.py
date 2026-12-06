@@ -51,17 +51,15 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
         return
     try:
         with SessionLocal() as db:
-            if db.get(ProcessedEvent, event_id):
-                return
-            HANDLERS[topic](db, payload)
-            # Commit only while this delivery still holds the lease. If stale recovery took the event back (or
-            # dead-lettered it and told ops to handle it manually), a late success must not undo that decision.
+            # Hold the outbox row lock for the whole handler transaction. Every path that touches an event locks
+            # the outbox row before any domain row, so the stale sweep and a live handler can't deadlock; the
+            # sweep skips locked rows, so a handler that is still alive is never reclaimed under it.
             ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update()
                            .execution_options(populate_existing=True))
-            if ev is None or ev.status != "running" or ev.attempts != token:
-                db.rollback()
-                log.warning("discarding late result for %s: lease superseded", event_id)
+            if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
+                log.warning("discarding delivery of %s: lease superseded", event_id)
                 return
+            HANDLERS[topic](db, payload)
             db.add(ProcessedEvent(event_id=event_id))
             ev.status = "done"
             db.commit()
@@ -135,9 +133,10 @@ def dispatch_to_sqs_once(batch: int = 50) -> int:
             select(OutboxEvent).where(OutboxEvent.status == "pending", OutboxEvent.available_at <= clock.now())
             .limit(batch).with_for_update(skip_locked=True)
         ).all()
+        now = clock.now()
         batch_rows = [(e.id, e.topic, e.payload) for e in rows]
         for e in rows:
-            e.status, e.available_at = "dispatched", clock.now()
+            e.status, e.available_at = "dispatched", now
         db.commit()  # before publishing, so a consumer never sees a message whose row still reads 'pending'
     for event_id, topic, payload in batch_rows:
         try:
@@ -146,7 +145,8 @@ def dispatch_to_sqs_once(batch: int = 50) -> int:
             log.exception("publish failed for %s; returning it to pending", event_id)
             with SessionLocal() as db:
                 ev = get_locked(db, OutboxEvent, event_id)
-                if ev is not None and ev.status == "dispatched":
+                # Only undo this dispatch: a newer dispatch (after stale recovery) has a later available_at.
+                if ev is not None and ev.status == "dispatched" and ev.available_at == now:
                     ev.status = "pending"
                 db.commit()
     return len(batch_rows)
