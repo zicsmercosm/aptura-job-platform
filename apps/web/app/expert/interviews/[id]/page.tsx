@@ -1,9 +1,10 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Mic, Square, Upload } from "lucide-react";
+import { CheckCircle2, Circle, Mic, Square, Upload, UserCheck } from "lucide-react";
+import { AnimatedProgress } from "@/components/motion";
 import { use, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Card, ErrorBox, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, ErrorBox, PageHeader, PageSkeleton, StatusBadge, Textarea } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
 
 type Answer = { text?: string; transcript_source?: "typed" | "simulated"; audio_id?: string };
@@ -85,13 +86,22 @@ function QuestionCard({ s, q, i, editable, onBusy }: { s: S; q: S["questions"][n
   }
   return (
     <Card className="space-y-3" data-testid="interview-question">
-      <p className="font-medium">Q{i + 1}. {q.prompt}</p>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <p className="font-medium"><span className="tnum text-muted">Q{i + 1}.</span> {q.prompt}</p>
+        <span className="flex flex-wrap gap-1.5">
+          {a.transcript_source === "typed" && <Badge tone="success" dot>Written answer saved</Badge>}
+          {a.audio_id && <Badge tone="success" dot>Recording saved</Badge>}
+          {!a.text && !a.audio_id && <Badge dot>Not answered</Badge>}
+        </span>
+      </div>
       <p className="text-xs text-muted">Suggested length: up to {q.max_minutes} minutes.</p>
+      {recording && <p className="flex items-center gap-2 text-sm font-medium text-danger" role="status"><span className="size-2 animate-pulse rounded-full bg-danger" aria-hidden />Recording… press Stop when you&apos;re done (stops automatically after {q.max_minutes} min).</p>}
+      {acquiringMic && <p className="text-sm text-muted" role="status">Waiting for microphone permission…</p>}
       {a.audio_id && <div className="space-y-1 text-sm"><audio controls src={`/api/v1/interview-audio/${a.audio_id}/download`} className="w-full" />
-        {a.transcript_source === "simulated" && <p className="rounded-md bg-warning-soft p-2 text-xs">{a.text} <Badge tone="warning">Simulated</Badge></p>}</div>}
+        {a.transcript_source === "simulated" && <p className="rounded-md border border-warning-border bg-warning-soft p-2 text-xs"><Badge tone="warning">Simulated transcript</Badge> {a.text}</p>}</div>}
       {editable ? (
         <>
-          <Textarea rows={4} placeholder="Type your answer (always an option)" value={text} onChange={(e) => setText(e.target.value)} />
+          <Textarea rows={4} aria-label={`Written answer to question ${i + 1}`} placeholder="Type your answer (always an option)" value={text} onChange={(e) => setText(e.target.value)} />
           <div className="flex flex-wrap gap-2">
             <Button size="sm" disabled={!text.trim()} loading={saveText.isPending} onClick={() => saveText.mutate()}>Save written answer</Button>
             <Button size="sm" variant="secondary" onClick={toggle} loading={upload.isPending}>{recording ? <><Square className="size-4" /> Stop</> : <><Mic className="size-4" /> Record</>}</Button>
@@ -113,23 +123,36 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const onBusy = useCallback((qid: string, b: boolean) => setBusy((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
   const anyBusy = Object.values(busy).some(Boolean);
   const submit = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/submit`), onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); }, onError: (e) => toast.error((e as Error).message) });
-  if (q.isLoading) return <Spinner />;
+  if (q.isLoading) return <PageSkeleton label="Loading interview" rows={2} />;
   if (q.error || !q.data) return <ErrorBox error={q.error} />;
   const s = q.data;
   const editable = s.status === "in_progress";
+  const answered = s.questions.filter((x) => s.answers[x.id]?.text || s.answers[x.id]?.audio_id).length;
   return (
     <>
       <PageHeader title={s.name} subtitle={<span className="flex items-center gap-2"><StatusBadge status={s.status} />{s.due_at && `Due ${new Date(s.due_at).toLocaleString()}`}</span>} />
       <Card className="mb-4 space-y-2 text-sm">
         {s.description && <p>{s.description}</p>}
-        <p className="text-muted">A person reviews every interview and makes the decision. Written answers may be summarised by an AI model to help the reviewer. Recordings are listened to by people only: we don&apos;t analyse your voice, accent or tone. Speech-to-text isn&apos;t enabled here, so if you record, also type your answer if you want it considered in writing.</p>
+        <p className="flex items-start gap-2 text-muted"><UserCheck className="mt-0.5 size-4 shrink-0" aria-hidden />A person reviews every interview and makes the decision. Written answers may be summarised by an AI model to help the reviewer. Recordings are listened to by people only: we don&apos;t analyse your voice, accent or tone. Speech-to-text isn&apos;t enabled here, so if you record, also type your answer if you want it considered in writing.</p>
         <a className="text-primary hover:underline" href="/expert/support?category=assessment_adjustment">Need an adjustment?</a>
       </Card>
       {s.status === "invited" ? <Button onClick={() => start.mutate()} loading={start.isPending}>Start interview</Button> : (
         <div className="space-y-4">
+          <div className="flex items-center gap-3">
+            <AnimatedProgress value={answered} max={s.questions.length} tone="success" label={`${answered} of ${s.questions.length} questions answered`} />
+            <span className="tnum shrink-0 text-sm text-muted">{answered} of {s.questions.length} answered</span>
+          </div>
+          <ol className="flex flex-wrap gap-2 text-xs" aria-label="Question progress">{s.questions.map((qq, i) => {
+            const done = !!(s.answers[qq.id]?.text || s.answers[qq.id]?.audio_id);
+            return <li key={qq.id} className={`flex items-center gap-1 rounded-md px-2 py-1 ${done ? "bg-success-soft text-success" : "bg-surface-3 text-muted"}`}>{done ? <CheckCircle2 className="size-3.5" aria-hidden /> : <Circle className="size-3.5" aria-hidden />}Q{i + 1}<span className="sr-only">{done ? " answered" : " not answered"}</span></li>;
+          })}</ol>
           {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} onBusy={onBusy} />)}
-          {editable && <Button onClick={() => submit.mutate()} loading={submit.isPending} disabled={anyBusy} title={anyBusy ? "Finish recording or saving first" : undefined}>Submit for review</Button>}
-          {s.status === "decided" && <Card><p className="font-semibold">Result: <StatusBadge status={s.outcome ?? ""} /></p>{s.feedback && <p className="mt-1 text-sm">{s.feedback}</p>}</Card>}
+          {editable && <div className="flex flex-wrap items-center gap-3">
+            <Button onClick={() => submit.mutate()} loading={submit.isPending} disabled={anyBusy} title={anyBusy ? "Finish recording or saving first" : undefined}>Submit for review</Button>
+            {anyBusy && <span className="text-sm text-muted">Finish recording or saving first.</span>}
+          </div>}
+          {s.status === "submitted" || s.status === "evaluated" ? <Callout tone="info" title="Submitted for review">A person on the ops team reviews your answers and records the decision. You&apos;ll get a notification.</Callout> : null}
+          {s.status === "decided" && <Card><p className="flex items-center gap-2 font-semibold">Result: <StatusBadge status={s.outcome ?? ""} /></p>{s.feedback && <p className="mt-1 text-sm">{s.feedback}</p>}</Card>}
         </div>
       )}
     </>

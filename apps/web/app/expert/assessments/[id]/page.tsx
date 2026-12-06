@@ -1,10 +1,12 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Clock } from "lucide-react";
+import { AlertTriangle, CheckCircle2, Circle, Clock, CloudOff, Loader2 } from "lucide-react";
+import { AnimatedProgress } from "@/components/motion";
 import { useRouter } from "next/navigation";
 import { use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useDraftSave } from "@/lib/use-draft-save";
-import { Badge, Button, Card, DeclarationChecklist, type Declaration, ErrorBox, FindingList, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, DeclarationChecklist, type Declaration, ErrorBox, FindingList, Input, PageHeader, PageSkeleton, StatusBadge, Textarea } from "@/components/ui";
+import { cn } from "@/lib/cn";
 import { api, findingsFor, post } from "@/lib/api";
 
 function FileAnswer({ attemptId, q, files, onUploaded, onBusy }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void; onBusy: (id: string, busy: boolean) => void }) {
@@ -190,7 +192,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
   });
   useEffect(() => { if (left === 0 && a?.status === "in_progress" && !submit.isPending) submit.mutate(); }, [left]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  if (isLoading) return <Spinner />;
+  if (isLoading) return <PageSkeleton label="Loading assessment" rows={2} />;
   if (!a) return <ErrorBox error={error} />;
   const set = (qid: string, v: string | string[]) => { edited.current.add(qid); touched.current.add(qid); setAnswers((prev) => ({ ...prev, [qid]: v })); setDirty(true); };
   const answered = a.questions.filter((q) => { const v = answers[q.id]; return Array.isArray(v) ? v.length > 0 : !!v?.toString().trim(); }).length;
@@ -203,12 +205,16 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         <Card>
           {decided ? (
             <>
-              <p className="text-3xl font-semibold">{a.final_score}%</p>
-              <p className="mt-1 text-sm text-muted">Pass mark {a.passing_score}%. {a.status === "passed" ? "Well done – this result carries over to future jobs that use this assessment." : a.attempt_no < a.max_attempts ? "You can retake it from your application." : "You have used all attempts."}</p>
+              <p className="tnum text-3xl font-semibold tracking-tight">{a.final_score}%</p>
+              <div className="relative mt-3 max-w-md">
+                <AnimatedProgress value={a.final_score ?? 0} tone={a.status === "passed" ? "success" : "danger"} label={`Score ${a.final_score}% against a pass mark of ${a.passing_score}%`} />
+                <span className="absolute -top-1 h-4 w-0.5 bg-foreground" style={{ left: `${a.passing_score}%` }} aria-hidden title="Pass mark" />
+              </div>
+              <p className="mt-2 text-sm text-muted">Pass mark {a.passing_score}%. {a.status === "passed" ? "Well done – this result carries over to future jobs that use this assessment." : a.attempt_no < a.max_attempts ? "You can retake it from your application." : "You have used all attempts."}</p>
               {a.feedback.length > 0 && <div className="mt-4 space-y-2">{a.feedback.map((f, i) => <p key={i} className="rounded-lg bg-surface-2 p-3 text-sm">{f}</p>)}</div>}
             </>
           ) : (
-            <p className="text-sm">Submitted. A person reviews written and practical answers before any decision; you&apos;ll get a notification with the result.</p>
+            <p className="flex items-start gap-2 text-sm"><CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" aria-hidden />Submitted. A person reviews written and practical answers before any decision; you&apos;ll get a notification with the result.</p>
           )}
           <Button className="mt-5" variant="secondary" onClick={() => router.push("/expert/applications")}>Back to applications</Button>
         </Card>
@@ -220,26 +226,34 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     <>
       <PageHeader title={a.assessment} subtitle={`Attempt ${a.attempt_no} of ${a.max_attempts} · pass mark ${a.passing_score}%`}
         actions={left !== null && (
-          <Badge tone={left < 120_000 ? "danger" : "info"} className="text-sm"><Clock className="size-4" />{Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")} left</Badge>
+          <Badge tone={left < 120_000 ? "danger" : "info"} className="tnum px-2.5 py-1 text-sm"><Clock className="size-4" aria-hidden /><span role="timer" aria-live={left < 120_000 ? "polite" : "off"}>{Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")} left</span></Badge>
         )} />
       {(a.instructions || a.deliverables.length > 0 || a.reference_files.length > 0) && (
-        <Card className="mb-4 space-y-2 text-sm">
-          {a.instructions && <p className="whitespace-pre-wrap">{a.instructions}</p>}
-          {a.deliverables.length > 0 && <div><p className="font-medium">Deliverables</p><ul className="list-disc pl-5">{a.deliverables.map((d) => <li key={d}>{d}</li>)}</ul></div>}
+        <Card className="mb-4 space-y-3 text-sm">
+          <p className="text-xs font-semibold uppercase tracking-wide text-muted">Instructions</p>
+          {a.instructions && <p className="whitespace-pre-wrap leading-relaxed">{a.instructions}</p>}
+          {a.deliverables.length > 0 && <div className="rounded-lg bg-surface-2 p-3"><p className="font-medium">Deliverables</p><ul className="mt-1 list-disc space-y-0.5 pl-5">{a.deliverables.map((d) => <li key={d}>{d}</li>)}</ul></div>}
           {a.reference_files.length > 0 && <p>Reference files: {a.reference_files.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/assessment-files/${f.id}/download`}>{f.filename}</a>)}</p>}
         </Card>
       )}
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (reviewing) submit.mutate(); else setReviewing(true); }}>
-        {a.questions.map((q, i) => (
-          <Card key={q.id}>
+        {a.questions.map((q, i) => {
+          const v = answers[q.id];
+          const done = Array.isArray(v) ? v.length > 0 : !!v?.toString().trim();
+          return (
+          <Card key={q.id} id={`q-${q.id}`} className={cn("scroll-mt-20 transition-colors", done && "border-success-border/70")}>
             <fieldset>
-              <legend className="mb-3 font-medium"><span className="text-muted">{i + 1}.</span> {q.prompt}{q.required && <span className="text-danger"> *</span>}</legend>
+              <legend className="mb-3 flex w-full items-start gap-2 font-medium">
+                {done ? <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-success" aria-hidden /> : <Circle className="mt-0.5 size-4 shrink-0 text-subtle" aria-hidden />}
+                <span className="min-w-0 flex-1"><span className="tnum text-muted">{i + 1}.</span> {q.prompt}{q.required && <span className="text-danger"> *</span>}<span className="sr-only">{done ? " (answered)" : " (not answered)"}</span></span>
+                <span className="tnum shrink-0 text-xs font-normal text-muted">{q.points} pt{q.points === 1 ? "" : "s"}</span>
+              </legend>
               {q.type === "numeric" && <Input type="number" step="any" aria-label={`Answer to question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
               {q.type === "url" && <Input type="url" placeholder="https://" aria-label={`Link for question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
               {q.type === "file" && <FileAnswer attemptId={a.id} q={q} files={a.files} onUploaded={(f) => { qc.setQueryData(["attempt", id], { ...a, files: [...a.files, f] }); set(q.id, f.id); }} onBusy={onBusy} />}
               {q.type === "mcq" && q.options?.map((o) => (
-                <label key={o.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-surface-2">
-                  <input type="radio" name={q.id} value={o.id} checked={answers[q.id] === o.id} onChange={() => set(q.id, o.id)} />
+                <label key={o.id} className="mb-1.5 flex cursor-pointer items-center gap-3 rounded-lg border border-border px-3 py-2.5 transition-colors hover:border-border-strong has-[:checked]:border-primary/50 has-[:checked]:bg-primary-soft">
+                  <input className="size-4 accent-[var(--primary)]" type="radio" name={q.id} value={o.id} checked={answers[q.id] === o.id} onChange={() => set(q.id, o.id)} />
                   <span className="text-sm">{o.text}</span>
                 </label>
               ))}
@@ -249,8 +263,8 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
                   {q.options?.map((o) => {
                     const cur = (answers[q.id] as string[] | undefined) ?? [];
                     return (
-                      <label key={o.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-surface-2">
-                        <input type="checkbox" checked={cur.includes(o.id)} onChange={(e) => set(q.id, e.target.checked ? [...cur, o.id] : cur.filter((x) => x !== o.id))} />
+                      <label key={o.id} className="mb-1.5 flex cursor-pointer items-center gap-3 rounded-lg border border-border px-3 py-2.5 transition-colors hover:border-border-strong has-[:checked]:border-primary/50 has-[:checked]:bg-primary-soft">
+                        <input className="size-4 accent-[var(--primary)]" type="checkbox" checked={cur.includes(o.id)} onChange={(e) => set(q.id, e.target.checked ? [...cur, o.id] : cur.filter((x) => x !== o.id))} />
                         <span className="text-sm">{o.text}</span>
                       </label>
                     );
@@ -266,21 +280,38 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
               <FindingList findings={findingsFor(submit.error, `answers.${q.id}`)} />
             </fieldset>
           </Card>
-        ))}
+          );
+        })}
         {reviewing && (
-          <Card className="space-y-3" aria-label="Review and confirm">
-            <h2 className="font-semibold">Review and confirm</h2>
-            <p className="text-sm">{answered} of {a.questions.length} questions answered.
-              {a.questions.filter((q) => q.required && !answers[q.id]?.toString().trim()).length > 0 && <span className="text-danger"> Some required questions are still empty.</span>}</p>
+          <Card className="space-y-4 border-primary/40 ring-1 ring-primary/15" aria-label="Review and confirm">
+            <h2 className="text-[15px] font-semibold">Review and confirm</h2>
+            <p className="text-sm"><span className="tnum">{answered} of {a.questions.length}</span> questions answered.
+              {a.questions.filter((q) => q.required && !answers[q.id]?.toString().trim()).length > 0 && <span className="font-medium text-danger"> Some required questions are still empty.</span>}</p>
+            {answered < a.questions.length && (
+              <ul className="flex flex-wrap gap-1.5 text-xs" aria-label="Unanswered questions">{a.questions.map((q, i) => {
+                const v = answers[q.id]; const done = Array.isArray(v) ? v.length > 0 : !!v?.toString().trim();
+                return done ? null : <li key={q.id}><a href={`#q-${q.id}`} className="inline-flex rounded-md bg-warning-soft px-2 py-1 font-medium text-warning hover:underline">Question {i + 1}</a></li>;
+              })}</ul>
+            )}
             <DeclarationChecklist items={a.required_declarations} checked={declared} onChange={setDeclared} />
             <p className="text-xs text-muted">Declarations are recorded with the policy version shown. They are not consent to data processing.</p>
           </Card>
         )}
         <ErrorBox error={submit.error} />
-          {recovered && <p className="text-sm text-warning">Answers you changed on this device but hadn&apos;t saved yet were restored. Check them before you submit.</p>}
-        <div className="flex items-center justify-between gap-3">
-          <p className="text-sm text-muted">{answered} of {a.questions.length} answered · {draft.error ? <span className="text-danger">Draft not saved to the server (kept on this device). <button type="button" className="underline" onClick={draft.retry}>Retry</button></span>
-            : draft.saving ? "saving draft…" : draft.savedAt ? `draft saved ${new Date(draft.savedAt).toLocaleTimeString()}` : "answers are saved as you type"}</p>
+        {recovered && <Callout tone="warning">Answers you changed on this device but hadn&apos;t saved yet were restored. Check them before you submit.</Callout>}
+        <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
+          <div className="min-w-0 flex-1 space-y-1.5 text-sm">
+            <div className="flex max-w-xs items-center gap-2">
+              <AnimatedProgress size="sm" value={answered} max={a.questions.length} tone="success" label={`${answered} of ${a.questions.length} questions answered`} />
+              <span className="tnum shrink-0 text-xs text-muted">{answered}/{a.questions.length}</span>
+            </div>
+            <p className="flex items-center gap-1.5 text-xs text-muted" role="status" aria-live="polite">
+              {draft.error ? <span className="flex items-center gap-1.5 text-danger"><CloudOff className="size-3.5" aria-hidden />Draft not saved to the server (kept on this device). <button type="button" className="font-medium underline" onClick={draft.retry}>Retry</button></span>
+                : draft.saving ? <><Loader2 className="size-3.5 animate-spin" aria-hidden />Saving draft…</>
+                : draft.savedAt ? <><CheckCircle2 className="size-3.5 text-success" aria-hidden />Draft saved to the server {new Date(draft.savedAt).toLocaleTimeString()}</>
+                : dirty ? <><AlertTriangle className="size-3.5" aria-hidden />Changes not yet saved</> : "Answers are saved to the server as you type"}
+            </p>
+          </div>
           <div className="flex gap-2">
             {reviewing && <Button type="button" variant="secondary" onClick={() => setReviewing(false)}>Back to answers</Button>}
             <Button type="submit" loading={submit.isPending} disabled={anyUploading || (reviewing && declared.length < a.required_declarations.length)}
