@@ -12,6 +12,7 @@ state passes the same state machines, audit trail and guards as live use. All pe
 import os
 import sys
 from pathlib import Path
+from urllib.parse import urlparse
 
 from alembic import command
 from alembic.config import Config
@@ -19,7 +20,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import func, inspect, select, text
 
 import app.core.models_registry  # noqa: F401
-from app.core.config import get_settings
+from app.core.config import LOCAL_S3_HOSTS, get_settings
 from app.core.db import SessionLocal, engine
 from app.core.security import hash_password
 from app.main import app
@@ -419,6 +420,31 @@ def _drain_queue(sqs, url: str, timeout_s: int = 150) -> None:
         time.sleep(2)
 
 
+LOCAL_SQS_HOSTS = LOCAL_S3_HOSTS - {"minio"} | {"elasticmq"}
+
+
+def assert_local_cleanup_targets() -> None:
+    """Reset deletes every object in the bucket and drains the queues, so those must be the local demo services.
+
+    The database check alone does not prove that: a demo database could be pointed at a real bucket or queue.
+    """
+    s = get_settings()
+    problems = []
+    if s.storage_backend == "s3":
+        host = urlparse(s.s3_endpoint_url or "").hostname
+        if host not in LOCAL_S3_HOSTS:
+            problems.append(f"S3_ENDPOINT_URL host {host!r} is not a local store {sorted(LOCAL_S3_HOSTS)}")
+    if s.sqs_queue_url or s.sqs_dlq_url:
+        for name, url in (("SQS_ENDPOINT_URL", s.sqs_endpoint_url), ("SQS_QUEUE_URL", s.sqs_queue_url),
+                          ("SQS_DLQ_URL", s.sqs_dlq_url)):
+            if name == "SQS_ENDPOINT_URL" or url:
+                host = urlparse(url or "").hostname
+                if host not in LOCAL_SQS_HOSTS:
+                    problems.append(f"{name} host {host!r} is not a local broker {sorted(LOCAL_SQS_HOSTS)}")
+    if problems:
+        raise SystemExit("Refusing to reset: " + "; ".join(problems) + ".")
+
+
 def clear_files_and_queue() -> None:
     """Uploaded CVs and ID documents live outside Postgres; a reset must remove them too."""
     s = get_settings()
@@ -470,6 +496,7 @@ def assert_demo_target() -> None:
 
 def reset() -> None:
     assert_demo_target()
+    assert_local_cleanup_targets()
     # Drop the completion marker first: if anything below fails, a later normal start sees a partial seed and
     # refuses to serve until the reset is finished, instead of trusting records that point at deleted files.
     with engine.begin() as conn:
