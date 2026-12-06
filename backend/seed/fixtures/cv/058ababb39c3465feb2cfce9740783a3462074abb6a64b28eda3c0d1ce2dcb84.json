@@ -1,0 +1,77 @@
+{
+  "profile": {
+    "headline": "Machine Learning Engineer",
+    "summary": "Machine learning engineer who builds training and evaluation pipelines for language models.",
+    "years_experience": 7,
+    "skills": [
+      {
+        "name": "Python",
+        "evidence": "Wrote Python services"
+      },
+      {
+        "name": "PyTorch",
+        "evidence": "Built PyTorch training pipelines"
+      },
+      {
+        "name": "RLHF",
+        "evidence": "led an RLHF preference-data programme"
+      },
+      {
+        "name": "SQL",
+        "evidence": "SQL reporting"
+      },
+      {
+        "name": "Machine learning",
+        "evidence": "Machine learning engineer who builds training"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Machine Learning Engineer"
+      },
+      {
+        "name": "AI training data",
+        "evidence": "RLHF preference-data programme"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MSc Computer Science",
+        "institution": "University of Waterloo",
+        "year": "2018"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Machine Learning Engineer",
+        "organisation": "Borealis Labs (fictional)",
+        "start": "2021",
+        "end": "present",
+        "summary": "Built PyTorch training pipelines for transformer models and led an RLHF preference-data programme."
+      },
+      {
+        "title": "Data Scientist",
+        "organisation": "Maplewood Analytics (fictional)",
+        "start": "2018",
+        "end": "2021",
+        "summary": "Wrote Python services and SQL reporting for retail forecasting."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Hands-on LLM training and evaluation",
+      "Python and PyTorch in production"
+    ],
+    "gaps": [
+      "Rate expectation not stated"
+    ],
+    "best_fit_domains": [
+      "AI training data",
+      "Software engineering"
+    ],
+    "flags": []
+  }
+}

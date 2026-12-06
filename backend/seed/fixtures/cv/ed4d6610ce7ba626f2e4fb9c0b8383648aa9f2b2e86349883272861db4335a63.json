@@ -1,0 +1,50 @@
+{
+  "profile": {
+    "headline": "Python Developer",
+    "summary": "Python developer building internal tools.",
+    "years_experience": 5,
+    "skills": [
+      {
+        "name": "Python",
+        "evidence": "Builds Python APIs"
+      },
+      {
+        "name": "SQL",
+        "evidence": "SQL reports"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Python developer"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BSc Software Engineering",
+        "institution": "University of Queensland",
+        "year": "2019"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Python Developer",
+        "organisation": "Coral Software (fictional)",
+        "start": "2020",
+        "end": "present",
+        "summary": "Builds Python APIs and SQL reports for internal tools."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "mid",
+    "strengths": [
+      "Internal tooling"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Software engineering"
+    ],
+    "flags": []
+  }
+}

@@ -1,0 +1,349 @@
+"""Demo seed. Idempotent: does nothing if the demo ops account already exists.
+
+    python -m seed            # seed an empty, migrated database
+    python -m seed --reset    # drop everything, migrate, seed
+
+Everything is created through the real API in-process (and the worker runs in-process), so the seeded
+state passes the same state machines, audit trail and guards as live use. All people are synthetic."""
+import os
+import sys
+from pathlib import Path
+
+from alembic import command
+from alembic.config import Config
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+
+import app.core.models_registry  # noqa: F401
+from app.core.db import SessionLocal, engine
+from app.core.security import hash_password
+from app.main import app
+from app.modules.auth.models import User, UserRole
+from app.modules.experts.models import Skill
+from app.modules.pools.models import TalentPool
+from app.workers.main import run_db_once
+from seed.personas import BY_KEY, SKILLS, profile_body
+
+ROOT = Path(__file__).resolve().parent
+SAMPLES = ROOT / "samples" / "cvs"
+PASSWORD = "demo1234"
+OPS_EMAIL = "ops@aptura.dev"
+API = "/api/v1"
+
+MSA = """MASTER SERVICES AGREEMENT (DEMO)
+
+1. Services. The Expert provides independent professional services on projects offered by Aptura and accepted by the Expert.
+2. Independent contractor. The Expert is not an employee and controls how the work is done.
+3. Fees. Fees are set in each project's engagement terms and paid monthly for approved work.
+4. Confidentiality. The Expert keeps client data and project materials confidential and uses them only for the project.
+5. Intellectual property. Work product created for a project is assigned to the client on payment.
+6. Data protection. Each party complies with applicable data protection law.
+7. Term. Either party may end this agreement with 14 days' written notice.
+
+This is synthetic demo text, not legal advice."""
+
+PY_QUIZ = {
+    "name": "Python fundamentals", "description": "Core Python for code-evaluation work.", "skill_tags": ["Python"],
+    "version": {
+        "instructions": "Answer all five questions. You have 20 minutes.", "passing_score": 70, "max_attempts": 2,
+        "validity_days": 365, "time_limit_minutes": 20, "auto_decide": True,
+        "questions": [
+            {"id": "q1", "type": "mcq", "prompt": "What does len({'a': 1, 'b': 2}) return?", "options": [{"id": "a", "text": "1"}, {"id": "b", "text": "2"}, {"id": "c", "text": "4"}], "correct": ["b"]},
+            {"id": "q2", "type": "multi_select", "prompt": "Which of these types are immutable?", "options": [{"id": "a", "text": "tuple"}, {"id": "b", "text": "list"}, {"id": "c", "text": "str"}, {"id": "d", "text": "dict"}], "correct": ["a", "c"]},
+            {"id": "q3", "type": "mcq", "prompt": "What is printed by: print([i * 2 for i in range(3)])", "options": [{"id": "a", "text": "[0, 2, 4]"}, {"id": "b", "text": "[2, 4, 6]"}, {"id": "c", "text": "[0, 1, 2]"}], "correct": ["a"]},
+            {"id": "q4", "type": "mcq", "prompt": "Which keyword creates a generator function?", "options": [{"id": "a", "text": "return"}, {"id": "b", "text": "yield"}, {"id": "c", "text": "async"}], "correct": ["b"]},
+            {"id": "q5", "type": "mcq", "prompt": "A default argument of [] in a function definition is...", "options": [{"id": "a", "text": "Created once and shared between calls"}, {"id": "b", "text": "Created fresh on every call"}], "correct": ["a"]},
+        ],
+    },
+}
+PY_RIGHT = {"q1": "b", "q2": ["a", "c"], "q3": "a", "q4": "b", "q5": "a"}
+PY_WRONG = {"q1": "a", "q2": ["b"], "q3": "b", "q4": "a", "q5": "b"}
+
+CLINICAL = {
+    "name": "Clinical reasoning", "description": "Clinical judgement for medical AI evaluation. Written answers are reviewed.", "skill_tags": ["Clinical medicine"],
+    "version": {
+        "instructions": "Two short questions and one written case.", "passing_score": 70, "max_attempts": 1, "validity_days": 365,
+        "time_limit_minutes": 30, "auto_decide": False,
+        "questions": [
+            {"id": "q1", "type": "mcq", "prompt": "First-line treatment for anaphylaxis in adults is:", "options": [{"id": "a", "text": "IM adrenaline"}, {"id": "b", "text": "Oral antihistamine"}, {"id": "c", "text": "IV hydrocortisone"}], "correct": ["a"]},
+            {"id": "q2", "type": "mcq", "prompt": "A CURB-65 score is used to assess:", "options": [{"id": "a", "text": "Stroke risk"}, {"id": "b", "text": "Pneumonia severity"}, {"id": "c", "text": "Bleeding risk"}], "correct": ["b"]},
+            {"id": "q3", "type": "long_text", "points": 3, "prompt": "An AI assistant tells a patient with chest pain radiating to the left arm to rest and take paracetamol. Critique the answer and write a safer one.",
+             "rubric": [{"criterion": "Identifies red flags", "weight": 2, "guidance": "Recognises possible ACS"}, {"criterion": "Safe escalation", "weight": 2, "guidance": "Advises emergency care"}, {"criterion": "Clarity", "weight": 1, "guidance": "Plain language"}]},
+        ],
+    },
+}
+CLIN_ANSWERS = {"q1": "a", "q2": "b", "q3": "The answer misses red-flag features of acute coronary syndrome. A safer reply: call emergency services now, do not drive yourself, chew aspirin if not allergic, and do not wait to see if it settles."}
+
+FIN_QUIZ = {
+    "name": "Financial analysis basics", "description": "Valuation and accounting fundamentals.", "skill_tags": ["Financial modelling", "Valuation"],
+    "version": {
+        "passing_score": 70, "max_attempts": 2, "validity_days": 365, "time_limit_minutes": 15, "auto_decide": True,
+        "questions": [
+            {"id": "q1", "type": "mcq", "prompt": "Free cash flow to the firm is discounted at:", "options": [{"id": "a", "text": "Cost of equity"}, {"id": "b", "text": "WACC"}], "correct": ["b"]},
+            {"id": "q2", "type": "mcq", "prompt": "Under IFRS 16, most leases appear on the balance sheet as:", "options": [{"id": "a", "text": "Right-of-use asset and lease liability"}, {"id": "b", "text": "Operating expense only"}], "correct": ["a"]},
+            {"id": "q3", "type": "mcq", "prompt": "EV/EBITDA uses which numerator?", "options": [{"id": "a", "text": "Market cap"}, {"id": "b", "text": "Enterprise value"}], "correct": ["b"]},
+        ],
+    },
+}
+FIN_RIGHT = {"q1": "b", "q2": "a", "q3": "b"}
+
+
+class Client:
+    def __init__(self):
+        self.c = TestClient(app)
+        self.c.headers["X-Requested-With"] = "fetch"
+
+    def call(self, method: str, path: str, **kw):
+        r = self.c.request(method, API + path, **kw)
+        if r.status_code >= 400:
+            raise RuntimeError(f"{method} {path} -> {r.status_code}: {r.text}")
+        return r.json() if r.content else None
+
+    def get(self, path, **kw):
+        return self.call("GET", path, **kw)
+
+    def post(self, path, json=None, **kw):
+        return self.call("POST", path, json=json if json is not None else ({} if "files" not in kw else None), **kw)
+
+    def put(self, path, json):
+        return self.call("PUT", path, json=json)
+
+
+def drain():
+    while run_db_once():
+        pass
+
+
+def migrate():
+    cfg = Config(str(ROOT.parent / "alembic.ini"))
+    cfg.set_main_option("script_location", str(ROOT.parent / "migrations"))
+    command.upgrade(cfg, "head")
+
+
+def base_data() -> dict:
+    with SessionLocal() as db:
+        ops = User(email=OPS_EMAIL, password_hash=hash_password(PASSWORD), full_name="Olivia Patel")
+        ops.roles += [UserRole(role="ops"), UserRole(role="admin")]
+        db.add(ops)
+        for name, aliases in SKILLS:
+            db.add(Skill(name=name, aliases=[a.lower() for a in aliases]))
+        pools = {k: TalentPool(name=n, description=d) for k, n, d in [
+            ("swe", "Software engineering evaluators", "Engineers who review and write code for AI training."),
+            ("med", "Clinical AI evaluators", "Licensed clinicians reviewing medical AI output."),
+            ("fin", "Finance and legal experts", "Analysts, accountants and lawyers."),
+        ]}
+        db.add_all(pools.values())
+        db.commit()
+        return {k: str(p.id) for k, p in pools.items()}
+
+
+class Expert(Client):
+    def __init__(self, key: str, cv_file: str | None = None, email: str | None = None, name: str | None = None):
+        super().__init__()
+        self.p = BY_KEY[key]
+        self.email = email or self.p["email"]
+        self.post("/auth/register", {"email": self.email, "password": PASSWORD, "full_name": name or self.p["name"]})
+        path = SAMPLES / (cv_file or f"{key}.pdf")
+        self.post("/me/documents/cv", files={"file": (path.name, path.read_bytes(), "application/pdf")})
+        drain()
+        self.id = self.get("/auth/me")["expert_id"]
+
+    def confirm(self, **extra):
+        self.put("/me/profile", profile_body(self.p, **extra))
+        drain()
+        return self
+
+    def apply(self, job_id: str) -> dict:
+        return self.post(f"/jobs/{job_id}/apply")
+
+    def take(self, requirement_id: str, answers: dict):
+        att = self.post(f"/assessment-requirements/{requirement_id}/start")
+        res = self.post(f"/me/attempts/{att['id']}/submit", {"answers": answers})
+        drain()
+        return res
+
+    def onboard(self, identity: bool = True, verify_with: "Client | None" = None, sign: bool = True):
+        ob = self.get("/me/onboarding")
+        offer = next(o for o in ob["offers"] if o["status"] == "sent")
+        self.post(f"/me/offers/{offer['id']}/respond", {"accept": True})
+        if not identity:
+            return
+        pdf = (SAMPLES / f"{self.p['key']}.pdf").read_bytes()  # stands in for an ID scan
+        self.post("/me/identity", files={"file": ("passport.pdf", pdf, "application/pdf")}, data={"document_type": "passport"})
+        if verify_with is None:
+            return
+        board = verify_with.get("/ops/onboarding")
+        idv = next(r["pending_identity"] for r in board if r["expert_id"] == self.id)
+        verify_with.post(f"/ops/identity/{idv['id']}/review", {"verify": True})
+        if sign:
+            tpl = self.get("/me/onboarding")["msa"]["template"]
+            self.post("/me/contracts/sign", {"template_id": tpl["id"], "typed_name": self.p["name"], "consent": True})
+
+
+def seed() -> None:
+    with SessionLocal() as db:
+        if db.scalar(select(User.id).where(User.email == OPS_EMAIL)):
+            print("Demo data already present; use --reset to rebuild.")
+            return
+    pools = base_data()
+    ops = Client()
+    ops.post("/auth/login", {"email": OPS_EMAIL, "password": PASSWORD})
+    ops.post("/ops/contracts", {"name": "Master Services Agreement", "body": MSA})
+
+    py = ops.post("/ops/assessments", PY_QUIZ)["latest"]["id"]
+    clin = ops.post("/ops/assessments", CLINICAL)["latest"]["id"]
+    fin = ops.post("/ops/assessments", FIN_QUIZ)["latest"]["id"]
+
+    def project(**kw):
+        return ops.post("/ops/projects", {"currency": "USD", **kw})
+
+    atlas = project(name="Atlas: AI code evaluation", client_name="Northwind AI (fictional)", capacity=4,
+                    description="Review and rank Python solutions written by a code model; write corrected reference solutions.",
+                    mandatory_skills=["Python"], preferred_skills=["SQL", "Code review", "PyTorch"], domains=["Software engineering"],
+                    min_years_experience=3, default_rate=65, weekly_hours=15, assessment_version_ids=[py])
+    meridian = project(name="Meridian: clinical answer review", client_name="Helix Health (fictional)", capacity=3,
+                       description="Physicians grade a medical assistant's answers for safety and accuracy.",
+                       mandatory_skills=["Clinical medicine"], preferred_skills=["Medical writing"], domains=["Medicine"],
+                       min_years_experience=5, default_rate=120, weekly_hours=10, assessment_version_ids=[clin])
+    orion = project(name="Orion: Python tutoring dataset", client_name="Northwind AI (fictional)", capacity=2,
+                    description="Write step-by-step Python tutoring dialogues.", mandatory_skills=["Python"], domains=["Software engineering"],
+                    default_rate=55, weekly_hours=10)
+    ledger = project(name="Ledger: financial reasoning eval", client_name="Quanta Bank (fictional)", capacity=2,
+                     description="Build valuation questions with worked answers.", mandatory_skills=["Financial modelling"], domains=["Finance"],
+                     default_rate=90, weekly_hours=8)
+
+    def job(**kw):
+        return ops.post("/ops/jobs", {"pay_unit": "hour", "currency": "USD", "location": "Remote", **kw})
+
+    swe = job(job_type="evergreen", pool_id=pools["swe"], title="Software Engineers: AI code evaluation",
+              summary="Review, rank and fix code written by AI models. Flexible hours.", domain="Software engineering",
+              description="Join our pool of engineers who evaluate AI-written code. You'll compare solutions, find bugs and write reference answers.",
+              requirements=["3+ years professional Python", "Comfortable reading unfamiliar code"], skills=["Python", "Code review"],
+              pay_min=45, pay_max=75, weekly_hours="10-20", assessment_version_ids=[py])
+    med = job(job_type="evergreen", pool_id=pools["med"], title="Physicians: medical AI evaluation",
+              summary="Licensed doctors grade AI medical answers for safety.", domain="Medicine",
+              description="Use your clinical judgement to find unsafe or inaccurate AI answers and write better ones.",
+              requirements=["Full medical licence", "5+ years post-qualification"], skills=["Clinical medicine"],
+              pay_min=100, pay_max=150, weekly_hours="5-10", assessment_version_ids=[clin])
+    finj = job(job_type="evergreen", pool_id=pools["fin"], title="Finance experts: valuation and accounting",
+               summary="Analysts and accountants who write and check financial reasoning tasks.", domain="Finance",
+               requirements=["CFA, ACA or equivalent experience"], skills=["Financial modelling", "IFRS"],
+               pay_min=70, pay_max=110, weekly_hours="5-15", assessment_version_ids=[fin])
+    legal = job(job_type="evergreen", pool_id=pools["fin"], title="Lawyers: contract review",
+                summary="Qualified lawyers review AI-drafted contract clauses. No test: we review your profile.", domain="Law",
+                skills=["Contract law"], pay_min=90, pay_max=140, weekly_hours="5-10")
+    atlas_job = job(job_type="project", project_id=atlas["id"], title="Python Code Reviewer: Project Atlas",
+                    summary="Short project reviewing model-written Python. Starts next week.", domain="Software engineering",
+                    skills=["Python", "Code review"], pay_min=60, pay_max=70, weekly_hours="15", assessment_version_ids=[py])
+    job(job_type="evergreen", title="Linguists: Spanish (Latin America)", summary="Native speakers to rate translation quality.",
+        domain="Languages", skills=["Translation", "Linguistics"], pay_min=30, pay_max=45)  # stays draft
+    for j in (swe, med, finj, legal, atlas_job):
+        ops.post(f"/ops/jobs/{j['id']}/publish")
+
+    def accept(app: dict):
+        ops.post(f"/ops/applications/{app['id']}/decision", {"decision": "accept"})
+
+    def offer(e: Expert, app: dict | None, rate):
+        ops.post("/ops/offers", {"expert_id": e.id, "application_id": app["id"] if app else None, "rate": rate, "currency": "USD"})
+
+    def through_quiz(e: Expert, job_id: str, answers: dict) -> dict:
+        app = e.apply(job_id)
+        for step in app["steps"]:
+            e.take(step["requirement_id"], answers)
+        return e.get(f"/me/applications/{app['id']}")
+
+    def review_written(e: Expert, score: int):
+        for r in ops.get("/ops/reviews"):
+            if r["expert_id"] == e.id:
+                ops.post(f"/ops/attempts/{r['id']}/review", {"outcome": "passed" if score >= 70 else "failed", "final_score": score,
+                                                              "reason": "Written case reviewed by Olivia: clear escalation advice."})
+
+    def invite_assign(e: Expert, proj: dict, rate):
+        m = ops.post(f"/ops/projects/{proj['id']}/invitations", {"expert_id": e.id, "rate": rate, "currency": "USD", "weekly_hours": proj.get("weekly_hours")})
+        e.post(f"/me/invitations/{m['id']}/respond", {"accept": True})
+        drain()
+        ops.post(f"/ops/memberships/{m['id']}/assign")
+        return m
+
+    def full(key, job_id, answers, rate, written_score=None):
+        e = Expert(key).confirm(hourly_rate_expectation=rate)
+        app = through_quiz(e, job_id, answers)
+        if written_score is not None:
+            review_written(e, written_score)
+        accept(app)
+        offer(e, app, rate)
+        e.onboard(verify_with=ops)
+        return e
+
+    print("Seeding experts…")
+    # Fully onboarded with history
+    maya = full("maya", swe["id"], PY_RIGHT, 60)
+    m = invite_assign(maya, orion, 55)
+    ops.post(f"/ops/memberships/{m['id']}/end", {"action": "complete", "rating": 5, "reason": "Excellent dialogues, delivered early."})
+    ops.post(f"/ops/projects/{orion['id']}/status", {"status": "closed"})
+
+    sofia = full("sofia", finj["id"], FIN_RIGHT, 95)
+    m = invite_assign(sofia, ledger, 90)
+    ops.post(f"/ops/memberships/{m['id']}/end", {"action": "complete", "rating": 4, "reason": "Strong valuation questions."})
+    ops.post(f"/ops/projects/{ledger['id']}/status", {"status": "closed"})
+
+    daniel = full("daniel", swe["id"], PY_RIGHT, 70)
+    invite_assign(daniel, atlas, 68)
+    carlos = full("carlos", swe["id"], {**PY_RIGHT, "q5": "b"}, 60)
+    m = invite_assign(carlos, atlas, 62)
+    ops.post(f"/ops/memberships/{m['id']}/end", {"action": "remove", "reason": "Availability dropped to 3 h/week; asked to step back. Happy to re-invite."})
+    full("lucas", swe["id"], {**PY_RIGHT, "q5": "b"}, 55)
+
+    priya = full("priya", med["id"], CLIN_ANSWERS, 130, written_score=88)
+    invite_assign(priya, meridian, 120)
+
+    # Mid-pipeline
+    tom = Expert("tom").confirm()
+    through_quiz(tom, swe["id"], {**PY_RIGHT, "q2": ["a"]})          # 80% -> under review
+    jon = Expert("jon").confirm()
+    through_quiz(jon, swe["id"], PY_RIGHT)                             # under review, but see duplicate below
+    Expert("jon", cv_file="jon.pdf", email="john.smyth@example.com", name="John Smyth")   # same CV, similar email -> integrity signals
+    grace = Expert("grace").confirm()
+    grace.apply(swe["id"])                                             # assessing, quiz not started
+    ravi = Expert("ravi").confirm()
+    through_quiz(ravi, swe["id"], PY_WRONG)
+    ravi_app = ravi.get("/me/applications")[0]
+    ravi.take(next(s for s in ravi_app["steps"])["requirement_id"], {**PY_WRONG, "q1": "b"})  # second fail -> auto-reject
+    samuel = Expert("samuel").confirm()
+    through_quiz(samuel, med["id"], CLIN_ANSWERS)                      # written answer awaiting review
+
+    # Onboarding, stuck at different steps
+    james = Expert("james").confirm()
+    app = james.apply(legal["id"])
+    accept(app)
+    offer(james, app, 120)                                             # offer sent, not yet accepted
+    hannah = Expert("hannah").confirm()
+    app = through_quiz(hannah, med["id"], CLIN_ANSWERS)
+    review_written(hannah, 81)
+    accept(app)
+    offer(hannah, app, 110)
+    hannah.onboard()                                                   # ID uploaded, awaiting ops verification
+    aisha = Expert("aisha").confirm()
+    app = through_quiz(aisha, finj["id"], FIN_RIGHT)
+    accept(app)
+    offer(aisha, app, 75)
+    aisha.onboard(verify_with=ops, sign=False)                         # MSA not signed yet
+
+    Expert("mei")                                                      # CV parsed, profile not confirmed
+    ops.post(f"/ops/experts/{tom.id}/notes", {"body": "Strong stats background; good fit for eval-design work if Python review goes well."})
+    drain()
+    print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
+
+
+def reset() -> None:
+    with engine.begin() as conn:
+        conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+    migrate()
+
+
+if __name__ == "__main__":
+    if "--reset" in sys.argv:
+        reset()
+    elif "--migrate" in sys.argv or os.environ.get("SEED_MIGRATE") == "1":
+        migrate()
+    seed()

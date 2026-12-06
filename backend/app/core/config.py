@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     storage_backend: str = "s3"
     s3_bucket: str = "expert-sourcing"
     s3_endpoint_url: str | None = None
+    # Only for S3-compatible local stores (MinIO). In AWS, leave unset and use the task role.
+    s3_access_key_id: str | None = None
+    s3_secret_access_key: str | None = None
     local_storage_dir: str = "/tmp/expert-sourcing-files"
 
     # Queue: "db" (worker claims outbox rows directly) or "sqs" (outbox -> SQS/ElasticMQ -> worker)

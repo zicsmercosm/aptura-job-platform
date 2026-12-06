@@ -1,0 +1,50 @@
+{
+  "profile": {
+    "headline": "Software Engineer",
+    "summary": "Software engineer working across Java and Python services.",
+    "years_experience": 3,
+    "skills": [
+      {
+        "name": "Java",
+        "evidence": "Builds Java and Python services"
+      },
+      {
+        "name": "Python",
+        "evidence": "Java and Python services"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Software engineer"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BSc Computer Science",
+        "institution": "University of Nairobi",
+        "year": "2021"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Software Engineer",
+        "organisation": "Savannah Logistics (fictional)",
+        "start": "2022",
+        "end": "present",
+        "summary": "Builds Java and Python services for fleet tracking."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "junior",
+    "strengths": [
+      "Polyglot backend work"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Software engineering"
+    ],
+    "flags": []
+  }
+}

@@ -1,0 +1,74 @@
+{
+  "profile": {
+    "headline": "Senior Backend Engineer",
+    "summary": "Backend engineer focused on reliable APIs and data platforms.",
+    "years_experience": 10,
+    "skills": [
+      {
+        "name": "Python",
+        "evidence": "Go and Python microservices"
+      },
+      {
+        "name": "Go",
+        "evidence": "Designed Go and Python"
+      },
+      {
+        "name": "SQL",
+        "evidence": "SQL performance tuning"
+      },
+      {
+        "name": "Docker",
+        "evidence": "Docker-based deployments"
+      },
+      {
+        "name": "Code review",
+        "evidence": "ran code review"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Senior Backend Engineer"
+      },
+      {
+        "name": "Fintech",
+        "evidence": "handling card payments"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BEng Electrical Engineering",
+        "institution": "University of Lagos",
+        "year": "2013"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Senior Backend Engineer",
+        "organisation": "Lagos Payments Co (fictional)",
+        "start": "2019",
+        "end": "present",
+        "summary": "Designed Go and Python microservices handling card payments; ran Docker-based deployments."
+      },
+      {
+        "title": "Software Engineer",
+        "organisation": "Delta Systems (fictional)",
+        "start": "2014",
+        "end": "2019",
+        "summary": "Maintained PostgreSQL schemas and SQL performance tuning; ran code review for a team of eight."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Production backend systems",
+      "Leads code review"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Software engineering"
+    ],
+    "flags": []
+  }
+}

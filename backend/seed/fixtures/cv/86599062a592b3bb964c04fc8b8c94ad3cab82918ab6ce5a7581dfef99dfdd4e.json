@@ -1,0 +1,50 @@
+{
+  "profile": {
+    "headline": "Emergency Medicine Physician",
+    "summary": "Emergency physician interested in triage quality.",
+    "years_experience": 8,
+    "skills": [
+      {
+        "name": "Emergency medicine",
+        "evidence": "Delivers emergency medicine care"
+      },
+      {
+        "name": "Clinical medicine",
+        "evidence": "clinical medicine audits"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Medicine",
+        "evidence": "Emergency physician"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MB BCh BAO",
+        "institution": "Trinity College Dublin",
+        "year": "2016"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Emergency Physician",
+        "organisation": "Liffey General Hospital (fictional)",
+        "start": "2018",
+        "end": "present",
+        "summary": "Delivers emergency medicine care and clinical medicine audits."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Acute care"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Medicine"
+    ],
+    "flags": []
+  }
+}

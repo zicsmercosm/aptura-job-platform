@@ -1,0 +1,54 @@
+{
+  "profile": {
+    "headline": "Japanese-English Translator",
+    "summary": "Translator and linguist working on technical localisation.",
+    "years_experience": 8,
+    "skills": [
+      {
+        "name": "Japanese",
+        "evidence": "Japanese to English"
+      },
+      {
+        "name": "Translation",
+        "evidence": "English translation of technical manuals"
+      },
+      {
+        "name": "Linguistics",
+        "evidence": "linguistics QA"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Languages",
+        "evidence": "Translator and linguist"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BA Linguistics",
+        "institution": "Kyoto University",
+        "year": "2016"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Senior Translator",
+        "organisation": "Kyoto Localisation (fictional)",
+        "start": "2017",
+        "end": "present",
+        "summary": "Japanese to English translation of technical manuals; linguistics QA for MT output."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Technical localisation"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Languages"
+    ],
+    "flags": []
+  }
+}

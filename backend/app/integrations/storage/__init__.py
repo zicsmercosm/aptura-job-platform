@@ -27,15 +27,18 @@ class LocalStorage:
 
 
 class S3Storage:
-    def __init__(self, bucket: str, endpoint_url: str | None, region: str):
+    def __init__(self, bucket: str, endpoint_url: str | None, region: str, access_key: str | None = None, secret_key: str | None = None):
         import boto3
 
         self.bucket = bucket
-        self.client = boto3.client("s3", endpoint_url=endpoint_url, region_name=region)
+        creds = {"aws_access_key_id": access_key, "aws_secret_access_key": secret_key} if access_key else {}
+        self.client = boto3.client("s3", endpoint_url=endpoint_url, region_name=region, **creds)
+        # Real S3: request SSE explicitly. MinIO without a KMS rejects the header, so skip it locally.
+        self.sse = {} if endpoint_url else {"ServerSideEncryption": "AES256"}
 
     def put(self, key: str, data: bytes, content_type: str) -> None:
         self.client.put_object(
-            Bucket=self.bucket, Key=key, Body=data, ContentType=content_type, ServerSideEncryption="AES256"
+            Bucket=self.bucket, Key=key, Body=data, ContentType=content_type, **self.sse
         )
 
     def get(self, key: str) -> bytes:
@@ -54,4 +57,4 @@ def get_storage() -> StorageProvider:
     s = get_settings()
     if s.storage_backend == "local":
         return LocalStorage(s.local_storage_dir)
-    return S3Storage(s.s3_bucket, s.s3_endpoint_url, s.aws_region)
+    return S3Storage(s.s3_bucket, s.s3_endpoint_url, s.aws_region, s.s3_access_key_id, s.s3_secret_access_key)

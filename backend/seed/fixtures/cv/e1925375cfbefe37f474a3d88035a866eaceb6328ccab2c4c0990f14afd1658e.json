@@ -1,0 +1,67 @@
+{
+  "profile": {
+    "headline": "Consultant Physician, Internal Medicine",
+    "summary": "Consultant physician with an interest in clinical decision support.",
+    "years_experience": 12,
+    "skills": [
+      {
+        "name": "Clinical medicine",
+        "evidence": "teaches clinical medicine"
+      },
+      {
+        "name": "Internal medicine",
+        "evidence": "Leads an internal medicine ward"
+      },
+      {
+        "name": "Medical writing",
+        "evidence": "wrote medical writing"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Medicine",
+        "evidence": "Consultant physician"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MBBS",
+        "institution": "King's College London",
+        "year": "2011"
+      },
+      {
+        "degree": "MRCP",
+        "institution": "Royal College of Physicians",
+        "year": "2014"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Consultant Physician",
+        "organisation": "Northgate NHS Trust (fictional)",
+        "start": "2017",
+        "end": "present",
+        "summary": "Leads an internal medicine ward and teaches clinical medicine to junior doctors."
+      },
+      {
+        "title": "Specialty Registrar",
+        "organisation": "Westbridge Hospital (fictional)",
+        "start": "2012",
+        "end": "2017",
+        "summary": "Rotations in acute and internal medicine; wrote medical writing for trust guidelines."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "principal",
+    "strengths": [
+      "Senior clinician",
+      "Teaching experience"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Medicine"
+    ],
+    "flags": []
+  }
+}

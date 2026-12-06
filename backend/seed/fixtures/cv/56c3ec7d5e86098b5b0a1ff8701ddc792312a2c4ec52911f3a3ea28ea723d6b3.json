@@ -1,0 +1,58 @@
+{
+  "profile": {
+    "headline": "Data Engineer",
+    "summary": "Data engineer building batch and streaming pipelines.",
+    "years_experience": 6,
+    "skills": [
+      {
+        "name": "Spark",
+        "evidence": "Builds Spark and Python"
+      },
+      {
+        "name": "Python",
+        "evidence": "Spark and Python pipelines"
+      },
+      {
+        "name": "SQL",
+        "evidence": "over PostgreSQL"
+      },
+      {
+        "name": "Data engineering",
+        "evidence": "data engineering on-call"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Software engineering",
+        "evidence": "Data engineer"
+      }
+    ],
+    "education": [
+      {
+        "degree": "BSc Computer Engineering",
+        "institution": "UNAM",
+        "year": "2018"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Data Engineer",
+        "organisation": "Aztec Retail (fictional)",
+        "start": "2019",
+        "end": "present",
+        "summary": "Builds Spark and Python pipelines over PostgreSQL and S3; data engineering on-call."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "mid",
+    "strengths": [
+      "Pipelines at scale"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Software engineering"
+    ],
+    "flags": []
+  }
+}

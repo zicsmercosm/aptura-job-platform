@@ -1,0 +1,50 @@
+{
+  "profile": {
+    "headline": "Pediatrician",
+    "summary": "Board-certified pediatrician.",
+    "years_experience": 6,
+    "skills": [
+      {
+        "name": "Pediatrics",
+        "evidence": "Outpatient pediatrics"
+      },
+      {
+        "name": "Clinical medicine",
+        "evidence": "clinical medicine teaching"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Medicine",
+        "evidence": "Board-certified pediatrician"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MD",
+        "institution": "University of Michigan",
+        "year": "2015"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Pediatrician",
+        "organisation": "Lakeside Children's Clinic (fictional)",
+        "start": "2019",
+        "end": "present",
+        "summary": "Outpatient pediatrics and clinical medicine teaching for residents."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "senior",
+    "strengths": [
+      "Paediatric outpatient care"
+    ],
+    "gaps": [],
+    "best_fit_domains": [
+      "Medicine"
+    ],
+    "flags": []
+  }
+}

@@ -1,0 +1,52 @@
+{
+  "profile": {
+    "headline": "Clinical Pharmacist",
+    "summary": "Clinical pharmacist reviewing medication safety.",
+    "years_experience": 7,
+    "skills": [
+      {
+        "name": "Pharmacology",
+        "evidence": "pharmacology interactions"
+      },
+      {
+        "name": "Clinical medicine",
+        "evidence": "supports clinical medicine teams"
+      }
+    ],
+    "domains": [
+      {
+        "name": "Medicine",
+        "evidence": "Clinical pharmacist"
+      }
+    ],
+    "education": [
+      {
+        "degree": "MPharm",
+        "institution": "Medical University of Sofia",
+        "year": "2017"
+      }
+    ],
+    "employment": [
+      {
+        "title": "Clinical Pharmacist",
+        "organisation": "Sofia City Hospital (fictional)",
+        "start": "2018",
+        "end": "present",
+        "summary": "Reviews prescriptions for pharmacology interactions and supports clinical medicine teams."
+      }
+    ]
+  },
+  "analysis": {
+    "seniority": "mid",
+    "strengths": [
+      "Medication safety"
+    ],
+    "gaps": [
+      "Prescribing licence status not stated"
+    ],
+    "best_fit_domains": [
+      "Medicine"
+    ],
+    "flags": []
+  }
+}
