@@ -26,5 +26,5 @@ const nav: NavGroup[] = [
 ];
 
 export default function ExpertLayout({ children }: { children: React.ReactNode }) {
-  return <Shell role="expert" nav={nav} brand="Expert portal">{children}<AssistantLauncher /></Shell>;
+  return <Shell role="expert" nav={nav} brand="Expert portal"><div className="pb-20 sm:pb-16">{children}</div><AssistantLauncher /></Shell>;
 }

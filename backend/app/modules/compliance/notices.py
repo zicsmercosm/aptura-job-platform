@@ -3,15 +3,22 @@ the text's hash). These are trial texts for synthetic data, not legal advice and
 import hashlib
 
 PRIVACY_NOTICE = {
-    "version": "2026-12-trial-1",
+    "version": "2026-12-trial-2",
     "title": "Privacy notice",
     "text": (
-        "Aptura uses the information you give us (your profile, CV, assessment answers, availability and work records) "
-        "to assess your fit for expert work, contact you about opportunities, contract and pay you. Ops staff at Aptura "
-        "can see this information. Identity documents are reviewed by a person and are never sent to an AI model. "
-        "We keep application and assessment records for the retention periods described in docs/COMPLIANCE.md and you "
-        "can ask us for a copy, a correction or deletion through Support. Acknowledging this notice records that you "
-        "were informed; it is not consent to processing."
+        "What we collect: your account details, profile and CV, assessment and interview answers, weekly availability, "
+        "project work records and, if you are onboarded, identity and payment details.\n\n"
+        "Why: to assess your fit for expert work, contact you about opportunities, onboard and contract you, plan "
+        "project staffing and pay you. Aptura operations staff can see this information; other experts cannot.\n\n"
+        "How AI is used: an AI model drafts your profile from your CV and suggests scores for written answers. You check "
+        "your profile before it is used, a person reviews every decision, and identity documents are never sent to an "
+        "AI model. See \"How we use AI\" for details.\n\n"
+        "Your rights and getting help: once signed in, open Support and choose \"My data (copy, correction or deletion)\" to ask for a copy of "
+        "your data, a correction or deletion, or to ask a question. A person handles each request.\n\n"
+        "How long we keep it: Aptura has not yet approved retention periods for this service. They will be added to "
+        "this notice before real candidates use it. Until then nothing is deleted automatically, and you can ask for "
+        "deletion at any time through Support. This trial uses synthetic data only.\n\n"
+        "Acknowledging this notice records that you were informed; it is not consent to processing."
     ),
 }
 

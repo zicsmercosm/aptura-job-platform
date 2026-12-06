@@ -53,7 +53,7 @@ export default function OpsEarnings() {
             <SectionHeader className="mr-auto" title="Work records" />
             <Select aria-label="Status" className="h-8 w-auto" value={status} onChange={(e) => setStatus(e.target.value)}><option value="submitted">Awaiting approval</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="">All</option></Select>
             <Input type="date" aria-label="Week to import" value={week} onChange={(e) => setWeek(e.target.value)} className="h-8 w-40" />
-            <Button size="sm" variant="secondary" loading={importWeek.isPending} onClick={() => importWeek.mutate()}>Import week from task platform (simulated)</Button>
+            <Button size="sm" variant="secondary" loading={importWeek.isPending} onClick={() => importWeek.mutate()} className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left">Import week from task platform (simulated)</Button>
           </div>
           {recs.isLoading ? <Spinner /> : recs.isError ? <ErrorBox error={recs.error} /> : !recs.data?.length ? <Empty title="Nothing here" /> : (
             <div className="-mx-5 overflow-x-auto border-t border-border"><table className={tableClass}>

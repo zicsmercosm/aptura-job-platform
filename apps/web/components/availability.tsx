@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CalendarClock, Clock, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Callout, Card, Input, LinkButton, SectionHeader } from "@/components/ui";
+import { Badge, Button, Callout, Card, Field, Input, LinkButton, SectionHeader } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
 
 export type Commitment = { project_id: string; project_name: string; recurring_minutes: number; one_off_minutes: number; total_minutes: number };
@@ -114,7 +114,21 @@ export function AvailabilityCard() {
   const urgent = c.phase === "urgent";
   const prompting = !c.confirmed && c.phase !== "none";
   const deadline = new Date(c.deadline).toLocaleString(undefined, { weekday: "long", hour: "2-digit", minute: "2-digit", timeZone: c.timezone });
-  const target = hours === "" ? null : mode === "more" ? committedH + Number(hours) : mode === "less" ? Math.max(0, committedH - Number(hours)) : Number(hours);
+  // Increase / reduce are measured from the existing commitments, the same baseline the API uses to classify a
+  // confirmation as same, increase or decrease. The API always receives the resulting weekly total.
+  const baseMinutes = c.committed_minutes;
+  const baseH = baseMinutes / 60;
+  const absolute = mode === "more" && baseMinutes === 0;
+  const amount = hours === "" ? null : Number(hours);
+  const amountError = amount == null ? null
+    : !Number.isFinite(amount) || amount < 0 ? "Enter a number of hours, 0 or more."
+    : amount * 2 !== Math.round(amount * 2) ? "Use whole or half hours."
+    : mode === "less" && amount > baseH ? `You can reduce by at most ${+baseH.toFixed(2)} hours (your commitments).`
+    : null;
+  const target = amount == null || amountError ? null : mode === "more" ? (absolute ? amount : baseH + amount) : mode === "less" ? baseH - amount : amount;
+  const overMax = target != null && target > 80;
+  const targetMin = target == null ? null : Math.round(target * 60);
+  const gapMin = targetMin == null ? null : targetMin - c.committed_minutes;
 
   return (
     <Card data-testid="availability-card" className={urgent && prompting ? "border-danger-border bg-danger-soft" : prompting ? "border-primary/40 ring-1 ring-primary/15" : ""}>
@@ -141,18 +155,38 @@ export function AvailabilityCard() {
       {(!c.confirmed || editing) && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap gap-2">
-            {c.committed_minutes > 0 && <Button size="sm" loading={save.isPending && mode === null} onClick={() => save.mutate(committedH)} data-testid="availability-same">Same ({hrs(c.committed_minutes)})</Button>}
-            <Button size="sm" variant={mode === "more" ? "primary" : "secondary"} onClick={() => setMode("more")}>More</Button>
-            {c.committed_minutes > 0 && <Button size="sm" variant={mode === "less" ? "primary" : "secondary"} onClick={() => setMode("less")}>Less</Button>}
-            <Button size="sm" variant="secondary" onClick={() => { setMode(null); setHours("0"); }}>Unavailable</Button>
+            {c.committed_minutes > 0 && <Button size="sm" loading={save.isPending && mode === null} onClick={() => save.mutate(committedH)} data-testid="availability-same">Keep my commitments ({hrs(c.committed_minutes)})</Button>}
+            <Button size="sm" variant={mode === "more" ? "primary" : "secondary"} aria-pressed={mode === "more"} onClick={() => { setMode("more"); setHours(""); }}>{baseMinutes ? "Increase" : "Set hours"}</Button>
+            {baseMinutes > 0 && <Button size="sm" variant={mode === "less" ? "primary" : "secondary"} aria-pressed={mode === "less"} onClick={() => { setMode("less"); setHours(""); }}>Reduce</Button>}
+            <Button size="sm" variant="secondary" aria-pressed={mode === null && hours === "0"} onClick={() => { setMode(null); setHours("0"); }}>Unavailable</Button>
           </div>
           {(mode || hours === "0") && (
-            <div className="flex flex-wrap items-end gap-2 rounded-lg bg-surface-2 p-3">
-              {mode && <label className="text-sm">{mode === "more" ? (c.committed_minutes ? "Extra hours" : "Total hours") : "Fewer hours"}
-                <Input type="number" min={0} max={80} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)} className="mt-1 w-28" data-testid="availability-hours" />
-              </label>}
-              {target != null && <p className="pb-2 text-sm">New total: <span className="tnum font-semibold">{+target.toFixed(2)}h</span>{target * 60 < c.committed_minutes && <span className="text-warning"> · below your commitments; ops will review</span>}</p>}
-              <Button size="sm" disabled={target == null || target > 80} loading={save.isPending} onClick={() => save.mutate(target!)} data-testid="availability-save">Confirm</Button>
+            <div className="space-y-3 rounded-lg bg-surface-2 p-3" data-testid="availability-preview">
+              {mode && (
+                <Field label={absolute ? "Weekly total (hours)" : mode === "more" ? "Increase by (hours)" : "Reduce by (hours)"} htmlFor="availability-amount" error={amountError}
+                  hint={absolute ? "How many hours you can work next week." : `Measured from your ${+baseH.toFixed(2)}h of commitments.`}>
+                  <Input id="availability-amount" type="number" inputMode="decimal" min={0} max={80} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)} className="w-32" data-testid="availability-hours" />
+                </Field>
+              )}
+              {target != null && (
+                <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1 text-sm" aria-live="polite">
+                  <dt className="text-muted">Current availability</dt><dd className="tnum text-right">{c.total_minutes == null ? "Not set" : hrs(c.total_minutes)}</dd>
+                  <dt className="text-muted">Existing commitments</dt><dd className="tnum text-right">{hrs(c.committed_minutes)}</dd>
+                  {mode && !absolute && <><dt className="text-muted">{mode === "more" ? "Increase by" : "Reduce by"}</dt><dd className="tnum text-right">{mode === "more" ? "+" : "−"}{+Number(hours).toFixed(2)}h</dd></>}
+                  <dt className="font-medium">New availability</dt><dd className="tnum text-right font-semibold">{+target.toFixed(2)}h</dd>
+                  {gapMin! >= 0
+                    ? <><dt className="text-muted">Spare capacity</dt><dd className="tnum text-right text-success">{hrs(gapMin)}</dd></>
+                    : <><dt className="text-muted">Shortfall</dt><dd className="tnum text-right font-medium text-danger">{hrs(-gapMin!)}</dd></>}
+                </dl>
+              )}
+              {gapMin != null && gapMin < 0 && <Callout tone="warning">This is less than you have committed to, so the reduction will go to the operations team for review.</Callout>}
+              {overMax && <p className="text-sm text-danger">The weekly maximum is 80 hours.</p>}
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="ghost" onClick={() => { setMode(null); setHours(""); }}>Cancel</Button>
+                <Button size="sm" disabled={target == null || overMax} loading={save.isPending} onClick={() => save.mutate(target!)} data-testid="availability-save">
+                  {target == null ? "Confirm" : `Confirm ${+target.toFixed(2)}h`}
+                </Button>
+              </div>
             </div>
           )}
           <p className="text-xs text-muted">Extra hours are not assigned automatically: they show as spare capacity that ops may offer you work against. If you don&apos;t answer, only your existing commitments carry forward.</p>

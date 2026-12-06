@@ -63,7 +63,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
                 {notices.data ? Object.entries(notices.data).map(([k, n]) => (
                   <details key={k}>
                     <summary className="cursor-pointer font-medium text-foreground hover:text-primary">{n.title} <span className="text-xs text-muted">({n.version})</span></summary>
-                    <p className="mt-1 text-muted">{n.text}</p>
+                    <p className="mt-1 whitespace-pre-line text-muted">{n.text}</p>
                   </details>
                 )) : notices.isError ? (
                   <p className="text-danger">Couldn&apos;t load the notices. <button type="button" className="underline" onClick={() => notices.refetch()}>Try again</button></p>

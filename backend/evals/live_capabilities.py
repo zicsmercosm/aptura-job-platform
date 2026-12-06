@@ -107,7 +107,9 @@ def main() -> None:
     # cv_parser: synthetic CV through the real upload and worker path
     # Read the extracted skills before confirmation: confirming sends the persona's own skill list and replaces them.
     expert = Expert("daniel")
-    checks["cv_parser_profile_has_skills"] = bool(expert.get("/me/profile").get("skills"))
+    # Before confirmation the extracted skills live on the extraction, not on the confirmed profile fields.
+    extracted = (expert.get("/me/profile").get("extraction") or {}).get("profile") or {}
+    checks["cv_parser_profile_has_skills"] = bool(extracted.get("skills"))
     expert.confirm()
 
     # assessment_generation

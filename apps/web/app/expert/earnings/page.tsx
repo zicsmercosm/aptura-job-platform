@@ -26,7 +26,7 @@ export function EarningsSummary({ s }: { s: View["summary"] }) {
           <dl className="grid grid-cols-2 gap-2 text-sm sm:grid-cols-5">{STATES.map(([k, l]) => <div key={k} className={`rounded-lg px-3 py-2.5 ${k === "paid" ? "bg-success-soft" : "bg-surface-2"}`}><dt className="text-xs text-muted">{l}</dt><dd className="tnum mt-0.5 font-semibold">{amount(d[k], cur)}</dd></div>)}</dl>
         </div>
       ))}
-      {s.simulated_included && <Badge tone="warning"><FlaskConical className="size-3" aria-hidden />Includes simulated task-platform data (demo).</Badge>}
+      {s.simulated_included && <Badge tone="warning" className="whitespace-normal"><FlaskConical className="size-3" aria-hidden />Includes simulated task-platform data (demo).</Badge>}
     </div>
   );
 }

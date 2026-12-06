@@ -20,7 +20,7 @@ export function EarningsCard({ className }: { className?: string }) {
         : q.isError ? <div className="mt-3"><LoadError what="earnings" onRetry={() => q.refetch()} /></div>
         : !s ? null : !s.available ? <p className="mt-3 text-sm text-muted">Unavailable: {s.reason}.</p> : (
           <div className="mt-4 space-y-4">
-            {s.simulated_included && <Badge tone="warning"><FlaskConical className="size-3" aria-hidden />Includes simulated task-platform data.</Badge>}
+            {s.simulated_included && <Badge tone="warning" className="whitespace-normal"><FlaskConical className="size-3" aria-hidden />Includes simulated task-platform data.</Badge>}
             {Object.keys(s.by_currency).length === 0 && <p className="text-sm text-muted">No earnings yet.</p>}
             {Object.entries(s.by_currency).map(([cur, d]) => (
               <dl key={cur} className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label={`${cur} earnings`}>

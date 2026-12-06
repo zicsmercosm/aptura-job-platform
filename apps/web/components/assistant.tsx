@@ -49,6 +49,19 @@ export function AssistantLauncher() {
     onError: (e) => setTurns((t) => t.map((x, i) => (i === t.length - 1 ? { ...x, error: (e as Error).message } : x))),
   });
   const scroller = useRef<HTMLDivElement>(null);
+  const launcher = useRef<HTMLButtonElement>(null);
+  // On small screens the launcher steps aside while a form field outside the panel has focus (the on-screen
+  // keyboard is up and the field must stay visible), and comes back when focus leaves it.
+  const [fieldFocused, setFieldFocused] = useState(false);
+  useEffect(() => {
+    const isField = (el: EventTarget | null) => el instanceof HTMLElement && el.matches("input, textarea, select, [contenteditable=true]") && !el.closest("[data-testid=assistant-panel]");
+    const onIn = (e: FocusEvent) => setFieldFocused(isField(e.target));
+    const onOut = () => setFieldFocused(false);
+    document.addEventListener("focusin", onIn);
+    document.addEventListener("focusout", onOut);
+    return () => { document.removeEventListener("focusin", onIn); document.removeEventListener("focusout", onOut); };
+  }, []);
+  const close = () => { setOpen(false); requestAnimationFrame(() => launcher.current?.focus()); };
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }, [turns]);
   const send = (q: string) => { if (q.trim().length >= 2 && !ask.isPending) { ask.mutate(q.trim()); setText(""); } };
   const restrictedText = (a: Answer) => a.restriction === "proposal" ? "Restricted while drafting" : a.restriction === "independent_work" ? "Independent work" : "Restricted during assessment";
@@ -56,10 +69,10 @@ export function AssistantLauncher() {
     <>
       <AnimatePresence>
         {!open && (
-          <motion.button key="launcher" type="button" onClick={() => setOpen(true)} data-testid="assistant-open" aria-label="Help"
+          <motion.button key="launcher" ref={launcher} type="button" onClick={() => setOpen(true)} data-testid="assistant-open" aria-label="Help"
             initial={{ opacity: 0, scale: 0.9 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.9 }} transition={transitions.fast}
-            className="fixed bottom-5 right-5 z-40 flex items-center gap-2 rounded-full bg-primary px-4 py-2.5 text-sm font-medium text-primary-foreground shadow-pop transition-colors hover:bg-primary-hover">
-            <MessageCircleQuestion className="size-5" aria-hidden /> Help
+            className={`fixed bottom-4 right-4 z-40 flex size-12 items-center justify-center gap-2 rounded-full bg-primary text-sm font-medium text-primary-foreground shadow-pop transition-colors hover:bg-primary-hover sm:bottom-5 sm:right-5 sm:size-auto sm:px-4 sm:py-2.5 ${fieldFocused ? "max-sm:hidden" : ""}`}>
+            <MessageCircleQuestion className="size-5" aria-hidden /> <span className="max-sm:sr-only">Help</span>
           </motion.button>
         )}
       </AnimatePresence>
@@ -67,14 +80,14 @@ export function AssistantLauncher() {
         {open && (
           <motion.aside key="panel" role="complementary" aria-label="Help assistant" data-testid="assistant-panel"
             initial={{ opacity: 0, y: 16, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: 12, scale: 0.98 }} transition={transitions.base}
-            onKeyDown={(e) => { if (e.key === "Escape") setOpen(false); }}
+            onKeyDown={(e) => { if (e.key === "Escape") close(); }}
             className="fixed inset-x-0 bottom-0 z-40 flex max-h-[85vh] origin-bottom-right flex-col rounded-t-2xl border border-border bg-surface shadow-pop sm:inset-x-auto sm:bottom-5 sm:right-5 sm:max-h-[min(40rem,80vh)] sm:w-[25rem] sm:rounded-2xl">
             <div className="flex items-start justify-between gap-3 border-b border-border px-4 py-3">
               <div className="flex items-start gap-2.5">
                 <span className="mt-0.5 grid size-7 place-items-center rounded-md bg-primary-soft text-primary"><Bot className="size-4" aria-hidden /></span>
                 <div><p className="text-sm font-semibold">Help assistant</p><p className="text-xs text-muted">Reads your own records only. It can&apos;t change anything.</p></div>
               </div>
-              <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded-md p-1.5 text-muted hover:bg-surface-3 hover:text-foreground"><X className="size-4" /></button>
+              <button type="button" onClick={close} aria-label="Close" className="rounded-md p-1.5 text-muted hover:bg-surface-3 hover:text-foreground"><X className="size-4" /></button>
             </div>
             <div ref={scroller} className="scroll-thin flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm" aria-live="polite">
               {turns.length === 0 && (

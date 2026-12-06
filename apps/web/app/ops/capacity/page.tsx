@@ -42,10 +42,10 @@ export default function CapacityPage() {
   return (
     <>
       <PageHeader title="Workforce capacity" subtitle={q.data ? `Week of ${q.data.week_start} (Saturday to Friday, ${q.data.timezone})` : undefined}
-        actions={w && <div className="flex items-center gap-2">
-          <Button size="sm" variant="secondary" onClick={() => setWeek(shift(w, -7))}><ChevronLeft aria-hidden />Previous</Button>
-          <Input type="date" aria-label="Week starting" value={w} onChange={(e) => setWeek(e.target.value)} className="h-8 w-40" />
-          <Button size="sm" variant="secondary" onClick={() => setWeek(shift(w, 7))}>Next<ChevronRight aria-hidden /></Button>
+        actions={w && <div className="flex min-w-0 items-center gap-2">
+          <Button size="sm" variant="secondary" aria-label="Previous week" onClick={() => setWeek(shift(w, -7))}><ChevronLeft aria-hidden /><span className="max-sm:sr-only">Previous</span></Button>
+          <Input type="date" aria-label="Week starting" value={w} onChange={(e) => setWeek(e.target.value)} className="h-8 w-40 min-w-0" />
+          <Button size="sm" variant="secondary" aria-label="Next week" onClick={() => setWeek(shift(w, 7))}><span className="max-sm:sr-only">Next</span><ChevronRight aria-hidden /></Button>
         </div>} />
       {(reviews.data?.length ?? 0) > 0 && (
         <Card className="mb-6 space-y-3 border-warning-border bg-warning-soft/40" data-testid="availability-reviews">
