@@ -20,7 +20,7 @@ from app.workers.handlers import HANDLERS
 
 log = logging.getLogger("worker")
 MAX_ATTEMPTS = 5
-STALE_AFTER = timedelta(minutes=10)  # a dispatched event not processed by then is assumed lost and re-queued
+STALE_AFTER = timedelta(minutes=30)  # a dispatched event not processed by then is assumed lost and re-queued
 
 
 def _process(event_id: uuid.UUID, topic: str, payload: dict) -> None:
@@ -42,6 +42,9 @@ def _record_failure(event_id: uuid.UUID, error: str) -> None:
     with SessionLocal() as db:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None:
+            return
+        # Checked under the row lock: if another delivery of this event already succeeded, leave it alone.
+        if db.get(ProcessedEvent, event_id):
             return
         ev.attempts += 1
         ev.last_error = error[-2000:]

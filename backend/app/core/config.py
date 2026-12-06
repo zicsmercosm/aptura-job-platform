@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     queue_backend: str = "db"
     sqs_queue_url: str | None = None
     sqs_endpoint_url: str | None = None
+    sqs_dlq_url: str | None = None  # drained by the demo reset; in AWS, alarm on it instead
     # Only for a local SQS emulator (ElasticMQ). In AWS, leave unset and use the task role.
     sqs_access_key_id: str | None = None
     sqs_secret_access_key: str | None = None

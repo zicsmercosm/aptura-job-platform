@@ -33,6 +33,9 @@ docker compose stop web worker api
 docker compose run --rm api python -m seed --reset
 docker compose up -d
 ```
+
+If a reset stops with an error, keep the app stopped and run it again: until a reset completes, the API refuses to start
+on the half-reset data.
 For a clean slate including volumes: `docker compose down -v && docker compose up --build`.
 
 Demo accounts are only created when `SEED_DEMO=1` and `ENVIRONMENT=local` are both set explicitly (Compose sets them for

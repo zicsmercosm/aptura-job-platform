@@ -16,6 +16,7 @@ x-backend-env: &backend-env
   QUEUE_BACKEND: ${QUEUE_BACKEND:-sqs}
   SQS_QUEUE_URL: http://elasticmq:9324/000000000000/expert-sourcing-events
   SQS_ENDPOINT_URL: http://elasticmq:9324
+  SQS_DLQ_URL: http://elasticmq:9324/000000000000/expert-sourcing-events-dlq
   SQS_ACCESS_KEY_ID: local             # ElasticMQ gets its own dummy keys, never the Bedrock identity
   SQS_SECRET_ACCESS_KEY: local
   AWS_REGION: ${AWS_REGION:-eu-west-2}

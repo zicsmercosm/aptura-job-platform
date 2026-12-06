@@ -412,7 +412,10 @@ def clear_files_and_queue() -> None:
     if s.storage_backend == "local":
         import shutil
 
-        shutil.rmtree(s.local_storage_dir, ignore_errors=True)
+        errors = []
+        shutil.rmtree(s.local_storage_dir, onexc=lambda fn, path, exc: errors.append(f"{path}: {exc}"))  # noqa: B023
+        if errors and not (len(errors) == 1 and "No such file" in errors[0]):
+            raise SystemExit(f"Could not delete stored files ({errors[0]}); reset stopped.")
     else:
         storage = get_storage()
         paginator = storage.client.get_paginator("list_objects_v2")
@@ -426,24 +429,29 @@ def clear_files_and_queue() -> None:
         import boto3
 
         creds = {"aws_access_key_id": s.sqs_access_key_id, "aws_secret_access_key": s.sqs_secret_access_key} if s.sqs_access_key_id else {}
-        _drain_queue(boto3.client("sqs", endpoint_url=s.sqs_endpoint_url, region_name=s.aws_region, **creds), s.sqs_queue_url)
+        sqs = boto3.client("sqs", endpoint_url=s.sqs_endpoint_url, region_name=s.aws_region, **creds)
+        for url in filter(None, [s.sqs_queue_url, s.sqs_dlq_url]):
+            _drain_queue(sqs, url)
 
 
 def assert_demo_target() -> None:
     """Reset is destructive: only allow it on an empty database or one this seeder created."""
-    tables = inspect(engine).get_table_names()
-    if not tables:
-        return
-    if "users" in tables:
-        with SessionLocal() as db:
-            users = db.scalar(select(func.count()).select_from(User))
-            if users == 0 or db.scalar(select(User.id).where(User.email == OPS_EMAIL)):
-                return
-    raise SystemExit("Refusing to reset: this database was not created by the demo seed.")
+    tables = [t for t in inspect(engine).get_table_names() if t != "alembic_version"]
+    with engine.connect() as conn:
+        if "users" in tables and conn.execute(select(User.id).where(User.email == OPS_EMAIL)).first():
+            return  # created by this seed (complete or partial: the demo ops user is committed first)
+        if all(conn.execute(text(f'SELECT NOT EXISTS (SELECT 1 FROM "{t}")')).scalar() for t in tables):
+            return  # no data at all
+    raise SystemExit("Refusing to reset: this database holds data the demo seed did not create.")
 
 
 def reset() -> None:
     assert_demo_target()
+    # Drop the completion marker first: if anything below fails, a later normal start sees a partial seed and
+    # refuses to serve until the reset is finished, instead of trusting records that point at deleted files.
+    with engine.begin() as conn:
+        if "audit_events" in inspect(conn).get_table_names():
+            conn.execute(text("DELETE FROM audit_events WHERE action = :a"), {"a": DONE_ACTION})
     # External cleanup first: if it is interrupted, the database still identifies itself as demo and reset can be rerun.
     clear_files_and_queue()
     with engine.begin() as conn:
