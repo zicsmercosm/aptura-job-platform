@@ -52,6 +52,7 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
     token = _start_lease(event_id)
     if token is None:
         return
+    handler_started = False
     try:
         with SessionLocal() as db:
             # Hold the outbox row lock for the whole handler transaction. Every path that touches an event locks
@@ -64,13 +65,31 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
             if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
                 log.warning("discarding delivery of %s: lease superseded", event_id)
                 return
+            handler_started = True
             HANDLERS[topic](db, payload)
             db.add(ProcessedEvent(event_id=event_id))
             ev.status = "done"
             db.commit()
     except Exception:
+        if not handler_started:  # infrastructure failure before the handler ran: not the event's fault
+            log.exception("delivery %s failed before its handler ran; releasing the lease uncharged", event_id)
+            _release_lease(event_id, token)
+            return
         log.exception("handler failed for %s", topic)
         _record_failure(event_id, token, traceback.format_exc())
+
+
+def _release_lease(event_id: uuid.UUID, token: int) -> None:
+    """Return a lease whose handler never started to pending after a backoff, without charging an attempt.
+    Only the matching lease is released; if this fails too, the stale sweep reclaims the row."""
+    try:
+        with SessionLocal() as db:
+            ev = get_locked(db, OutboxEvent, event_id)
+            if ev is not None and ev.status == "running" and ev.attempts == token and not db.get(ProcessedEvent, event_id):
+                ev.status, ev.available_at = "pending", clock.now() + RELEASE_BACKOFF
+                db.commit()
+    except Exception:
+        log.exception("could not release the lease on %s; the stale sweep will reclaim it", event_id)
 
 
 def _record_failure(event_id: uuid.UUID, token: int, error: str) -> None:

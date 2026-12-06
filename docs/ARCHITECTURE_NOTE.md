@@ -111,6 +111,16 @@ Argon2 password hashes; random session tokens stored hashed; HTTP-only SameSite 
 role checks on every ops route and ownership checks on every expert route; ID documents downloadable by ops only; file type sniffed
 from magic bytes with a size cap; answer keys and rubric guidance never sent to candidates.
 
+## Known limits
+
+- **Stale SQS dispatches.** The sweep cannot tell a lost SQS message from one still queued behind a long backlog, so after
+  30 minutes it makes the event publishable again. The lease and processed marker stop double effects, but under sustained
+  backlog the duplicates cost queue capacity. Before production: alarm on queue age well under 30 minutes, and scale
+  consumers on it.
+- **Demo reset scope.** Reset only runs against an empty or seed-marked database and only against local MinIO/ElasticMQ
+  hosts (or local file storage), but it empties the whole configured directory, bucket and queues. Give each local
+  deployment its own storage directory, bucket and queues; they are not shared safely.
+
 ## Next steps
 
 1. Weekly availability prompts and capacity-aware staffing (design §11), then the PM workspace with scoped grants (§4).
