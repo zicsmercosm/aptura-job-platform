@@ -54,10 +54,16 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
             if db.get(ProcessedEvent, event_id):
                 return
             HANDLERS[topic](db, payload)
+            # Commit only while this delivery still holds the lease. If stale recovery took the event back (or
+            # dead-lettered it and told ops to handle it manually), a late success must not undo that decision.
+            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update()
+                           .execution_options(populate_existing=True))
+            if ev is None or ev.status != "running" or ev.attempts != token:
+                db.rollback()
+                log.warning("discarding late result for %s: lease superseded", event_id)
+                return
             db.add(ProcessedEvent(event_id=event_id))
-            ev = db.get(OutboxEvent, event_id)
-            if ev:
-                ev.status = "done"
+            ev.status = "done"
             db.commit()
     except Exception:
         log.exception("handler failed for %s", topic)

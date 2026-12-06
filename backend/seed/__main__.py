@@ -135,7 +135,7 @@ def settle(timeout_s: int = 180) -> None:
         drain()
         with SessionLocal() as db:
             failed = db.scalar(select(func.count()).where(OutboxEvent.status == "failed"))
-            open_ = db.scalar(select(func.count()).where(OutboxEvent.status.in_(["pending", "dispatched"])))
+            open_ = db.scalar(select(func.count()).where(OutboxEvent.status.in_(["pending", "dispatched", "running"])))
         if failed:
             raise SystemExit(f"{failed} background job(s) failed during seeding; see outbox_events.last_error, then run --reset.")
         if not open_:
