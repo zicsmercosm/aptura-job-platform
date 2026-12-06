@@ -53,6 +53,11 @@ default stays `fixture`; live AI is enabled through local environment settings o
 Not yet done live, pending the developer PC: the harness, CV eval and holdout eval on this PR's code, and UI checks of
 live CV extraction for a new expert, grading, interview evaluation, the compliance assistant and integrity follow-ups.
 
+Time zones: the API now accepts only IANA names (case-insensitive, stored in canonical form), the same rule as the
+form. A profile saved earlier with a name outside that list would get a field error on its next save and the expert
+must pick a listed zone or clear it; nothing is changed or lost until then. The seed data holds only `Europe/London` or no
+value, so no repair step was added; the demo database on the developer PC has not been checked for other values.
+
 Known test flake: once, `final-product.spec.ts` did not find "Includes simulated task-platform data" on Earnings
 while it ran in parallel with `four-eyes.spec.ts`. It passed in three later runs, including two full runs, and was not
 reproduced.

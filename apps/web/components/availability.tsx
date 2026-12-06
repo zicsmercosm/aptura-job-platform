@@ -123,7 +123,7 @@ export function AvailabilityCard() {
   const amountError = amount == null ? null
     : !Number.isFinite(amount) || amount < 0 ? "Enter a number of hours, 0 or more."
     // The API takes any number of hours and stores whole minutes, so the editor allows the same (e.g. 7.25).
-    : mode === "less" && amount * 60 > baseMinutes + 1e-9 ? `You can reduce by at most ${+baseH.toFixed(2)} hours (your commitments).`
+    : mode === "less" && amount * 60 > baseMinutes + 1e-9 ? `You can reduce by at most ${+(Math.floor(baseMinutes / 0.6) / 100).toFixed(2)} hours (your ${baseMinutes} minutes of commitments).`
     : null;
   const target = amount == null || amountError ? null : mode === "more" ? (absolute ? amount : baseH + amount) : mode === "less" ? baseH - amount : amount;
   const overMax = target != null && target > 80;
