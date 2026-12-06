@@ -14,18 +14,19 @@ export function ThemeToggle() {
     { value: "system", icon: Monitor, label: "System theme" },
   ];
   return (
-    <div className="inline-flex rounded-lg border border-border p-0.5" role="radiogroup" aria-label="Theme">
+    <div className="inline-flex h-8 items-center rounded-lg border border-border bg-surface p-0.5" role="radiogroup" aria-label="Theme">
       {options.map(({ value, icon: Icon, label }) => (
         <button
           key={value}
+          type="button"
           role="radio"
           aria-checked={mounted && theme === value}
           aria-label={label}
           title={label}
           onClick={() => setTheme(value)}
-          className={cn("rounded-md p-1.5 text-muted hover:text-foreground", mounted && theme === value && "bg-surface-2 text-foreground")}
+          className={cn("grid size-6 place-items-center rounded-md text-muted transition-colors hover:text-foreground", mounted && theme === value && "bg-surface-3 text-foreground shadow-xs")}
         >
-          <Icon className="size-4" />
+          <Icon className="size-3.5" aria-hidden />
         </button>
       ))}
     </div>
