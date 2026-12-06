@@ -24,7 +24,7 @@ function SupportInner() {
   const [category, setCategory] = useState<string>(CATEGORIES.some(([c]) => c === initial) ? initial! : "other");
   const [message, setMessage] = useState("");
   const context: Record<string, string> = {};
-  for (const k of ["assessment_requirement_id", "project_id", "attempt_id"]) { const v = params.get(k); if (v) context[k] = v; }
+  for (const k of ["assessment_requirement_id", "project_id", "attempt_id"]) { const v = params.get(k); if (v) context[k === "assessment_requirement_id" ? "requirement_id" : k] = v; }
   const list = useQuery({ queryKey: ["support"], queryFn: () => api<Req[]>("/me/support-requests") });
   const create = useMutation({
     mutationFn: () => post<Req>("/me/support-requests", { category, message, context }),

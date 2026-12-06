@@ -139,6 +139,9 @@ def test_recommendations_and_invitations_are_per_account(ops):
     assert other.post(f"{API}/me/job-invitations/{inv['id']}/decline").status_code == 404
     e.ok("POST", f"{API}/me/job-invitations/{inv['id']}/decline")
     assert "Private RLHF" not in [r["title"] for r in e.ok("GET", f"{API}/me/recommendations")]
+    # Declining ends access to the invite-only job everywhere, not just in recommendations.
+    assert "Private RLHF" not in [j["title"] for j in e.ok("GET", f"{API}/jobs")]
+    assert e.get(f"{API}/jobs/{private['id']}").status_code == 404
 
     sugg = ops.ok("GET", f"{API}/ops/jobs/{py['id']}/suggested-experts")
     assert {s["name"] for s in sugg} == {"Rec Person", "Other Person"} and sugg[0]["matched_skills"] == ["python", "sql"]

@@ -111,10 +111,11 @@ export function SourcingPanel({ jobId, published }: { jobId: string; published: 
             {link.channel === "agency" && <Field label="Agency" htmlFor="la"><Input id="la" value={link.agency_name} onChange={(e) => setLink({ ...link, agency_name: e.target.value })} /></Field>}
           </div>
           <Button size="sm" disabled={link.label.trim().length < 2} loading={createLink.isPending} onClick={() => createLink.mutate()}>Create link</Button>
-          <LinkList links={links.data ?? []} onDeactivate={(id) => deactivate.mutate(id)} />
+          {links.isError ? <p className="text-sm text-danger">Couldn&apos;t load links. <button className="underline" onClick={() => links.refetch()}>Try again</button></p>
+            : links.isLoading ? <Spinner /> : <LinkList links={links.data ?? []} onDeactivate={(id) => deactivate.mutate(id)} />}
           <p className="text-xs text-muted">Links record where people came from. They don&apos;t change who can see or apply for this job.</p>
         </Card>
-        <Card><p className="mb-2 font-semibold">Funnel by source</p>{funnel.data ? <FunnelTable f={funnel.data} /> : <Spinner />}</Card>
+        <Card><p className="mb-2 font-semibold">Funnel by source</p>{funnel.data ? <FunnelTable f={funnel.data} /> : funnel.isError ? <p className="text-sm text-danger">Couldn&apos;t load the funnel. <button className="underline" onClick={() => funnel.refetch()}>Try again</button></p> : <Spinner />}</Card>
       </div>
     </div>
   );

@@ -29,13 +29,13 @@ def expert_id_for(db: Session, user: User | None) -> uuid.UUID | None:
 def _internal_clause(expert_id):
     return or_(
         exists().where(Offer.expert_id == expert_id, Offer.status == "accepted"),
-        exists().where(ProjectMembership.expert_id == expert_id, ProjectMembership.status.in_(("assigned", "completed"))),
+        exists().where(ProjectMembership.expert_id == expert_id, ProjectMembership.status.in_(("assigned", "completed", "removed"))),
     )
 
 
 def _invited_clause(expert_id):
     return exists().where(JobInvitation.job_id == Job.id, JobInvitation.expert_id == expert_id,
-                          JobInvitation.status != "revoked")
+                          JobInvitation.status.not_in(("revoked", "declined")))  # a declined invitation ends access
 
 
 def is_internal(db: Session, expert_id: uuid.UUID) -> bool:

@@ -62,11 +62,18 @@ def my_applications(db: Session, e: ExpertProfile, _rid=None):
 
 
 def my_assessments(db: Session, e: ExpertProfile, _rid=None):
+    from app.modules.projects.models import ProjectMembership
+
+    # Job applications and project tests (a project invitation's requirements hang off the membership).
     reqs = db.scalars(select(AssessmentRequirement).join(Application, Application.id == AssessmentRequirement.application_id)
                       .where(Application.expert_id == e.id, AssessmentRequirement.status == "pending")).all()
-    return _src("assessments", "Your pending assessments", "/expert/applications", {"pending": [
+    project_reqs = db.scalars(select(AssessmentRequirement).join(ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id)
+                              .where(ProjectMembership.expert_id == e.id, AssessmentRequirement.status == "pending")).all()
+    return _src("assessments", "Your pending assessments", "/expert/applications" if reqs or not project_reqs else "/expert/projects", {"pending": [
         {"name": r.version.definition.name, "time_limit_minutes": r.version.time_limit_minutes,
-         "passing_score": r.version.passing_score} for r in reqs]})
+         "passing_score": r.version.passing_score, "for": "application"} for r in reqs] + [
+        {"name": r.version.definition.name, "time_limit_minutes": r.version.time_limit_minutes,
+         "passing_score": r.version.passing_score, "for": "project (see Projects)"} for r in project_reqs]})
 
 
 def my_availability(db: Session, e: ExpertProfile, _rid=None):
