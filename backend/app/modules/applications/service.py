@@ -1,0 +1,124 @@
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.db import get_locked
+
+from app.core import clock
+from app.core.errors import Blocker, DomainError, conflict, not_found
+from app.core.state import APPLICATION
+from app.modules.applications.models import Application
+from app.modules.assessments.service import build_requirements
+from app.modules.audit import service as audit
+from app.modules.auth.models import User
+from app.modules.experts.models import ExpertProfile
+from app.modules.jobs.models import Job
+from app.modules.notifications.service import notify, notify_ops
+from app.modules.pools.models import PoolMembership
+
+
+def _transition(db: Session, app: Application, target: str, actor_id: uuid.UUID | None, reason: str | None = None) -> None:
+    APPLICATION.assert_can(app.status, target)
+    previous = app.status
+    app.status = target
+    audit.record(db, actor_id=actor_id, entity_type="application", entity_id=app.id, expert_id=app.expert_id,
+                 action="application_status", from_state=previous, to_state=target, reason=reason)
+
+
+def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str, actor: User) -> Application:
+    job = db.get(Job, job_id)
+    if job is None or job.status != "published":
+        raise not_found("Open job")
+    if expert.profile_confirmed_at is None:
+        raise conflict("profile_incomplete", "Confirm your profile before applying",
+                       [Blocker("profile_unconfirmed", "Upload your CV and confirm your profile")])
+    if db.scalar(select(Application.id).where(Application.expert_id == expert.id, Application.job_id == job.id)):
+        raise conflict("already_applied", "You have already applied to this job")
+    app = Application(expert_id=expert.id, job_id=job.id, status="submitted", profile_version=expert.profile_version,
+                      cover_note=cover_note[:2000], submitted_at=clock.now())
+    db.add(app)
+    try:
+        db.flush()
+    except IntegrityError:  # concurrent double-submit
+        db.rollback()
+        raise conflict("already_applied", "You have already applied to this job")
+    audit.record(db, actor_id=actor.id, entity_type="application", entity_id=app.id, expert_id=expert.id,
+                 action="applied", to_state="submitted", meta={"job_id": str(job.id)})
+    reqs = build_requirements(db, expert.id, [a.assessment_version_id for a in job.assessments], application_id=app.id)
+    carried = sum(r.carried_over for r in reqs)
+    if all(r.status == "satisfied" for r in reqs):
+        _transition(db, app, "under_review", None)
+        notify_ops(db, "application_review", f"New application ready for review: {job.title}", expert.full_name, f"/ops/jobs/{job.id}")
+    else:
+        _transition(db, app, "assessing", None)
+        notify_ops(db, "application_new", f"New applicant: {job.title}", expert.full_name, f"/ops/jobs/{job.id}")
+    notify(db, actor.id, "application_submitted", f"Application submitted: {job.title}",
+           f"{carried} step(s) carried over from earlier assessments." if carried else "Complete the assessment steps to continue.",
+           f"/expert/applications/{app.id}")
+    db.flush()
+    db.refresh(app, ["requirements"])
+    return app
+
+
+def refresh_application(db: Session, app_id: uuid.UUID) -> None:
+    """Recompute status after a requirement changes (called by the assessment engine)."""
+    app = db.get(Application, app_id)
+    db.flush()
+    db.refresh(app, ["requirements"])
+    if app.status not in ("assessing", "under_review"):
+        return
+    expert = db.get(ExpertProfile, app.expert_id)
+    if any(r.status == "failed" for r in app.requirements):
+        _transition(db, app, "rejected", None, "Assessment attempts exhausted")
+        app.decision_reason = "Assessment attempts exhausted"
+        app.decided_at = clock.now()
+        notify(db, expert.user_id, "application_closed", f"Application closed: {app.job.title}",
+               "You did not pass the required assessment within the allowed attempts.", f"/expert/applications/{app.id}")
+    elif app.status == "assessing" and all(r.status == "satisfied" for r in app.requirements):
+        _transition(db, app, "under_review", None)
+        notify_ops(db, "application_review", f"Ready for review: {app.job.title}", expert.full_name, f"/ops/jobs/{app.job_id}")
+        notify(db, expert.user_id, "application_review", f"All steps complete: {app.job.title}",
+               "Our team is reviewing your application.", f"/expert/applications/{app.id}")
+
+
+def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, actor: User) -> Application:
+    app = get_locked(db, Application, app_id)
+    if app is None:
+        raise not_found("Application")
+    expert = db.get(ExpertProfile, app.expert_id)
+    if decision == "accept":
+        blockers = [
+            Blocker("assessment_incomplete", f"'{r.version.definition.name}' is not passed yet")
+            for r in app.requirements if r.status != "satisfied"
+        ]
+        if blockers or app.status != "under_review":
+            raise conflict("not_ready", "This application can't be accepted yet", blockers or [Blocker("status", f"Application is {app.status}")])
+        _transition(db, app, "accepted", actor.id, reason)
+        if app.job.pool_id and not db.scalar(select(PoolMembership.id).where(PoolMembership.pool_id == app.job.pool_id, PoolMembership.expert_id == expert.id)):
+            db.add(PoolMembership(pool_id=app.job.pool_id, expert_id=expert.id, source="application", source_ref=app.id, added_by=actor.id))
+        notify(db, expert.user_id, "application_accepted", f"Accepted: {app.job.title}",
+               "Congratulations! Watch for your offer and onboarding steps.", "/expert/onboarding")
+    elif decision == "reject":
+        if not (reason and reason.strip()):
+            raise DomainError("reason_required", "Give a reason for declining", 422)
+        _transition(db, app, "rejected", actor.id, reason)
+        notify(db, expert.user_id, "application_declined", f"Update on {app.job.title}",
+               "Thank you for applying. We won't be moving forward this time.", f"/expert/applications/{app.id}")
+    elif decision == "reopen":
+        if not (reason and reason.strip()):
+            raise DomainError("reason_required", "Give a reason for reopening", 422)
+        _transition(db, app, "under_review", actor.id, reason)
+    else:
+        raise DomainError("invalid_decision", "Decision must be accept, reject or reopen", 422)
+    app.decided_by, app.decided_at, app.decision_reason = actor.id, clock.now(), reason
+    return app
+
+
+def withdraw(db: Session, expert: ExpertProfile, app_id: uuid.UUID, actor: User) -> Application:
+    app = db.get(Application, app_id)
+    if app is None or app.expert_id != expert.id:
+        raise not_found("Application")
+    _transition(db, app, "withdrawn", actor.id, "Withdrawn by expert")
+    return app

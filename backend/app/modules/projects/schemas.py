@@ -1,0 +1,100 @@
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+
+class ProjectIn(BaseModel):
+    name: str = Field(min_length=3, max_length=200)
+    client_name: str | None = Field(None, max_length=160)
+    description: str = Field("", max_length=20000)
+    capacity: int = Field(5, ge=1, le=1000)
+    mandatory_skills: list[str] = Field(default_factory=list, max_length=20)
+    preferred_skills: list[str] = Field(default_factory=list, max_length=30)
+    domains: list[str] = Field(default_factory=list, max_length=10)
+    min_years_experience: int | None = Field(None, ge=0, le=50)
+    default_rate: Decimal | None = Field(None, ge=0)
+    currency: str = Field("USD", min_length=3, max_length=3)
+    weekly_hours: int | None = Field(None, ge=1, le=80)
+    start_date: date | None = None
+    end_date: date | None = None
+    assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+
+
+class InviteIn(BaseModel):
+    expert_id: uuid.UUID
+    rate: Decimal = Field(ge=0)
+    currency: str = Field("USD", min_length=3, max_length=3)
+    weekly_hours: int | None = Field(None, ge=1, le=80)
+    role: str = Field("expert", max_length=64)
+    notes: str = Field("", max_length=4000)
+
+
+class EndIn(BaseModel):
+    action: Literal["remove", "complete"]
+    reason: str | None = Field(None, max_length=2000)
+    rating: int | None = Field(None, ge=1, le=5)
+
+
+class TermsOut(BaseModel):
+    version: int
+    role: str
+    rate: Decimal
+    currency: str
+    rate_unit: str
+    weekly_hours: int | None
+    notes: str
+    accepted_at: datetime | None
+
+
+class BlockerOut(BaseModel):
+    code: str
+    message: str
+
+
+class StepStatus(BaseModel):
+    requirement_id: uuid.UUID
+    name: str
+    status: str
+    carried_over: bool
+    score: int | None = None
+
+
+class MembershipOut(BaseModel):
+    id: uuid.UUID
+    project_id: uuid.UUID
+    project_name: str
+    client_name: str | None
+    expert_id: uuid.UUID
+    expert_name: str
+    status: str
+    invited_at: datetime | None
+    assigned_at: datetime | None
+    ended_at: datetime | None
+    end_reason: str | None
+    terms: TermsOut | None
+    steps: list[StepStatus]
+    blockers: list[BlockerOut]
+
+
+class ProjectOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    client_name: str | None
+    description: str
+    status: str
+    capacity: int
+    assigned_count: int
+    mandatory_skills: list[str]
+    preferred_skills: list[str]
+    domains: list[str]
+    min_years_experience: int | None
+    default_rate: Decimal | None
+    currency: str
+    weekly_hours: int | None
+    start_date: date | None
+    end_date: date | None
+    assessments: list[dict]
+    memberships: list[MembershipOut] = []

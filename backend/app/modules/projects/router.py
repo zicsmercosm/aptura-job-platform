@@ -1,0 +1,113 @@
+import uuid
+
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.db import get_db
+from app.core.errors import not_found
+from app.core.security import require_expert, require_ops
+from app.modules.auth.models import User
+from app.modules.experts import service as experts
+from app.modules.intelligence.matching import POLICY_VERSION, WEIGHTS, rank
+from app.modules.projects import service
+from app.modules.projects.models import Project, ProjectMembership
+from app.modules.projects.schemas import EndIn, InviteIn, MembershipOut, ProjectIn, ProjectOut
+
+router = APIRouter(prefix="/api/v1", tags=["projects"])
+
+
+class StatusIn(BaseModel):
+    status: str
+
+
+@router.get("/ops/projects", response_model=list[ProjectOut])
+def list_projects(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return [service.to_project_out(db, p) for p in db.scalars(select(Project).order_by(Project.created_at.desc())).unique()]
+
+
+@router.post("/ops/projects", response_model=ProjectOut, status_code=201)
+def create(body: ProjectIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = service.create_project(db, body, user)
+    db.commit()
+    return service.to_project_out(db, p)
+
+
+@router.get("/ops/projects/{project_id}", response_model=ProjectOut)
+def detail(project_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return service.to_project_out(db, service.get_project(db, project_id), with_members=True)
+
+
+@router.put("/ops/projects/{project_id}", response_model=ProjectOut)
+def update(project_id: uuid.UUID, body: ProjectIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = service.update_project(db, service.get_project(db, project_id), body, user)
+    db.commit()
+    return service.to_project_out(db, p, with_members=True)
+
+
+@router.post("/ops/projects/{project_id}/status", response_model=ProjectOut)
+def set_status(project_id: uuid.UUID, body: StatusIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = service.set_project_status(db, service.get_project(db, project_id), body.status, user)
+    db.commit()
+    return service.to_project_out(db, p, with_members=True)
+
+
+@router.get("/ops/projects/{project_id}/matches")
+def matches(project_id: uuid.UUID, min_coverage: float = 0.0, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = service.get_project(db, project_id)
+    results = rank(db, p, min_coverage=min_coverage)
+    return {
+        "policy_version": POLICY_VERSION,
+        "weights": WEIGHTS,
+        "embedding_model": p.embedding_model,
+        "results": [
+            {**{k: v for k, v in r.__dict__.items() if k != "reasons"}, "expert_id": str(r.expert_id),
+             "reasons": [x.__dict__ for x in r.reasons]}
+            for r in results
+        ],
+    }
+
+
+@router.post("/ops/projects/{project_id}/invitations", response_model=MembershipOut, status_code=201)
+def invite(project_id: uuid.UUID, body: InviteIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    p = service.get_project(db, project_id)
+    snapshot = next(({"policy_version": POLICY_VERSION, "fit": r.fit, "coverage": r.coverage, "features": r.features}
+                     for r in rank(db, p) if r.expert_id == body.expert_id), None)
+    m = service.invite(db, p, body, user, snapshot)
+    db.commit()
+    return service.to_membership_out(db, m)
+
+
+@router.post("/ops/memberships/{membership_id}/assign", response_model=MembershipOut)
+def assign(membership_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    m = service.assign(db, membership_id, user)
+    db.commit()
+    return service.to_membership_out(db, m)
+
+
+@router.post("/ops/memberships/{membership_id}/end", response_model=MembershipOut)
+def end(membership_id: uuid.UUID, body: EndIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    m = service.end_membership(db, membership_id, body.action, body.reason, body.rating, user)
+    db.commit()
+    return service.to_membership_out(db, m)
+
+
+@router.get("/me/projects", response_model=list[MembershipOut])
+def my_projects(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    p = experts.profile_for_user(db, user)
+    rows = db.scalars(select(ProjectMembership).where(ProjectMembership.expert_id == p.id).order_by(ProjectMembership.created_at.desc())).all()
+    out = []
+    for m in rows:
+        mo = service.to_membership_out(db, m, include_blockers=False)
+        out.append(mo)
+    return out
+
+
+@router.post("/me/invitations/{membership_id}/respond", response_model=MembershipOut)
+def respond(membership_id: uuid.UUID, body: dict, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    if "accept" not in body:
+        raise not_found("Decision")
+    m = service.respond(db, experts.profile_for_user(db, user), membership_id, bool(body["accept"]), user)
+    db.commit()
+    return service.to_membership_out(db, m, include_blockers=False)

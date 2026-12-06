@@ -1,0 +1,295 @@
+"""Assessment engine: attempts, limits, grading and carry-over of valid passes."""
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.db import get_locked
+
+from app.core import clock
+from app.core.errors import DomainError, conflict, forbidden, not_found
+from app.core.state import ATTEMPT
+from app.integrations.ai import get_ai
+from app.modules.assessments.grading import QUIZ_TYPES, WRITTEN_TYPES, rubric_score, score_quiz_question, total_percent
+from app.modules.assessments.models import AssessmentAttempt, AssessmentRequirement, AssessmentVersion
+from app.modules.audit import service as audit
+from app.modules.auth.models import User
+from app.modules.experts.models import ExpertProfile
+from app.modules.notifications.service import notify, notify_ops
+from app.modules.outbox.service import enqueue
+
+GRACE = timedelta(minutes=2)
+
+
+def valid_pass(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> AssessmentAttempt | None:
+    """A passed attempt on the same immutable version that has not expired. Changed versions never carry over."""
+    return db.scalar(
+        select(AssessmentAttempt)
+        .where(
+            AssessmentAttempt.expert_id == expert_id,
+            AssessmentAttempt.version_id == version_id,
+            AssessmentAttempt.status == "passed",
+            AssessmentAttempt.valid_until > clock.now(),
+        )
+        .order_by(AssessmentAttempt.final_score.desc())
+        .limit(1)
+    )
+
+
+def attempts_used(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> int:
+    return db.scalar(
+        select(func.count()).where(AssessmentAttempt.expert_id == expert_id, AssessmentAttempt.version_id == version_id)
+    ) or 0
+
+
+def build_requirements(db: Session, expert_id: uuid.UUID, version_ids: list[uuid.UUID], **parent) -> list[AssessmentRequirement]:
+    reqs = []
+    for pos, vid in enumerate(version_ids):
+        prior = valid_pass(db, expert_id, vid)
+        req = AssessmentRequirement(
+            version_id=vid,
+            position=pos,
+            status="satisfied" if prior else "pending",
+            satisfying_attempt_id=prior.id if prior else None,
+            carried_over=bool(prior),
+            **parent,
+        )
+        db.add(req)
+        reqs.append(req)
+    db.flush()
+    return reqs
+
+
+def _owned_requirement(db: Session, req_id: uuid.UUID, expert: ExpertProfile) -> AssessmentRequirement:
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    req = db.get(AssessmentRequirement, req_id)
+    if req is None:
+        raise not_found("Assessment step")
+    owner = (
+        db.get(Application, req.application_id).expert_id if req.application_id else db.get(ProjectMembership, req.membership_id).expert_id
+    )
+    if owner != expert.id:
+        raise forbidden()
+    return req
+
+
+def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: User) -> AssessmentAttempt:
+    # Lock the expert row so two concurrent "start" clicks cannot both pass the attempt-limit check.
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())
+    req = _owned_requirement(db, req_id, expert)
+    if req.status == "satisfied":
+        raise conflict("already_satisfied", "You have already passed this step")
+    version = req.version
+    open_attempt = db.scalar(
+        select(AssessmentAttempt).where(
+            AssessmentAttempt.expert_id == expert.id,
+            AssessmentAttempt.version_id == version.id,
+            AssessmentAttempt.status == "in_progress",
+        )
+    )
+    if open_attempt:
+        return open_attempt  # resume
+    pending = db.scalar(
+        select(AssessmentAttempt.id).where(
+            AssessmentAttempt.expert_id == expert.id,
+            AssessmentAttempt.version_id == version.id,
+            AssessmentAttempt.status.in_(["submitted", "grading", "auto_graded", "awaiting_review", "grading_failed"]),
+        )
+    )
+    if pending:
+        raise conflict("awaiting_result", "Your previous attempt is still being reviewed")
+    used = attempts_used(db, expert.id, version.id)
+    if used >= version.max_attempts:
+        raise conflict("attempts_exhausted", f"You have used all {version.max_attempts} attempts for this assessment")
+    now = clock.now()
+    attempt = AssessmentAttempt(
+        expert_id=expert.id,
+        version_id=version.id,
+        attempt_no=used + 1,
+        status="in_progress",
+        started_at=now,
+        deadline_at=now + timedelta(minutes=version.time_limit_minutes) if version.time_limit_minutes else None,
+    )
+    db.add(attempt)
+    db.flush()
+    audit.record(
+        db, actor_id=actor.id, entity_type="attempt", entity_id=attempt.id, expert_id=expert.id,
+        action="attempt_started", to_state="in_progress", meta={"attempt_no": attempt.attempt_no},
+    )
+    return attempt
+
+
+def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, answers: dict, actor: User) -> AssessmentAttempt:
+    attempt = get_locked(db, AssessmentAttempt, attempt_id)
+    if attempt is None or attempt.expert_id != expert.id:
+        raise not_found("Attempt")
+    ATTEMPT.assert_can(attempt.status, "submitted")
+    now = clock.now()
+    late = bool(attempt.deadline_at and now > attempt.deadline_at + GRACE)
+    questions = attempt.version.questions
+    known = {q["id"] for q in questions}
+    attempt.answers = {k: v for k, v in answers.items() if k in known}
+    attempt.submitted_at = now
+    attempt.status = "submitted"
+
+    breakdown = []
+    has_written = False
+    for q in questions:
+        if q["type"] in QUIZ_TYPES:
+            breakdown.append(score_quiz_question(q, attempt.answers.get(q["id"])))
+        else:
+            has_written = True
+            breakdown.append({"question_id": q["id"], "type": q["type"], "points": q.get("points", 1), "earned": None})
+    attempt.breakdown = breakdown
+    meta = {"late": late}
+    if has_written:
+        ATTEMPT.assert_can("submitted", "grading")
+        attempt.status = "grading"
+        enqueue(db, "attempt.submitted", {"attempt_id": str(attempt.id)}, f"grade:{attempt.id}:1")
+    else:
+        attempt.auto_score = total_percent(breakdown)
+        attempt.grading_source = "deterministic"
+        attempt.status = "auto_graded"
+    audit.record(db, actor_id=actor.id, entity_type="attempt", entity_id=attempt.id, expert_id=expert.id,
+                 action="attempt_submitted", to_state=attempt.status, meta=meta)
+    db.flush()
+    if attempt.status == "auto_graded" and attempt.version.auto_decide:
+        passed = attempt.auto_score >= attempt.version.passing_score
+        _decide(db, attempt, "passed" if passed else "failed", attempt.auto_score, None, None)
+    elif attempt.status == "auto_graded":
+        notify_ops(db, "attempt_review", "Assessment ready for review", attempt.version.definition.name, f"/ops/reviews")
+    return attempt
+
+
+def grade_attempt(db: Session, attempt_id: str) -> None:
+    """Worker handler for 'attempt.submitted': rubric-grade written answers via the AI provider."""
+    attempt = get_locked(db, AssessmentAttempt, attempt_id)
+    if attempt is None or attempt.status not in ("grading", "grading_failed"):
+        return
+    ai = get_ai()
+    questions = {q["id"]: q for q in attempt.version.questions}
+    breakdown = []
+    needs_human = False
+    model_id = None
+    for item in attempt.breakdown:
+        q = questions[item["question_id"]]
+        if q["type"] not in WRITTEN_TYPES:
+            breakdown.append(item)
+            continue
+        answer = str(attempt.answers.get(q["id"]) or "").strip()
+        if not answer:
+            breakdown.append({**item, "earned": 0, "criteria": [], "feedback": "No answer given."})
+            continue
+        result = ai.grade_answer(q["prompt"], q.get("rubric", []), answer)
+        if result is None:
+            needs_human = True
+            breakdown.append({**item, "earned": None, "criteria": [], "feedback": None})
+            continue
+        model_id = result.model_id
+        criteria = [c.model_dump() for c in result.output.criteria]
+        pct = rubric_score(q.get("rubric", []), criteria)
+        breakdown.append({**item, "earned": round(item["points"] * pct / 100, 2), "percent": pct,
+                          "criteria": criteria, "feedback": result.output.feedback})
+    attempt.breakdown = breakdown
+    attempt.grading_model = model_id
+    if needs_human:
+        attempt.status = "awaiting_review"
+        attempt.grading_source = "manual"
+        title = "Written answers need manual grading"
+    else:
+        attempt.status = "auto_graded"
+        attempt.grading_source = "ai"
+        attempt.auto_score = total_percent(breakdown)
+        title = "AI-graded assessment ready for review"
+    audit.record(db, actor_id=None, entity_type="attempt", entity_id=attempt.id, expert_id=attempt.expert_id,
+                 action="attempt_graded", to_state=attempt.status, meta={"auto_score": attempt.auto_score})
+    notify_ops(db, "attempt_review", title, attempt.version.definition.name, "/ops/reviews")
+
+
+def review_attempt(db: Session, attempt_id: uuid.UUID, outcome: str, final_score: int | None, reason: str | None, actor: User) -> AssessmentAttempt:
+    attempt = get_locked(db, AssessmentAttempt, attempt_id)
+    if attempt is None:
+        raise not_found("Attempt")
+    if outcome not in ("passed", "failed"):
+        raise DomainError("invalid_outcome", "Outcome must be passed or failed", 422)
+    ATTEMPT.assert_can(attempt.status, outcome)
+    score = final_score if final_score is not None else attempt.auto_score
+    if score is None:
+        raise DomainError("score_required", "Enter a score: this attempt has no automatic score", 422)
+    recommended = None if attempt.auto_score is None else ("passed" if attempt.auto_score >= attempt.version.passing_score else "failed")
+    is_override = attempt.status in ("passed", "failed") or (recommended is not None and recommended != outcome) or (
+        final_score is not None and attempt.auto_score is not None and final_score != attempt.auto_score
+    )
+    if is_override and not (reason and reason.strip()):
+        raise DomainError("reason_required", "Give a reason when overriding the automatic result", 422)
+    _decide(db, attempt, outcome, score, actor, reason)
+    return attempt
+
+
+def _decide(db: Session, attempt: AssessmentAttempt, outcome: str, score: int, actor: User | None, reason: str | None) -> None:
+    previous = attempt.status
+    attempt.status = outcome
+    attempt.final_score = score
+    attempt.decided_by = actor.id if actor else None
+    attempt.decision_reason = reason
+    attempt.decided_at = clock.now()
+    attempt.valid_until = clock.now() + timedelta(days=attempt.version.validity_days) if outcome == "passed" else None
+    audit.record(db, actor_id=actor.id if actor else None, entity_type="attempt", entity_id=attempt.id,
+                 expert_id=attempt.expert_id, action="attempt_decided", from_state=previous, to_state=outcome,
+                 reason=reason, meta={"score": score})
+    expert = db.get(ExpertProfile, attempt.expert_id)
+    name = attempt.version.definition.name
+    notify(db, expert.user_id, "attempt_result",
+           f"{'Passed' if outcome == 'passed' else 'Not passed'}: {name}",
+           f"Score {score}%." + ("" if outcome == "passed" else " Check your applications for next steps."),
+           "/expert/applications")
+    db.flush()
+    _propagate(db, attempt)
+
+
+def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
+    """Update every open requirement this result affects, then let parents recompute their state."""
+    from app.modules.applications.service import refresh_application
+    from app.modules.projects.service import refresh_membership
+
+    reqs = db.scalars(
+        select(AssessmentRequirement).where(AssessmentRequirement.version_id == attempt.version_id)
+    ).all()
+    exhausted = attempts_used(db, attempt.expert_id, attempt.version_id) >= attempt.version.max_attempts
+    for req in reqs:
+        parent_expert = _parent_expert(db, req)
+        if parent_expert != attempt.expert_id:
+            continue
+        if attempt.status == "passed" and req.status != "satisfied":
+            req.status, req.satisfying_attempt_id = "satisfied", attempt.id
+        elif attempt.status == "failed":
+            if req.satisfying_attempt_id == attempt.id:  # override of a previous pass
+                req.status, req.satisfying_attempt_id = "pending", None
+            if req.status == "pending" and exhausted:
+                req.status = "failed"
+        else:
+            continue
+        db.flush()
+        if req.application_id:
+            refresh_application(db, req.application_id)
+        else:
+            refresh_membership(db, req.membership_id)
+
+
+def _parent_expert(db: Session, req: AssessmentRequirement) -> uuid.UUID:
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    if req.application_id:
+        return db.scalar(select(Application.expert_id).where(Application.id == req.application_id))
+    return db.scalar(select(ProjectMembership.expert_id).where(ProjectMembership.id == req.membership_id))
+
+
+def get_version(db: Session, version_id: uuid.UUID) -> AssessmentVersion:
+    v = db.get(AssessmentVersion, version_id)
+    if v is None:
+        raise not_found("Assessment version")
+    return v

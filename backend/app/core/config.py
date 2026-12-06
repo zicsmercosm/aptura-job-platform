@@ -1,0 +1,44 @@
+"""Application settings, read from environment variables (see .env.example)."""
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    environment: str = "local"
+    database_url: str = "postgresql+psycopg://app:app@localhost:5432/expert_sourcing"
+    secret_key: str = "dev-only-change-me"
+    session_ttl_hours: int = 24 * 7
+    cookie_secure: bool = False
+
+    # Storage: "s3" (MinIO locally, S3 in AWS) or "local" (filesystem, tests only)
+    storage_backend: str = "s3"
+    s3_bucket: str = "expert-sourcing"
+    s3_endpoint_url: str | None = None
+    local_storage_dir: str = "/tmp/expert-sourcing-files"
+
+    # Queue: "db" (worker claims outbox rows directly) or "sqs" (outbox -> SQS/ElasticMQ -> worker)
+    queue_backend: str = "db"
+    sqs_queue_url: str | None = None
+    sqs_endpoint_url: str | None = None
+
+    aws_region: str = "eu-west-2"
+
+    # AI: "fixture" (no cloud, labelled) or "bedrock"
+    ai_provider: str = "fixture"
+    cv_parser_model: str = "eu.anthropic.claude-haiku-5-5"
+    grading_model: str = "eu.anthropic.claude-haiku-5-5"
+    embedding_model: str = "amazon.titan-embed-text-v2:0"
+    embedding_dimensions: int = 1024
+    ai_timeout_seconds: int = 60
+    ai_max_retries: int = 3
+
+    operational_timezone: str = "Europe/London"
+    max_upload_mb: int = 10
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

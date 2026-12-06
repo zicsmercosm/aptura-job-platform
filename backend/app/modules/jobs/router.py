@@ -1,0 +1,64 @@
+import uuid
+
+from fastapi import APIRouter, Depends
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.db import get_db
+from app.core.errors import not_found
+from app.core.security import optional_user, require_ops
+from app.modules.auth.models import User
+from app.modules.experts.models import ExpertProfile
+from app.modules.jobs import service
+from app.modules.jobs.schemas import JobIn, JobOut
+
+router = APIRouter(prefix="/api/v1", tags=["jobs"])
+
+
+def _expert_id(db: Session, user: User | None) -> uuid.UUID | None:
+    if user is None:
+        return None
+    return db.scalar(select(ExpertProfile.id).where(ExpertProfile.user_id == user.id))
+
+
+@router.get("/jobs", response_model=list[JobOut])
+def public_jobs(q: str | None = None, job_type: str | None = None, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
+    eid = _expert_id(db, user)
+    return [service.to_job_out(db, j, expert_id=eid) for j in service.list_jobs(db, published_only=True, q=q, job_type=job_type)]
+
+
+@router.get("/jobs/{job_id}", response_model=JobOut)
+def public_job(job_id: uuid.UUID, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
+    job = service.get_job(db, job_id)
+    if job.status != "published" and not (user and user.has_role("ops", "admin")):
+        raise not_found("Job")
+    return service.to_job_out(db, job, expert_id=_expert_id(db, user))
+
+
+@router.get("/ops/jobs", response_model=list[JobOut])
+def ops_jobs(status: str | None = None, q: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return [service.to_job_out(db, j, with_counts=True) for j in service.list_jobs(db, published_only=False, status=status, q=q)]
+
+
+@router.post("/ops/jobs", response_model=JobOut, status_code=201)
+def create(body: JobIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    job = service.create_job(db, body, user)
+    db.commit()
+    return service.to_job_out(db, job, with_counts=True)
+
+
+@router.put("/ops/jobs/{job_id}", response_model=JobOut)
+def update(job_id: uuid.UUID, body: JobIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    job = service.update_job(db, service.get_job(db, job_id), body, user)
+    db.commit()
+    return service.to_job_out(db, job, with_counts=True)
+
+
+@router.post("/ops/jobs/{job_id}/{action}", response_model=JobOut)
+def change_status(job_id: uuid.UUID, action: str, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    target = {"publish": "published", "close": "closed"}.get(action)
+    if target is None:
+        raise not_found("Action")
+    job = service.set_status(db, service.get_job(db, job_id), target, user)
+    db.commit()
+    return service.to_job_out(db, job, with_counts=True)

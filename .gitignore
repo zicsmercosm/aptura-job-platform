@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+node_modules/
+.next/
+apps/web/out/
+e2e/test-results/
+e2e/playwright-report/
+.DS_Store
