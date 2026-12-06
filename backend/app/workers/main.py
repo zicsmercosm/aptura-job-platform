@@ -56,7 +56,9 @@ def _deliver(event_id: uuid.UUID, topic: str, payload: dict) -> None:
             # Hold the outbox row lock for the whole handler transaction. Every path that touches an event locks
             # the outbox row before any domain row, so the stale sweep and a live handler can't deadlock; the
             # sweep skips locked rows, so a handler that is still alive is never reclaimed under it.
-            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update(skip_locked=True)
+            # Blocking lock (not skip_locked): the only other holder can be a duplicate's brief lease check,
+            # and skipping here would leave our own lease unprocessed.
+            ev = db.scalar(select(OutboxEvent).where(OutboxEvent.id == event_id).with_for_update()
                            .execution_options(populate_existing=True))
             if ev is None or ev.status != "running" or ev.attempts != token or db.get(ProcessedEvent, event_id):
                 log.warning("discarding delivery of %s: lease superseded", event_id)
