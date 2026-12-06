@@ -1,0 +1,196 @@
+"""OpenRouter provider for live trial inference (chat completions with strict JSON-schema output, and embeddings).
+
+- The API key comes from OPENROUTER_API_KEY only. It is sent in the Authorization header and never logged,
+  stored, returned in errors or exposed to the browser (the web app never sees backend settings).
+- Every call has a bounded timeout and a bounded number of retries (timeouts, 408/429/5xx only, honouring
+  Retry-After up to 30 s). Anything else fails at once with a typed error.
+- `provider.require_parameters` makes OpenRouter route only to upstream hosts that support structured outputs;
+  `allow_fallbacks` is off unless configured, and `data_collection: deny` excludes hosts that retain prompts.
+- There is no fallback to another provider or model: a failure raises, and the worker retries the event.
+- Responses are validated against the Pydantic schema before anything is stored. Usage (tokens, cost reported by
+  OpenRouter, latency, upstream host) is returned with each result."""
+import json
+import logging
+import random
+import time
+
+import httpx
+from pydantic import BaseModel, ValidationError
+
+from app.core.config import get_settings
+from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, GradeResult,
+                                      embedding_space)
+from app.integrations.ai.prompts import CV_PROMPT_VERSION, CV_SYSTEM, GRADE_SYSTEM, cv_user_message, grade_user_message
+from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
+from app.integrations.ai.structured import strict_schema
+
+log = logging.getLogger("ai.openrouter")
+
+RETRYABLE_STATUS = {408, 429, 500, 502, 503, 504, 524, 529}
+CONFIG_STATUS = {401: "API key rejected", 402: "insufficient OpenRouter credits", 403: "request refused (moderation or key limits)",
+                 404: "model or endpoint not found (check the model id and that it supports structured outputs)"}
+MAX_RETRY_AFTER = 30.0
+
+
+def _error_message(resp: httpx.Response) -> str:
+    try:
+        err = resp.json().get("error") or {}
+        return str(err.get("message") or "")[:300]
+    except Exception:  # noqa: BLE001 - body is not JSON
+        return resp.text[:200]
+
+
+class OpenRouterClient:
+    def __init__(self, transport: httpx.BaseTransport | None = None, sleep=time.sleep) -> None:
+        s = get_settings()
+        if s.openrouter_api_key is None:
+            raise AIConfigError("OPENROUTER_API_KEY is not set")
+        self.max_retries = max(0, s.ai_max_retries)
+        self._sleep = sleep
+        self._http = httpx.Client(
+            base_url=s.openrouter_base_url.rstrip("/"),
+            timeout=httpx.Timeout(float(s.ai_timeout_seconds), connect=10.0),
+            headers={"Authorization": f"Bearer {s.openrouter_api_key.get_secret_value()}", "Content-Type": "application/json"},
+            transport=transport,
+        )
+
+    def _delay(self, attempt: int, resp: httpx.Response | None) -> float:
+        if resp is not None and (ra := resp.headers.get("retry-after")):
+            try:
+                return min(float(ra), MAX_RETRY_AFTER)
+            except ValueError:
+                pass
+        return min(2.0 ** attempt + random.uniform(0, 0.5), MAX_RETRY_AFTER)
+
+    def post(self, path: str, body: dict) -> tuple[dict, dict]:
+        """POST with bounded retries. Returns (json, meta) where meta has latency_ms and attempts."""
+        started = time.monotonic()
+        last = ""
+        for attempt in range(self.max_retries + 1):
+            resp = None
+            try:
+                resp = self._http.post(path, json=body)
+            except httpx.TimeoutException:
+                last = "timed out"
+            except httpx.TransportError as exc:
+                last = f"network error ({type(exc).__name__})"
+            else:
+                if resp.status_code == 200:
+                    try:
+                        data = resp.json()
+                    except ValueError:
+                        raise AIOutputError("OpenRouter returned a non-JSON response") from None
+                    # Errors after routing can arrive with HTTP 200 and an `error` object.
+                    if isinstance(data, dict) and data.get("error"):
+                        err = data["error"]
+                        code = err.get("code") if isinstance(err, dict) else None
+                        msg = str(err.get("message") if isinstance(err, dict) else err)[:300]
+                        if code in RETRYABLE_STATUS:
+                            last = f"upstream error {code}: {msg}"
+                        else:
+                            raise AIOutputError(f"OpenRouter error {code}: {msg}")
+                    else:
+                        return data, {"latency_ms": round(1000 * (time.monotonic() - started)), "attempts": attempt + 1}
+                elif resp.status_code in CONFIG_STATUS:
+                    raise AIConfigError(f"OpenRouter {resp.status_code}: {CONFIG_STATUS[resp.status_code]}. {_error_message(resp)}")
+                elif resp.status_code in RETRYABLE_STATUS:
+                    last = f"HTTP {resp.status_code}: {_error_message(resp)}"
+                else:
+                    raise AIOutputError(f"OpenRouter HTTP {resp.status_code}: {_error_message(resp)}")
+            if attempt < self.max_retries:
+                delay = self._delay(attempt, resp)
+                log.warning("OpenRouter %s %s; retry %d/%d in %.1fs", path, last, attempt + 1, self.max_retries, delay)
+                self._sleep(delay)
+        raise AITransientError(f"OpenRouter {path} failed after {self.max_retries + 1} attempt(s): {last}")
+
+
+def _usage(data: dict, meta: dict) -> dict:
+    u = data.get("usage") or {}
+    return {
+        "provider": "openrouter",
+        "model": data.get("model"),
+        "upstream": data.get("provider"),
+        "generation_id": data.get("id"),
+        "prompt_tokens": u.get("prompt_tokens"),
+        "completion_tokens": u.get("completion_tokens"),
+        "total_tokens": u.get("total_tokens"),
+        "cost_usd": u.get("cost"),  # OpenRouter reports cost in credits (USD)
+        **meta,
+    }
+
+
+class OpenRouterLLM:
+    name = "openrouter"
+
+    def __init__(self, client: OpenRouterClient | None = None) -> None:
+        self.s = get_settings()
+        self.client = client or OpenRouterClient()
+
+    def _provider_prefs(self) -> dict:
+        prefs: dict = {"require_parameters": True, "allow_fallbacks": self.s.openrouter_allow_fallbacks, "data_collection": "deny"}
+        if self.s.openrouter_provider_order:
+            prefs["order"] = [p.strip() for p in self.s.openrouter_provider_order.split(",") if p.strip()]
+        return prefs
+
+    def _structured(self, model: str, system: str, user: str, name: str, schema_model: type[BaseModel]) -> tuple[BaseModel, dict]:
+        body = {
+            "model": model,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            "response_format": {"type": "json_schema", "json_schema": {"name": name, "strict": True, "schema": strict_schema(schema_model)}},
+            "provider": self._provider_prefs(),
+            "temperature": 0,
+            "max_tokens": self.s.ai_max_output_tokens,
+        }
+        if self.s.openrouter_reasoning_effort:
+            body["reasoning"] = {"effort": self.s.openrouter_reasoning_effort}
+        data, meta = self.client.post("/chat/completions", body)
+        usage = _usage(data, meta)
+        choices = data.get("choices") or []
+        if not choices:
+            raise AIOutputError("OpenRouter returned no choices")
+        choice = choices[0]
+        if choice.get("finish_reason") == "length":
+            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens")
+        content = (choice.get("message") or {}).get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise AIOutputError(f"Empty response (finish_reason={choice.get('finish_reason')})")
+        try:
+            return schema_model.model_validate(json.loads(content)), usage
+        except (ValueError, ValidationError) as exc:
+            # Keep the message short and free of CV content.
+            raise AIOutputError(f"Structured output failed validation: {type(exc).__name__}: {str(exc).splitlines()[0][:200]}") from None
+
+    def extract_cv(self, text: str) -> ExtractionResult | None:
+        model = self.s.resolved_cv_parser_model
+        out, usage = self._structured(model, CV_SYSTEM, cv_user_message(text), "record_cv", CvExtractionOutput)
+        return ExtractionResult(output=out, source="ai", model_id=model, prompt_version=CV_PROMPT_VERSION, usage=usage)
+
+    def grade_answer(self, question: str, rubric: list[dict], answer: str) -> GradeResult | None:
+        model = self.s.resolved_grading_model
+        out, usage = self._structured(model, GRADE_SYSTEM, grade_user_message(question, rubric, answer), "record_grade", GradeOutput)
+        return GradeResult(output=out, source="ai", model_id=model, usage=usage)
+
+
+class OpenRouterEmbedder:
+    name = "openrouter"
+
+    def __init__(self, client: OpenRouterClient | None = None) -> None:
+        self.s = get_settings()
+        self.model = self.s.resolved_embedding_model
+        self.dims = self.s.embedding_dimensions
+        self.space_id = embedding_space("openrouter", self.model, self.dims)
+        self.client = client or OpenRouterClient()
+
+    def embed(self, text: str) -> list[float]:
+        body: dict = {"model": self.model, "input": text[:30_000], "encoding_format": "float"}
+        if self.s.openrouter_embedding_send_dimensions:
+            body["dimensions"] = self.dims
+        data, _ = self.client.post("/embeddings", body)
+        try:
+            vec = data["data"][0]["embedding"]
+        except (KeyError, IndexError, TypeError):
+            raise AIOutputError("Embedding response has no vector") from None
+        if not isinstance(vec, list) or len(vec) != self.dims:
+            raise AIOutputError(f"Embedding model {self.model} returned {len(vec) if isinstance(vec, list) else '?'} dimensions, "
+                                f"expected {self.dims}")
+        return [float(v) for v in vec]

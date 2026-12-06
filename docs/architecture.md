@@ -35,8 +35,8 @@ The original trial prioritises (1) a working end-to-end journey, (2) talent inte
 | Files | S3-compatible interface, MinIO locally | Private CVs, ID documents, contracts and interview media |
 | Queue | SQS standard queue + DLQ, ElasticMQ locally | Asynchronous processing; at-least-once delivery |
 | Durable events | PostgreSQL transactional outbox | Atomic state changes and reliable publication |
-| LLM | Configurable Claude Haiku 5.5 via Bedrock, boto3 | Structured extraction, rubric grading, support and interview questions |
-| Embeddings | Amazon Titan Text Embeddings V2, 1024 dimensions | Professional-content semantic search without a separate vector DB |
+| LLM | Claude Haiku 5.5: OpenRouter for the live trial, Bedrock for AWS production, fixture offline | Structured extraction, rubric grading, support and interview questions |
+| Embeddings | Titan Text Embeddings V2, 1024 dimensions, configured separately from the LLM | Professional-content semantic search without a separate vector DB |
 | Speech | Browser MediaRecorder; Amazon Transcribe adapter | Recorded interview; later streaming transcription and turn-taking |
 | Authentication | Local email/password sessions; Cognito target | No end-user AWS credentials; server-side RBAC and object checks |
 | Scheduling | Worker clock locally; EventBridge Scheduler in AWS | Recurring availability, CV refresh and payout preparation |
@@ -337,6 +337,7 @@ Only confirmed professional content is used for matching embeddings. An edit cre
 - SQL filters for qualification, project eligibility, mandatory skills, requested availability, applicable rate/budget and active engagement where relevant. Keep “qualified but not yet ready” visible separately from immediately staffable candidates.
 - PostgreSQL full-text search + pgvector cosine similarity for semantic retrieval. Exact search is sufficient for 15 demo experts; use indexed candidate retrieval at production scale after measuring recall. Do not call an LLM for every candidate or search.
 - Rank with configurable, versioned, deterministic features. Mandatory requirements are guards, not merely weighted points. Use structured evidence and optional bounded semantic relevance.
+- *As built (Phase 2):* eligibility is `eligible`, `unknown` or `ineligible` and is re-evaluated at assignment; only an admin can override it, with an audited reason. Stale embeddings are excluded from similarity.
 
 | Feature | Proposed weight |
 |---|---:|
@@ -564,6 +565,11 @@ Write the domain change and outbox event atomically. Dispatcher claims pending e
 Recurring jobs: profile refresh daily; availability prompts Wednesday, reminders Thursday/Friday; Saturday period rollover and timesheet close; configurable payout preparation; credential expiry and reservation expiry checks. Local scheduler runs the same idempotent domain commands as AWS EventBridge-triggered jobs. Scheduler deduplication keys include policy, entity and period. Friday banner urgency is derived from server time and confirmation state, not reliant on a notification being delivered.
 
 ### AI provider abstraction and credentials
+
+> **As built (Phase 2):** the LLM and embedding providers are separate interfaces with separate configuration
+> (`LLM_PROVIDER`, `EMBEDDING_PROVIDER`: `fixture`, `openrouter`, `bedrock`); OpenRouter is the live trial provider.
+> Vectors are stored per embedding space and never compared across spaces. See
+> [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md) and `.env.example`; the block below is the original proposal.
 
 ```text
 AIProvider: extract_cv(text, schema), grade_answer(answer, rubric),

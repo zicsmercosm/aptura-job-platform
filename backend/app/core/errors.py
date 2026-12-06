@@ -1,6 +1,6 @@
 """Typed domain errors rendered as a consistent JSON shape.
 
-{"error": {"code": "...", "message": "...", "blocked_by": [{"code": "...", "message": "..."}]}}
+{"error": {"code": "...", "message": "...", "blocked_by": [{"code": "...", "message": "...", "overridable": false}]}}
 """
 from dataclasses import dataclass, field
 
@@ -12,6 +12,8 @@ from fastapi.responses import JSONResponse
 class Blocker:
     code: str
     message: str
+    # True only for eligibility checks an authorised user may override with an audited reason.
+    overridable: bool = False
 
 
 @dataclass

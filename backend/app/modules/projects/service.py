@@ -10,17 +10,19 @@ from app.core.db import get_locked
 from app.core import clock
 from app.core.errors import Blocker, DomainError, conflict, not_found
 from app.core.state import MEMBERSHIP
-from app.integrations.ai import get_ai
+from app.integrations.ai import get_embedder
 from app.modules.assessments.models import AssessmentAttempt, AssessmentVersion
 from app.modules.assessments.service import build_requirements
 from app.modules.audit import service as audit
 from app.modules.auth.models import User
+from app.modules.experts.cv import content_hash
 from app.modules.experts.models import ExpertProfile
 from app.modules.notifications.service import notify, notify_ops
 from app.modules.onboarding.service import readiness
 from app.modules.outbox.service import enqueue
 from app.modules.projects.models import Client, EngagementTerms, Project, ProjectAssessment, ProjectMembership
-from app.modules.projects.schemas import BlockerOut, InviteIn, MembershipOut, ProjectIn, ProjectOut, StepStatus, TermsOut
+from app.modules.intelligence.eligibility import evaluate
+from app.modules.projects.schemas import BlockerOut, InviteIn, OverrideIn, MembershipOut, ProjectIn, ProjectOut, StepStatus, TermsOut
 
 ACTIVE = ("invited", "requirements_pending", "ready", "assigned")
 
@@ -82,12 +84,19 @@ def project_text(p: Project) -> str:
 
 
 def embed_project(db: Session, project_id: str) -> None:
+    """Worker handler for 'project.changed'. Records which text and which embedding space the vector came from,
+    so matching can tell when it no longer describes the project."""
     p = db.get(Project, project_id)
     if p is None:
         return
-    ai = get_ai()
-    p.embedding = ai.embed(project_text(p))
-    p.embedding_model = ai.embedding_model_id
+    embedder = get_embedder()
+    text = project_text(p)
+    digest = content_hash(text)
+    if p.embedding is not None and p.embedding_model == embedder.space_id and p.embedding_content_hash == digest:
+        return
+    p.embedding = embedder.embed(text)
+    p.embedding_model = embedder.space_id
+    p.embedding_content_hash = digest
 
 
 def _transition(db: Session, m: ProjectMembership, target: str, actor_id, reason: str | None = None) -> None:
@@ -158,19 +167,36 @@ def refresh_membership(db: Session, membership_id: uuid.UUID) -> None:
 
 
 def assignment_blockers(db: Session, m: ProjectMembership, project: Project) -> list[Blocker]:
+    """Everything that must hold at the moment of assignment, re-checked against current data (not the state the
+    membership was in when the expert was invited or matched)."""
     blockers: list[Blocker] = []
     if project.status != "open":
         blockers.append(Blocker("project_closed", "Project is not open"))
-    if m.status == "invited":
-        blockers.append(Blocker("terms_not_accepted", "Expert has not accepted the project terms yet"))
-    elif m.status in ("declined", "removed", "completed", "expired", "withdrawn"):
+    if m.status in ("declined", "removed", "completed", "expired", "withdrawn"):
         blockers.append(Blocker("membership_inactive", f"Invitation is {m.status}"))
     elif m.status == "assigned":
         blockers.append(Blocker("already_assigned", "Expert is already assigned"))
+    # Terms: the current version must be accepted, whatever the membership status says.
+    terms = m.current_terms
+    if terms is None or terms.accepted_at is None:
+        version = f" (v{terms.version})" if terms else ""
+        blockers.append(Blocker("terms_not_accepted", f"Expert has not accepted the current project terms{version}"))
+    # Project tests: a step marked satisfied must still rest on a passed attempt that hasn't expired.
+    now = clock.now()
     for r in _requirements(db, m):
-        if r.status != "satisfied":
+        name = r.version.definition.name
+        if r.status == "satisfied":
+            attempt = db.get(AssessmentAttempt, r.satisfying_attempt_id) if r.satisfying_attempt_id else None
+            if attempt is None or attempt.status != "passed":
+                blockers.append(Blocker("project_test_invalid", f"Project test '{name}' no longer has a passing result"))
+            elif attempt.valid_until is None or attempt.valid_until <= now:
+                blockers.append(Blocker("project_test_expired", f"Project test '{name}' pass expired; it must be retaken"))
+        else:
             blockers.append(Blocker("project_test_pending" if r.status == "pending" else "project_test_failed",
-                                    f"Project test '{r.version.definition.name}' {'not passed yet' if r.status == 'pending' else 'failed'}"))
+                                    f"Project test '{name}' {'not passed yet' if r.status == 'pending' else 'failed'}"))
+    # Mandatory requirements, against the expert's current confirmed profile.
+    expert = db.get(ExpertProfile, m.expert_id)
+    blockers.extend(evaluate(project, expert).blockers)
     blockers.extend(readiness(db, m.expert_id).blockers)
     assigned = db.scalar(select(func.count()).where(ProjectMembership.project_id == project.id, ProjectMembership.status == "assigned")) or 0
     if m.status != "assigned" and assigned >= project.capacity:
@@ -178,7 +204,14 @@ def assignment_blockers(db: Session, m: ProjectMembership, project: Project) -> 
     return blockers
 
 
-def assign(db: Session, membership_id: uuid.UUID, actor: User) -> ProjectMembership:
+def can_override_eligibility(user: User) -> bool:
+    return user.has_role("admin")
+
+
+def assign(db: Session, membership_id: uuid.UUID, actor: User, override: OverrideIn | None = None) -> ProjectMembership:
+    """Assign a ready expert. Eligibility blockers (missing mandatory skill, too little or unverified experience)
+    may be overridden by an admin with a reason and an explicit list of the blocker codes being accepted, so an
+    override never silently covers a blocker that appeared after the decision was made. Nothing else is overridable."""
     m = db.get(ProjectMembership, membership_id)
     if m is None:
         raise not_found("Membership")
@@ -186,10 +219,29 @@ def assign(db: Session, membership_id: uuid.UUID, actor: User) -> ProjectMembers
     project = get_project(db, m.project_id, lock=True)
     m = get_locked(db, ProjectMembership, m.id)
     blockers = assignment_blockers(db, m, project)
-    if blockers:
+    hard = [b for b in blockers if not b.overridable]
+    soft = [b for b in blockers if b.overridable]
+    if hard or (soft and override is None):
         raise conflict("assignment_blocked", "This expert can't be assigned yet", blockers)
-    _transition(db, m, "assigned", actor.id)
+    applied = None
+    if soft:
+        if not can_override_eligibility(actor):
+            raise DomainError("override_forbidden", "Only an admin can assign despite eligibility blockers", 403, soft)
+        reason = (override.reason or "").strip()
+        if len(reason) < 10:
+            raise DomainError("reason_required", "Explain why this expert should be assigned despite the blockers (10+ characters)", 422, soft)
+        codes = {b.code for b in soft}
+        if not codes <= set(override.codes):
+            raise conflict("override_mismatch", "The blockers changed; review them and confirm the override again", soft)
+        applied = {"codes": sorted(codes), "messages": [b.message for b in soft], "reason": reason,
+                   "by": str(actor.id), "at": clock.now().isoformat()}
+        m.eligibility_override = applied
+    _transition(db, m, "assigned", actor.id, applied["reason"] if applied else None)
     m.assigned_at = clock.now()
+    if applied:
+        audit.record(db, actor_id=actor.id, entity_type="membership", entity_id=m.id, expert_id=m.expert_id,
+                     action="eligibility_override", reason=applied["reason"],
+                     meta={"project_id": str(project.id), "codes": applied["codes"], "messages": applied["messages"]})
     expert = db.get(ExpertProfile, m.expert_id)
     notify(db, expert.user_id, "assigned", f"You're on the team: {project.name}", "Your project is now active.", "/expert/projects")
     return m
@@ -217,7 +269,12 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
     steps = []
     for r in _requirements(db, m):
         score = db.scalar(select(AssessmentAttempt.final_score).where(AssessmentAttempt.id == r.satisfying_attempt_id)) if r.satisfying_attempt_id else None
-        steps.append(StepStatus(requirement_id=r.id, name=r.version.definition.name, status=r.status, carried_over=r.carried_over, score=score))
+        status = r.status
+        if status == "satisfied" and r.satisfying_attempt_id:
+            valid_until = db.scalar(select(AssessmentAttempt.valid_until).where(AssessmentAttempt.id == r.satisfying_attempt_id))
+            if valid_until is None or valid_until <= clock.now():
+                status = "expired"
+        steps.append(StepStatus(requirement_id=r.id, name=r.version.definition.name, status=status, carried_over=r.carried_over, score=score))
     t = m.current_terms
     blockers = assignment_blockers(db, m, m.project) if include_blockers and m.status in ("invited", "requirements_pending", "ready") else []
     return MembershipOut(
@@ -225,7 +282,8 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
         expert_id=m.expert_id, expert_name=expert.full_name, status=m.status, invited_at=m.invited_at, assigned_at=m.assigned_at,
         ended_at=m.ended_at, end_reason=m.end_reason,
         terms=TermsOut.model_validate(t, from_attributes=True) if t else None,
-        steps=steps, blockers=[BlockerOut(code=b.code, message=b.message) for b in blockers],
+        steps=steps, blockers=[BlockerOut(code=b.code, message=b.message, overridable=b.overridable) for b in blockers],
+        eligibility_override=m.eligibility_override,
     )
 
 

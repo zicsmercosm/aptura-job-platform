@@ -9,7 +9,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import DomainError
-from app.integrations.ai import get_ai
+from app.integrations.ai import get_embedder, get_llm
 from app.integrations.storage import get_storage
 from app.modules.experts.models import CvExtraction, ExpertDocument, ExpertEmbedding, ExpertProfile, Skill
 
@@ -45,10 +45,12 @@ def _norm(s: str) -> str:
 
 
 def evidence_supported(evidence: str, text_norm: str) -> bool:
+    """True only if the whole quote, normalised the same way as the CV text, appears in the CV.
+
+    Normalisation (lower case, punctuation and whitespace collapsed) absorbs PDF line breaks and hyphenation
+    differences, but a quote whose opening matches and whose remainder was invented is rejected."""
     ev = _norm(evidence)
-    if not ev:
-        return False
-    return ev in text_norm or ev[:40] in text_norm
+    return bool(ev) and ev in text_norm
 
 
 def keyword_extract(db: Session, text: str) -> dict:
@@ -98,7 +100,7 @@ def process_cv(db: Session, document_id: str, generation: int) -> None:
         db.add(CvExtraction(document_id=doc.id, generation=generation, source="keyword", extracted_text=text, profile=keyword_extract(db, text)))
         return
 
-    result = get_ai().extract_cv(text)  # provider errors propagate -> retried by the worker
+    result = get_llm().extract_cv(text)  # provider errors propagate -> retried by the worker
     text_norm = _norm(text)
     if result is None:
         db.add(CvExtraction(document_id=doc.id, generation=generation, source="keyword", extracted_text=text, profile=keyword_extract(db, text)))
@@ -137,21 +139,28 @@ def professional_text(profile: ExpertProfile) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def embed_profile(db: Session, expert_id: str, profile_version: int) -> None:
-    """Worker handler for 'profile.confirmed'. Stale versions never overwrite newer ones."""
+    """Worker handler for 'profile.confirmed'. Stale versions never overwrite newer ones.
+
+    Vectors are stored per embedding space (provider, model, dimensions); switching EMBEDDING_PROVIDER or
+    EMBEDDING_MODEL writes new rows in a new space instead of overwriting or mixing with the old ones."""
     profile = db.get(ExpertProfile, expert_id)
     if profile is None or profile.profile_version != profile_version:
         return
-    ai = get_ai()
+    embedder = get_embedder()
     text = professional_text(profile)
-    content_hash = hashlib.sha256(text.encode()).hexdigest()
+    digest = content_hash(text)
     row = db.scalar(
-        select(ExpertEmbedding).where(ExpertEmbedding.expert_id == profile.id, ExpertEmbedding.model_id == ai.embedding_model_id)
+        select(ExpertEmbedding).where(ExpertEmbedding.expert_id == profile.id, ExpertEmbedding.model_id == embedder.space_id)
     )
-    if row and row.content_hash == content_hash and row.profile_version >= profile_version:
+    if row and row.content_hash == digest and row.profile_version >= profile_version:
         return
-    vector = ai.embed(text)
+    vector = embedder.embed(text)
     if row is None:
-        db.add(ExpertEmbedding(expert_id=profile.id, model_id=ai.embedding_model_id, profile_version=profile_version, content_hash=content_hash, embedding=vector))
+        db.add(ExpertEmbedding(expert_id=profile.id, model_id=embedder.space_id, profile_version=profile_version, content_hash=digest, embedding=vector))
     else:
-        row.embedding, row.content_hash, row.profile_version = vector, content_hash, profile_version
+        row.embedding, row.content_hash, row.profile_version = vector, digest, profile_version

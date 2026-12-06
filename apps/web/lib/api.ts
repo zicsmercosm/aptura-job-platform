@@ -1,6 +1,6 @@
 // Thin typed fetch wrapper. All calls are same-origin (/api/*), proxied to FastAPI by Next.
 
-export type Blocker = { code: string; message: string };
+export type Blocker = { code: string; message: string; overridable?: boolean };
 
 export class ApiError extends Error {
   constructor(public status: number, public code: string, message: string, public blockedBy: Blocker[] = []) {

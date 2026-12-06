@@ -5,16 +5,24 @@ import { use, useState } from "react";
 import { toast } from "sonner";
 import { ReasonModal } from "@/components/reason-modal";
 import { Badge, Button, Card, Empty, ErrorBox, Field, Input, Modal, PageHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
-import { ApiError, api, post } from "@/lib/api";
+import { ApiError, api, post, type Blocker } from "@/lib/api";
+import { useMe } from "@/lib/auth";
 import { date } from "@/lib/format";
 import type { Membership, Project } from "@/lib/types";
 
 type Match = {
-  expert_id: string; name: string; headline: string | null; eligible: boolean; fit: number | null; coverage: number;
+  expert_id: string; name: string; headline: string | null; eligible: boolean; eligibility: "eligible" | "unknown" | "ineligible";
+  fit: number | null; coverage: number;
   features: Record<string, number | null>; reasons: { kind: "positive" | "negative" | "neutral"; text: string }[];
   readiness: string; readiness_blockers: string[]; low_evidence: boolean;
 };
-type Matches = { policy_version: string; weights: Record<string, number>; embedding_model: string | null; results: Match[] };
+type Matches = {
+  policy_version: string; weights: Record<string, number>; embedding_model: string | null; embedding_space: string;
+  embedding_current: boolean; results: Match[];
+};
+const ELIGIBILITY: Record<Match["eligibility"], { tone: "success" | "warning" | "danger"; text: string }> = {
+  eligible: { tone: "success", text: "Eligible" }, unknown: { tone: "warning", text: "Eligibility unknown" }, ineligible: { tone: "danger", text: "Ineligible" },
+};
 
 const FEATURE_LABEL: Record<string, string> = { skills: "Skills", domain: "Domain", assessments: "Assessments", experience: "Experience", past_performance: "Past work" };
 const ACTIVE = ["invited", "requirements_pending", "ready", "assigned"];
@@ -70,7 +78,19 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
   const [ending, setEnding] = useState<{ m: Membership; action: "remove" | "complete" } | null>(null);
   const [rating, setRating] = useState("4");
   const refresh = () => { qc.invalidateQueries({ queryKey: ["project", p.id] }); qc.invalidateQueries({ queryKey: ["projects"] }); };
-  const assign = useMutation({ mutationFn: (mid: string) => post(`/ops/memberships/${mid}/assign`), onSuccess: () => { toast.success("Assigned"); refresh(); }, onError: errorToast });
+  const { data: me } = useMe();
+  const isAdmin = !!me?.roles.includes("admin");
+  const [overriding, setOverriding] = useState<{ m: Membership; blockers: Blocker[] } | null>(null);
+  const assign = useMutation({
+    mutationFn: (b: { mid: string; override?: { reason: string; codes: string[] } }) => post(`/ops/memberships/${b.mid}/assign`, b.override ? { override: b.override } : {}),
+    onSuccess: (_, b) => { toast.success(b.override ? "Assigned with a recorded override" : "Assigned"); setOverriding(null); refresh(); },
+    onError: (e, b) => {
+      // Only eligibility blockers can be overridden, and only by an admin; everything else must be resolved first.
+      const m = active.find((x) => x.id === b.mid);
+      if (!b.override && isAdmin && m && e instanceof ApiError && e.blockedBy.length && e.blockedBy.every((x) => x.overridable)) setOverriding({ m, blockers: e.blockedBy });
+      else errorToast(e);
+    },
+  });
   const end = useMutation({
     mutationFn: (b: { mid: string; action: string; reason: string; rating?: number }) => post(`/ops/memberships/${b.mid}/end`, { action: b.action, reason: b.reason || null, rating: b.rating ?? null }),
     onSuccess: (_, b) => { toast.success(b.action === "remove" ? "Removed from project. History kept." : "Marked complete"); setEnding(null); refresh(); },
@@ -86,10 +106,11 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
                 <div className="flex items-center gap-2"><Link className="font-semibold hover:text-primary" href={`/ops/experts/${m.expert_id}`}>{m.expert_name}</Link><StatusBadge status={m.status} /></div>
                 {m.terms && <p className="text-sm text-muted">{m.terms.role} · {m.terms.currency} {m.terms.rate}/{m.terms.rate_unit}{m.terms.weekly_hours && ` · ${m.terms.weekly_hours} h/wk`} · terms v{m.terms.version}{m.terms.accepted_at ? " accepted" : ""}</p>}
                 {m.steps.length > 0 && <div className="flex flex-wrap gap-1.5">{m.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "warning"}>{s.name}{s.score != null && ` ${s.score}%`}{s.carried_over && " ↺"}</Badge>)}</div>}
-                {m.status !== "assigned" && m.blockers.length > 0 && <ul className="ml-4 list-disc text-xs text-warning">{m.blockers.map((b) => <li key={b.code}>{b.message}</li>)}</ul>}
+                {m.status !== "assigned" && m.blockers.length > 0 && <ul className="ml-4 list-disc text-xs text-warning">{m.blockers.map((b) => <li key={b.code}>{b.message}{b.overridable && " (admin can override with a reason)"}</li>)}</ul>}
+                {m.eligibility_override && <p className="text-xs text-muted" data-testid="override-note"><Badge tone="warning">Override</Badge> {m.eligibility_override.messages.join("; ")}. Reason: {m.eligibility_override.reason}</p>}
               </div>
               <div className="flex gap-2">
-                {m.status !== "assigned" && <Button size="sm" loading={assign.isPending} onClick={() => assign.mutate(m.id)} data-testid="assign">Assign</Button>}
+                {m.status !== "assigned" && <Button size="sm" loading={assign.isPending && assign.variables?.mid === m.id} onClick={() => assign.mutate({ mid: m.id })} data-testid="assign">Assign</Button>}
                 {m.status === "assigned" && <Button size="sm" variant="secondary" onClick={() => setEnding({ m, action: "complete" })}>Complete</Button>}
                 <Button size="sm" variant="danger" onClick={() => setEnding({ m, action: "remove" })} data-testid="remove">{m.status === "assigned" ? "Remove" : "Withdraw"}</Button>
               </div>
@@ -105,6 +126,12 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
           </div>
         </div>
       )}
+      <ReasonModal open={!!overriding} title={`Assign ${overriding?.m.expert_name ?? ""} despite eligibility blockers`} confirm="Assign with override" tone="danger"
+        label="Why should this expert be assigned anyway? (10+ characters)" loading={assign.isPending} onClose={() => setOverriding(null)}
+        onConfirm={(reason) => overriding && assign.mutate({ mid: overriding.m.id, override: { reason, codes: overriding.blockers.map((b) => b.code) } })}>
+        <ul className="ml-4 list-disc text-sm text-warning">{overriding?.blockers.map((b) => <li key={b.code}>{b.message}</li>)}</ul>
+        <p className="text-sm text-muted">The override, the blockers it covers and your reason are stored on the membership and in the expert&apos;s history.</p>
+      </ReasonModal>
       <ReasonModal open={!!ending} title={ending?.action === "complete" ? `Complete ${ending.m.expert_name}'s engagement` : `Remove ${ending?.m.expert_name ?? ""}`}
         confirm={ending?.action === "complete" ? "Mark complete" : "Remove"} tone={ending?.action === "complete" ? "primary" : "danger"} required={ending?.action === "remove"}
         label={ending?.action === "complete" ? "Note (optional)" : "Reason"} loading={end.isPending} onClose={() => setEnding(null)}
@@ -123,7 +150,7 @@ function MatchList({ p }: { p: Project }) {
   const { data, isLoading } = useQuery({ queryKey: ["matches", p.id, minCoverage], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?min_coverage=${minCoverage}`) });
   const memberIds = new Set(p.memberships.filter((m) => ACTIVE.includes(m.status)).map((m) => m.expert_id));
   if (isLoading || !data) return <Spinner label="Ranking experts" />;
-  const rows = data.results.filter((r) => showIneligible || r.eligible);
+  const rows = data.results.filter((r) => showIneligible || r.eligibility !== "ineligible");
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end gap-4 text-sm">
@@ -131,13 +158,14 @@ function MatchList({ p }: { p: Project }) {
         <label className="flex items-center gap-2 pb-2"><input type="checkbox" checked={showIneligible} onChange={(e) => setShowIneligible(e.target.checked)} /> Show ineligible</label>
         <p className="ml-auto pb-2 text-xs text-muted">Policy {data.policy_version} · weights {Object.entries(data.weights).map(([k, w]) => `${FEATURE_LABEL[k] ?? k} ${w}`).join(", ")}. Fit uses only known features; coverage shows how much was known.</p>
       </div>
+      {!data.embedding_current && <p className="text-xs text-muted" data-testid="embedding-stale">Semantic similarity is left out of the domain score until the project&apos;s embedding is recomputed for the current text and model ({data.embedding_space}).</p>}
       {rows.length === 0 ? <Empty title="No eligible experts">Loosen the coverage filter or show ineligible experts to see who is close.</Empty> : rows.map((r, i) => (
-        <Card key={r.expert_id} className={`space-y-3 ${r.eligible ? "" : "opacity-70"}`} data-testid="match-row">
+        <Card key={r.expert_id} className={`space-y-3 ${r.eligibility === "ineligible" ? "opacity-70" : ""}`} data-testid="match-row">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex items-start gap-3">
               <span className="mt-0.5 w-6 text-right text-sm text-muted">{i + 1}</span>
               <div>
-                <Link className="font-semibold hover:text-primary" href={`/ops/experts/${r.expert_id}`}>{r.name}</Link>
+                <span className="flex flex-wrap items-center gap-2"><Link className="font-semibold hover:text-primary" href={`/ops/experts/${r.expert_id}`}>{r.name}</Link><Badge tone={ELIGIBILITY[r.eligibility].tone}>{ELIGIBILITY[r.eligibility].text}</Badge></span>
                 <p className="text-sm text-muted">{r.headline}</p>
               </div>
             </div>
@@ -145,7 +173,7 @@ function MatchList({ p }: { p: Project }) {
               <div className="text-right"><p className="text-2xl font-semibold">{r.fit != null ? Math.round(r.fit) : "–"}</p><p className="text-xs text-muted">fit</p></div>
               <div className="text-right"><p className="text-lg font-medium">{Math.round(r.coverage * 100)}%</p><p className="text-xs text-muted">coverage</p></div>
               <span title={r.readiness_blockers.join("\n")}><StatusBadge status={r.readiness} /></span>
-              {memberIds.has(r.expert_id) ? <Badge>On team</Badge> : r.eligible && p.status === "open" && <Button size="sm" onClick={() => setInviting(r)} data-testid="invite">Invite</Button>}
+              {memberIds.has(r.expert_id) ? <Badge>On team</Badge> : r.eligibility !== "ineligible" && p.status === "open" && <Button size="sm" onClick={() => setInviting(r)} data-testid="invite">Invite</Button>}
             </div>
           </div>
           <div className="ml-9 grid gap-x-6 gap-y-1 sm:grid-cols-5">

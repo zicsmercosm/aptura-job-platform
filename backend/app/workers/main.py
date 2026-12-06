@@ -239,7 +239,8 @@ def consume_sqs_once() -> int:
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     backend = get_settings().queue_backend
-    log.info("worker started (queue_backend=%s, ai_provider=%s)", backend, get_settings().ai_provider)
+    log.info("worker started (queue_backend=%s, llm=%s, embeddings=%s)", backend, get_settings().resolved_llm_provider,
+             get_settings().resolved_embedding_provider)
     while True:
         try:
             requeue_stale_once()

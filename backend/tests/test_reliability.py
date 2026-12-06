@@ -1,0 +1,231 @@
+"""Assignment-time guards, eligibility overrides, evidence checks and embedding freshness."""
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import select
+
+from app.core import clock
+from app.core.db import SessionLocal
+from app.core.security import hash_password
+from app.modules.auth.models import User, UserRole
+from app.modules.experts.cv import _norm, evidence_supported
+from app.modules.projects.models import ProjectMembership
+from tests.conftest import Api, drain, make_expert
+from tests.test_journey import QUIZ, answer_quiz, profile_body
+
+
+@pytest.fixture
+def admin():
+    with SessionLocal() as db:
+        u = User(email="admin@test.dev", password_hash=hash_password("password123"), full_name="Ada Admin")
+        u.roles += [UserRole(role="ops"), UserRole(role="admin")]
+        db.add(u)
+        db.commit()
+    a = Api()
+    a.ok("POST", "/api/v1/auth/login", json={"email": "admin@test.dev", "password": "password123"})
+    return a
+
+
+def onboarded(ops, email="grace@test.dev", name="Grace Hopper", **profile):
+    e = make_expert(email, name)
+    e.ok("PUT", "/api/v1/me/profile", json=profile_body(name=name, **profile))
+    eid = e.ok("GET", "/api/v1/auth/me")["expert_id"]
+    o = ops.ok("POST", "/api/v1/ops/offers", 201, json={"expert_id": eid})
+    e.ok("POST", f"/api/v1/me/offers/{o['id']}/respond", json={"accept": True})
+    idv = e.ok("POST", "/api/v1/me/identity", 201, files={"file": ("id.pdf", b"%PDF-1.4 " + eid.encode(), "application/pdf")})
+    ops.ok("POST", f"/api/v1/ops/identity/{idv['id']}/review", json={"verify": True})
+    t = e.ok("GET", "/api/v1/me/onboarding")["msa"]["template"]["id"]
+    e.ok("POST", "/api/v1/me/contracts/sign", 201, json={"template_id": t, "typed_name": name, "consent": True})
+    return e, eid
+
+
+def invite_and_accept(ops, expert, eid, project_id):
+    m = ops.ok("POST", f"/api/v1/ops/projects/{project_id}/invitations", 201, json={"expert_id": eid, "rate": 40})
+    expert.ok("POST", f"/api/v1/me/invitations/{m['id']}/respond", json={"accept": True})
+    return m
+
+
+def codes(r) -> set[str]:
+    return {b["code"] for b in r.json()["error"]["blocked_by"]}
+
+
+def test_mandatory_skill_enforced_at_assignment_with_audited_admin_override(ops, admin):
+    expert, eid = onboarded(ops, skills=[{"name": "SQL", "evidence": "SQL warehouses"}])
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Rust audit", "mandatory_skills": ["Rust"]})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
+    assert r.status_code == 409 and codes(r) == {"missing_mandatory_skill"}
+    assert r.json()["error"]["blocked_by"][0]["overridable"] is True
+    shown = ops.ok("GET", f"/api/v1/ops/projects/{p['id']}")["memberships"][0]["blockers"]
+    assert [b["code"] for b in shown] == ["missing_mandatory_skill"]
+
+    override = {"override": {"reason": "Client confirmed Rust is learnable on the job", "codes": ["missing_mandatory_skill"]}}
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign", json=override)
+    assert r.status_code == 403 and r.json()["error"]["code"] == "override_forbidden"  # plain ops can't override
+    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign", json={"override": {"reason": "ok", "codes": ["missing_mandatory_skill"]}})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "reason_required"
+    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign", json={"override": {"reason": "A long enough reason", "codes": ["other"]}})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "override_mismatch"
+
+    done = admin.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign", json=override)
+    assert done["status"] == "assigned"
+    assert done["eligibility_override"]["codes"] == ["missing_mandatory_skill"]
+    assert done["eligibility_override"]["reason"] == "Client confirmed Rust is learnable on the job"
+    timeline = ops.ok("GET", f"/api/v1/ops/experts/{eid}")["timeline"]
+    assert any(e["action"] == "eligibility_override" and "Rust" in (e["reason"] or "") for e in timeline)
+
+
+def test_non_eligibility_blockers_cannot_be_overridden(ops, admin):
+    expert = make_expert("new@test.dev", "New Person")
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body(name="New Person"))
+    eid = expert.ok("GET", "/api/v1/auth/me")["expert_id"]
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Needs onboarding"})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    r = admin.post(f"/api/v1/ops/memberships/{m['id']}/assign",
+                   json={"override": {"reason": "Trying to skip onboarding", "codes": ["offer_not_accepted"]}})
+    assert r.status_code == 409 and "offer_not_accepted" in codes(r)
+
+
+def test_eligibility_rechecked_against_current_profile(ops):
+    expert, eid = onboarded(ops)
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Python work", "mandatory_skills": ["Python"]})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    # Eligible at invite time; the expert then edits their profile and drops the skill.
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body(name="Grace Hopper", skills=[{"name": "SQL", "evidence": "SQL warehouses"}]))
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
+    assert r.status_code == 409 and codes(r) == {"missing_mandatory_skill"}
+
+
+def test_unknown_experience_is_not_treated_as_eligible(ops):
+    expert, eid = onboarded(ops, years_experience=None)
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Senior review", "min_years_experience": 5})
+    drain()
+    row = next(r for r in ops.ok("GET", f"/api/v1/ops/projects/{p['id']}/matches")["results"] if r["expert_id"] == eid)
+    assert row["eligibility"] == "unknown" and row["eligible"] is False
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
+    assert r.status_code == 409 and codes(r) == {"experience_unverified"}
+
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body(name="Grace Hopper", years_experience=3))
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
+    assert codes(r) == {"insufficient_experience"}
+
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body(name="Grace Hopper", years_experience=6))
+    assert ops.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign")["status"] == "assigned"
+
+
+def test_ranking_orders_eligible_then_unknown_then_ineligible(ops):
+    for i, (name, years, skills) in enumerate([
+        ("Ineligible Ian", 9, [{"name": "SQL", "evidence": "SQL warehouses"}]),
+        ("Unknown Uma", None, None),
+        ("Eligible Eve", 9, None),
+    ]):
+        e = make_expert(f"r{i}@test.dev", name)
+        extra = {"years_experience": years, "phone": f"+1 555 010 00{i}"}
+        if skills:
+            extra["skills"] = skills
+        e.ok("PUT", "/api/v1/me/profile", json=profile_body(name=name, **extra))
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Ordering", "mandatory_skills": ["Python"], "min_years_experience": 5})
+    drain()
+    res = ops.ok("GET", f"/api/v1/ops/projects/{p['id']}/matches")["results"]
+    assert [(r["name"], r["eligibility"]) for r in res] == [
+        ("Eligible Eve", "eligible"), ("Unknown Uma", "unknown"), ("Ineligible Ian", "ineligible")]
+
+
+def test_expired_assessment_blocks_assignment_and_can_be_retaken(ops):
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json=QUIZ)
+    expert, eid = onboarded(ops)
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Tested project", "assessment_version_ids": [quiz["latest"]["id"]]})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    step = expert.ok("GET", "/api/v1/me/projects")[0]["steps"][0]
+    assert answer_quiz(expert, step["requirement_id"])["status"] == "passed"
+    ready = ops.ok("GET", f"/api/v1/ops/projects/{p['id']}")["memberships"][0]
+    assert ready["status"] == "ready" and ready["blockers"] == []
+
+    clock.set_now(clock.now() + timedelta(days=400))  # past the 365-day validity
+    for client, email in ((ops, "ops@test.dev"), (expert, "grace@test.dev")):  # sessions expired too
+        client.ok("POST", "/api/v1/auth/login", json={"email": email, "password": "password123"})
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
+    assert r.status_code == 409 and codes(r) == {"project_test_expired"}
+    assert ops.ok("GET", f"/api/v1/ops/projects/{p['id']}")["memberships"][0]["steps"][0]["status"] == "expired"
+
+    # The expert can retake the expired step (one attempt left), and assignment then succeeds.
+    assert answer_quiz(expert, step["requirement_id"])["status"] == "passed"
+    assert ops.ok("POST", f"/api/v1/ops/memberships/{m['id']}/assign")["status"] == "assigned"
+
+
+def test_terms_acceptance_checked_on_the_terms_not_the_status(ops):
+    expert, eid = onboarded(ops)
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json={"name": "Terms check"})
+    m = invite_and_accept(ops, expert, eid, p["id"])
+    with SessionLocal() as db:  # e.g. a data fix or a future terms revision left the current terms unaccepted
+        mem = db.scalar(select(ProjectMembership).where(ProjectMembership.id == m["id"]))
+        assert mem.status == "ready"
+        mem.current_terms.accepted_at = None
+        db.commit()
+    r = ops.post(f"/api/v1/ops/memberships/{m['id']}/assign")
+    assert r.status_code == 409 and codes(r) == {"terms_not_accepted"}
+
+
+@pytest.mark.parametrize("quote, ok", [
+    ("Built Python data pipelines", True),
+    ("built   python data-pipelines", True),  # whitespace/punctuation/case differences are tolerated
+    ("Built Python data pipelines and led a team of forty engineers at Google", False),  # true prefix, invented tail
+    ("", False),
+    ("Kubernetes", False),
+])
+def test_evidence_must_match_the_whole_quote(quote, ok):
+    cv = _norm("Ada Lovelace\nSenior Data Engineer\nBuilt Python data pipelines and SQL warehouses.")
+    assert evidence_supported(quote, cv) is ok
+
+
+def test_stale_project_and_profile_embeddings_are_not_used(ops, monkeypatch):
+    e = make_expert("emb@test.dev", "Emma Bedding")
+    e.ok("PUT", "/api/v1/me/profile", json=profile_body(name="Emma Bedding"))
+    eid = e.ok("GET", "/api/v1/auth/me")["expert_id"]
+    body = {"name": "Data pipelines", "description": "Python data pipelines and SQL warehouses"}
+    p = ops.ok("POST", "/api/v1/ops/projects", 201, json=body)  # no domains: the domain feature is semantic only
+
+    def row():
+        res = ops.ok("GET", f"/api/v1/ops/projects/{p['id']}/matches")
+        return res, next(r for r in res["results"] if r["expert_id"] == eid)
+
+    res, r = row()
+    assert res["embedding_current"] is False and r["features"]["domain"] is None  # not embedded yet
+    drain()
+    res, r = row()
+    assert res["embedding_current"] is True and r["features"]["domain"] is not None
+
+    # Project text changes: its vector no longer describes it until the worker recomputes it.
+    ops.ok("PUT", f"/api/v1/ops/projects/{p['id']}", json={**body, "description": "Clinical medicine review"})
+    res, r = row()
+    assert res["embedding_current"] is False and r["features"]["domain"] is None
+    drain()
+    assert row()[0]["embedding_current"] is True
+
+    # Profile changes: the expert's old vector is ignored until re-embedded.
+    e.ok("PUT", "/api/v1/me/profile", json=profile_body(name="Emma Bedding", headline="Clinical reviewer"))
+    assert row()[1]["features"]["domain"] is None
+    drain()
+    assert row()[1]["features"]["domain"] is not None
+
+    # A different configured embedding space: nothing from the old space is compared.
+    from app.integrations.ai.fixture_provider import FixtureEmbedder
+    from app.modules.intelligence import matching
+    from app.modules.projects import router
+
+    class OtherSpace(FixtureEmbedder):
+        space_id = "openrouter:some/other-model:1024"
+
+    monkeypatch.setattr(matching, "get_embedder", lambda: OtherSpace())
+    monkeypatch.setattr(router, "get_embedder", lambda: OtherSpace())
+    res, r = row()
+    assert res["embedding_current"] is False and res["embedding_space"] == OtherSpace.space_id
+    assert r["features"]["domain"] is None
+
+
+def test_profile_can_be_resaved_with_the_same_domains(expert):
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    again = expert.ok("PUT", "/api/v1/me/profile", json=profile_body(summary="Updated summary"))
+    assert again["profile_version"] == 2 and [d["name"] for d in again["domains"]] == ["Software engineering"]

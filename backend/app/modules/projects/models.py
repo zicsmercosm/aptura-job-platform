@@ -34,6 +34,8 @@ class Project(IdMixin, TimestampMixin, Base):
     end_date: Mapped[date | None] = mapped_column(Date)
     embedding_model: Mapped[str | None] = mapped_column(String(120))
     embedding: Mapped[list[float] | None] = mapped_column(Vector(EMBEDDING_DIM))
+    # sha256 of project_text() when the embedding was computed; a mismatch means the vector is stale.
+    embedding_content_hash: Mapped[str | None] = mapped_column(String(64))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
     client: Mapped[Client | None] = relationship(lazy="joined")
@@ -75,6 +77,8 @@ class ProjectMembership(IdMixin, TimestampMixin, Base):
     end_reason: Mapped[str | None] = mapped_column(Text)
     ops_rating: Mapped[int | None] = mapped_column(Integer)  # 1-5 on completion, optional
     match_snapshot: Mapped[dict | None] = mapped_column(JSONB)
+    # Set only when an authorised user assigned despite eligibility blockers: {codes, reason, by, at}.
+    eligibility_override: Mapped[dict | None] = mapped_column(JSONB)
 
     project: Mapped[Project] = relationship(lazy="joined")
     terms: Mapped[list["EngagementTerms"]] = relationship(

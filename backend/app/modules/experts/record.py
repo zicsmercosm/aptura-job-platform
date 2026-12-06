@@ -43,7 +43,7 @@ def expert_record(db: Session, expert_id: uuid.UUID) -> dict:
         "profile": service.to_profile_out(db, e, include_analysis=True).model_dump(mode="json"),
         "readiness": {
             "ready": r.ready, "offer": r.offer, "offer_id": str(r.offer_id) if r.offer_id else None, "identity": r.identity,
-            "identity_reason": r.identity_reason, "msa": r.msa, "blockers": [b.__dict__ for b in r.blockers],
+            "identity_reason": r.identity_reason, "msa": r.msa, "blockers": [{"code": b.code, "message": b.message} for b in r.blockers],
         },
         "applications": [
             {"id": str(a.id), "job_id": str(a.job_id), "job_title": a.job.title, "job_type": a.job.job_type, "status": a.status,

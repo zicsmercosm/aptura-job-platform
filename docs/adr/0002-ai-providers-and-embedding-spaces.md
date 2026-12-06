@@ -1,0 +1,45 @@
+# ADR 0002: Independent LLM and embedding providers, with isolated embedding spaces
+
+- Status: accepted (Phase 2, December 2026)
+
+## Context
+
+The trial has an OpenRouter budget for live testing; production is expected to run on Amazon Bedrock in the client's
+AWS account; offline demos and tests need deterministic output with no network. The CV pipeline uses an LLM (structured
+extraction, rubric grading) and an embedding model (semantic similarity in ranking), which have different cost, latency
+and data-residency trade-offs.
+
+## Decision
+
+- Two interfaces, configured separately: `LLM_PROVIDER` and `EMBEDDING_PROVIDER`, each `fixture`, `openrouter` or
+  `bedrock`. `AI_PROVIDER` remains as the older single switch and fills whichever is unset.
+- Model ids are per provider and validated at startup. An OpenRouter id must look like `vendor/model`; a Bedrock id must
+  not contain `/`. A Bedrock id is never reused with OpenRouter or the reverse.
+- Defaults, verified against OpenRouter's live model lists on 2026-12-06:
+  - LLM: `anthropic/claude-haiku-5.5` (lists `structured_outputs`; $0.10 / $0.50 per million input / output tokens)
+  - Embeddings: `amazon/titan-embed-text-v2` (1024-d, $0.02 per million tokens), the same model family as Bedrock's
+    `amazon.titan-embed-text-v2:0`, so production retrieval behaves like the trial.
+- No fallback between providers. A failure raises a typed error (`AIConfigError`, `AITransientError`,
+  `AIOutputError`); the worker records it and retries the event with backoff, and the failure stays visible.
+  On OpenRouter, `provider.allow_fallbacks` is off by default and `provider.require_parameters` is on, so a request
+  only goes to an upstream host that supports structured outputs. `data_collection: deny` excludes hosts that retain prompts.
+- Structured output: OpenRouter requests use `response_format: json_schema` with `strict: true` and a schema derived
+  from the Pydantic model (objects closed, all properties required, unsupported keywords dropped). The response is
+  always re-validated with Pydantic before anything is stored, and evidence quotes are checked against the CV.
+- Bounded calls: 60 s read timeout, 10 s connect timeout, 2 retries (timeouts, 408, 429, 5xx; `Retry-After` honoured
+  up to 30 s). 401/402/403/404 fail at once.
+- Usage: each result carries prompt/completion tokens, the cost OpenRouter reports, latency, attempts and the upstream
+  host. Stored on `cv_extractions.usage` and on each graded answer's breakdown (ops-only).
+- Embedding spaces: every vector is stored with a space id `provider:model:dimensions` (fixture: `fixture-lexical-v1`).
+  Matching only compares vectors from the configured space, and only when they are current (project vector computed
+  from the current project text, expert vector from the current profile version and content). Changing the embedding
+  provider or model therefore never mixes spaces; run `python -m app.tools.reembed` to fill the new space. Old vectors
+  stay in their own space until deleted.
+- Credentials: `OPENROUTER_API_KEY` from the environment only (Compose passes it to `api` and `worker`, never `web`).
+  It is held as a `SecretStr`, never logged, and configuration errors are raised in a way that does not echo it.
+
+## Consequences
+
+- Trial inference goes through OpenRouter to whichever upstream host serves the model (e.g. Anthropic or Bedrock), which
+  is a different data path from production Bedrock in the client account. Synthetic CVs only during the trial.
+- The vector column is fixed at 1024 dimensions; a model with another size needs a migration.

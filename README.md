@@ -3,7 +3,7 @@
 One backend, two front doors: an **expert portal** (browse jobs, apply with a CV, take assessments, onboard, see projects)
 and an **ops back-office** (publish jobs, review applicants and assessments, onboard, rank and staff experts, keep each
 expert's full history). Built for the two-day work trial; the full design is in [docs/architecture.md](docs/architecture.md)
-and the as-built summary is in [docs/ARCHITECTURE_NOTE.md](docs/ARCHITECTURE_NOTE.md).
+and the as-built summary is in [docs/ARCHITECTURE_NOTE.md](docs/ARCHITECTURE_NOTE.md). Decisions are recorded in [docs/adr](docs/adr).
 
 ## Quick start (Docker, no AWS account needed)
 
@@ -14,9 +14,12 @@ docker compose up --build     # first build takes a few minutes
 
 Open **http://localhost:3000**. The API container migrates and seeds demo data on first start (safe to repeat).
 
+MinIO no longer publishes `minio/minio` or `minio/mc` to Docker Hub or Quay, so Compose uses Chainguard's MinIO image
+(`cgr.dev/chainguard/minio`), which includes `mc`. If port 5432 is taken on your machine, set `POSTGRES_HOST_PORT` in `.env`.
+
 | | |
 |---|---|
-| Ops | `ops@aptura.dev` / `demo1234` |
+| Ops (also admin: can override eligibility blockers with a reason) | `ops@aptura.dev` / `demo1234` |
 | Expert (fully onboarded, with history) | `maya.chen@example.com` / `demo1234` |
 | Any other seeded expert | `<first>.<last>@example.com` / `demo1234` (e.g. `tom.becker@example.com`) |
 | API docs | http://localhost:8000/docs |
@@ -72,6 +75,10 @@ cd ../apps/web && npm ci && npm run dev           # http://localhost:3000
    per-feature bars and plain reasons. Mandatory skills and minimum years are filters, not points. Invite Alex.
 7. **Expert**: *Projects* → accept terms. The Atlas project test is the same Python quiz version, so the earlier pass carries over.
    **Ops**: *Team → Assign*. Try assigning someone who isn't ready to see the exact blockers (HTTP 409 with `blocked_by`).
+   Assignment re-checks everything against current data: accepted terms, project tests still passed and not expired,
+   mandatory skills and minimum years on the current profile, onboarding and capacity. Missing skills or too little /
+   unrecorded experience can be overridden by an admin with a written reason; the override is stored on the
+   membership and in the expert's timeline. Nothing else can be overridden.
 8. **Re-apply**: sign in as Maya. *Python Code Reviewer: Project Atlas* shows her quiz as already done: **Apply in one click**.
 9. **History**: *Talent pool → Carlos Mendez*: removed from Atlas with a reason, still in the pool with his full timeline.
    *Jon Smyth* is flagged as a possible duplicate of *John Smyth* (same CV, similar email).
@@ -89,28 +96,54 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
 ```
 
 - **API tests** cover the full journey, RBAC, CSRF, attempt limits and auto-reject, duplicate applications, version-scoped carry-over,
-  capacity, removal keeping history, and duplicate-account signals.
-- **Playwright** runs a new expert and ops in separate browser contexts from registration to assignment.
-- **Extraction eval** scores the configured AI provider against hand-labelled gold for 17 synthetic CVs: skill precision/recall/F1,
-  domain recall, years, and the share of evidence quotes that really appear in the CV. In fixture mode it only checks the harness
-  (1.0 by construction); run it with `AI_PROVIDER=bedrock` to measure the live model.
+  capacity, removal keeping history, duplicate-account signals, assignment-time eligibility (mandatory skills, unknown vs
+  insufficient experience, admin-only audited overrides), expired qualifications and retakes, terms acceptance, full-quote
+  evidence checks, stale-embedding exclusion, and the OpenRouter client (mocked HTTP: strict schema, retries, timeouts,
+  error mapping, usage, no key leakage) and configuration validation.
+- **Playwright** runs a new expert and ops in separate browser contexts from registration to assignment, plus the admin
+  eligibility-override flow.
+- **Extraction eval** scores the configured LLM against hand-labelled gold for 17 synthetic CVs: skill precision/recall/F1,
+  domain precision/recall, years, evidence-support rate, structured-output validity, latency, tokens, reported cost, and
+  failure examples. In fixture mode it only checks the harness (1.0 by construction). Live results are in
+  [docs/evals](docs/evals) once run; see below.
 
-## Live AI (Amazon Bedrock)
+## Live AI
 
-Default is `AI_PROVIDER=fixture`: no network, and every AI-derived item is labelled *Demo AI (fixture)*. To use real models,
-set in `.env`:
+Default is fixture mode: no network, and every AI-derived item is labelled *Demo AI (fixture)*. The LLM and the
+embedding model are configured separately (`LLM_PROVIDER`, `EMBEDDING_PROVIDER`: `fixture`, `openrouter` or `bedrock`);
+see [ADR 0002](docs/adr/0002-ai-providers-and-embedding-spaces.md) and `.env.example`.
+
+**OpenRouter (live trial).** Put the key in `.env` (git-ignored), never in code or chat:
 
 ```bash
-AI_PROVIDER=bedrock
-AWS_REGION=eu-west-2
-# an identity with bedrock:InvokeModel only; MinIO and ElasticMQ use their own local keys
-AWS_ACCESS_KEY_ID=...
-AWS_SECRET_ACCESS_KEY=...
+LLM_PROVIDER=openrouter
+OPENROUTER_API_KEY=sk-or-...
+# optional: EMBEDDING_PROVIDER=openrouter  (then run the re-embed command below)
 ```
 
-CV parsing and written-answer grading use Claude Haiku 5.5 (`eu.anthropic.claude-haiku-5-5`, EU cross-region profile) through the
-Converse API with a strict tool schema; embeddings use Titan Text Embeddings V2 (1024-d). Outputs are validated with Pydantic,
-evidence quotes are checked against the CV text, and failures are visible and retryable rather than silently skipped.
+Defaults: `anthropic/claude-haiku-5.5` for extraction and grading (strict JSON-schema structured output) and
+`amazon/titan-embed-text-v2` (1024-d) for embeddings, both checked against OpenRouter's model lists on 2026-12-06.
+Calls have bounded timeouts and retries, no fallback to another provider, and record tokens, cost and latency.
+
+**Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
+the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.
+Not smoke-tested from the build environment (no AWS account there).
+
+**Changing the embedding provider or model** starts a new similarity space; vectors from different models are never
+compared. Fill the new space with:
+
+```bash
+docker compose run --rm api python -m app.tools.reembed     # queues every profile and project; the worker embeds them
+```
+
+Until then, ranking leaves semantic similarity out (the matches screen says so) rather than mixing spaces.
+
+**Running the extraction eval live:**
+
+```bash
+docker compose run --rm -e LLM_PROVIDER=openrouter api python -m evals.cv_extraction
+```
+
 AI grades are suggestions; a person makes the decision when the rubric or the assessment says so.
 
 ## Project layout
@@ -125,13 +158,16 @@ docker-compose.yml  Postgres+pgvector, MinIO, ElasticMQ, api, worker, web
 
 ## What's cut and known limitations
 
-- **Not built (P1/P2 in the design):** weekly availability prompts, PM workspace and scoped reviewer grants, 90-day profile refresh,
-  page-aware AI support assistant, recorded AI interview, time tracking and payouts. They are not shown in the UI.
+- **Not built yet (ordered backlog, one PR each):** AI interviewer and page-aware support assistant (PR 3), weekly availability and
+  staffing requests (PR 4), task-platform integration through a mocked provider (PR 5), then CV refresh and payment policies.
+  PM workspace, reviewer dashboards, time tracking and payouts are out of the trial scope. None of these are shown in the UI.
 - **Identity checks are manual** (ops views the document); no KYC provider. E-signature is a typed-name signature with consent,
   version and hash recorded, not a qualified e-signature provider.
 - **Email/SES is not wired**; notifications are in-app (bell) only.
 - **Bedrock path** is implemented but was not smoke-tested from the build sandbox (no AWS credentials there). The S3 and SQS adapters
   were tested against an AWS API emulator; the Compose file uses MinIO and ElasticMQ.
+- **An expired project-test pass can only be retaken while attempts remain** on that assessment version (attempt limits
+  are per version for life). Ops can publish a new version if an expert has used them all.
 - **No infrastructure-as-code** yet; the AWS mapping is in the architecture note.
 - Cross-portal updates use short polling (4–5 s) rather than websockets.
 - Audit timestamps in seed data are all "today", since the seed runs through the live API.

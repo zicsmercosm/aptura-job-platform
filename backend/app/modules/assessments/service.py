@@ -10,7 +10,7 @@ from app.core.db import get_locked
 from app.core import clock
 from app.core.errors import DomainError, conflict, forbidden, not_found
 from app.core.state import ATTEMPT
-from app.integrations.ai import get_ai
+from app.integrations.ai import get_llm
 from app.modules.assessments.grading import QUIZ_TYPES, WRITTEN_TYPES, rubric_score, score_quiz_question, total_percent
 from app.modules.assessments.models import AssessmentAttempt, AssessmentRequirement, AssessmentVersion
 from app.modules.audit import service as audit
@@ -35,6 +35,27 @@ def valid_pass(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> Asse
         .order_by(AssessmentAttempt.final_score.desc())
         .limit(1)
     )
+
+
+def _still_valid(db: Session, req: AssessmentRequirement) -> bool:
+    attempt = db.get(AssessmentAttempt, req.satisfying_attempt_id) if req.satisfying_attempt_id else None
+    return bool(attempt and attempt.status == "passed" and attempt.valid_until and attempt.valid_until > clock.now())
+
+
+def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
+    """A step whose pass has expired goes back to pending (or to another still-valid pass), so it can be retaken."""
+    from app.modules.applications.service import refresh_application
+    from app.modules.projects.service import refresh_membership
+
+    prior = valid_pass(db, _parent_expert(db, req), req.version_id)
+    req.status = "satisfied" if prior else "pending"
+    req.satisfying_attempt_id = prior.id if prior else None
+    req.carried_over = bool(prior)
+    db.flush()
+    if req.application_id:
+        refresh_application(db, req.application_id)
+    else:
+        refresh_membership(db, req.membership_id)
 
 
 def attempts_used(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> int:
@@ -80,6 +101,8 @@ def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: 
     # Lock the expert row so two concurrent "start" clicks cannot both pass the attempt-limit check.
     db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())
     req = _owned_requirement(db, req_id, expert)
+    if req.status == "satisfied" and not _still_valid(db, req):
+        _reopen_expired(db, req)
     if req.status == "satisfied":
         raise conflict("already_satisfied", "You have already passed this step")
     version = req.version
@@ -160,7 +183,7 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
         passed = attempt.auto_score >= attempt.version.passing_score
         _decide(db, attempt, "passed" if passed else "failed", attempt.auto_score, None, None)
     elif attempt.status == "auto_graded":
-        notify_ops(db, "attempt_review", "Assessment ready for review", attempt.version.definition.name, f"/ops/reviews")
+        notify_ops(db, "attempt_review", "Assessment ready for review", attempt.version.definition.name, "/ops/reviews")
     return attempt
 
 
@@ -169,7 +192,7 @@ def grade_attempt(db: Session, attempt_id: str) -> None:
     attempt = get_locked(db, AssessmentAttempt, attempt_id)
     if attempt is None or attempt.status not in ("grading", "grading_failed"):
         return
-    ai = get_ai()
+    ai = get_llm()
     questions = {q["id"]: q for q in attempt.version.questions}
     breakdown = []
     needs_human = False
@@ -192,7 +215,7 @@ def grade_attempt(db: Session, attempt_id: str) -> None:
         criteria = [c.model_dump() for c in result.output.criteria]
         pct = rubric_score(q.get("rubric", []), criteria)
         breakdown.append({**item, "earned": round(item["points"] * pct / 100, 2), "percent": pct,
-                          "criteria": criteria, "feedback": result.output.feedback})
+                          "criteria": criteria, "feedback": result.output.feedback, "usage": result.usage})
     attempt.breakdown = breakdown
     attempt.grading_model = model_id
     if needs_human:
