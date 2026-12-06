@@ -20,15 +20,32 @@ from app.workers.handlers import HANDLERS
 
 log = logging.getLogger("worker")
 MAX_ATTEMPTS = 5
-STALE_AFTER = timedelta(minutes=30)  # a dispatched event not processed by then is assumed lost and re-queued
+# A dispatched event whose lease is older than this is assumed lost (queue restart, worker killed mid-handler).
+# The lease starts when a handler begins, not when a batch is claimed, so it bounds one handler run.
+STALE_AFTER = timedelta(minutes=30)
+
+
+def _start_lease(event_id: uuid.UUID) -> bool:
+    """Take ownership of one delivery: only an event still 'dispatched' and not yet processed may run.
+    Refreshing available_at restarts the stale clock, so a long batch is never reclaimed mid-way."""
+    with SessionLocal() as db:
+        ev = get_locked(db, OutboxEvent, event_id)
+        if ev is None:
+            log.warning("ignoring delivery %s with no outbox row (e.g. after a reset)", event_id)
+            return False
+        if ev.status != "dispatched" or db.get(ProcessedEvent, event_id):
+            log.info("skipping delivery %s: event is %s", event_id, ev.status)
+            return False
+        ev.available_at = clock.now()
+        db.commit()
+        return True
 
 
 def _process(event_id: uuid.UUID, topic: str, payload: dict) -> None:
+    if not _start_lease(event_id):
+        return
     with SessionLocal() as db:
         if db.get(ProcessedEvent, event_id):
-            return
-        if db.get(OutboxEvent, event_id) is None:
-            log.warning("ignoring delivery %s with no outbox row (e.g. after a reset)", event_id)
             return
         HANDLERS[topic](db, payload)
         db.add(ProcessedEvent(event_id=event_id))
@@ -43,18 +60,23 @@ def _record_failure(event_id: uuid.UUID, error: str) -> None:
         ev = get_locked(db, OutboxEvent, event_id)
         if ev is None:
             return
-        # Checked under the row lock: if another delivery of this event already succeeded, leave it alone.
-        if db.get(ProcessedEvent, event_id):
+        # Checked under the row lock: only the delivery that still owns the attempt records its failure. If another
+        # delivery already succeeded, or stale recovery already took the event back (and charged the attempt), skip.
+        if ev.status != "dispatched" or db.get(ProcessedEvent, event_id):
             return
-        ev.attempts += 1
-        ev.last_error = error[-2000:]
-        if ev.attempts >= MAX_ATTEMPTS:
-            ev.status = "failed"  # dead-lettered: visible on the ops dashboard
-            _mark_domain_failure(db, ev)
-        else:
-            ev.status = "pending"
-            ev.available_at = clock.now() + timedelta(seconds=5 * 2 ** ev.attempts)
+        _charge_attempt(db, ev, error)
         db.commit()
+
+
+def _charge_attempt(db, ev: OutboxEvent, error: str) -> None:
+    ev.attempts += 1
+    ev.last_error = error[-2000:]
+    if ev.attempts >= MAX_ATTEMPTS:
+        ev.status = "failed"  # dead-lettered: visible on the ops dashboard
+        _mark_domain_failure(db, ev)
+    else:
+        ev.status = "pending"
+        ev.available_at = clock.now() + timedelta(seconds=5 * 2 ** ev.attempts)
 
 
 def _mark_domain_failure(db, ev: OutboxEvent) -> None:
@@ -111,18 +133,19 @@ def dispatch_to_sqs_once(batch: int = 50) -> int:
 
 def requeue_stale_once() -> int:
     """Recover events whose delivery was lost (queue restart, worker crash mid-handler).
-    Safe because processing is idempotent: the processed_events marker makes a duplicate a no-op."""
+    Each recovery charges an attempt, so a job that keeps killing its worker still ends in 'failed' after
+    MAX_ATTEMPTS instead of looping. A late duplicate is harmless: the processed_events marker makes it a no-op."""
     with SessionLocal() as db:
         rows = db.scalars(
             select(OutboxEvent).where(OutboxEvent.status == "dispatched", OutboxEvent.available_at <= clock.now() - STALE_AFTER)
             .with_for_update(skip_locked=True)
         ).all()
         for e in rows:
-            done = db.get(ProcessedEvent, e.id)
-            e.status = "done" if done else "pending"
-            if not done:
-                e.available_at = clock.now()
-                log.warning("re-queueing stale event %s (%s)", e.id, e.topic)
+            if db.get(ProcessedEvent, e.id):
+                e.status = "done"
+                continue
+            log.warning("recovering stale event %s (%s), attempt %d", e.id, e.topic, e.attempts + 1)
+            _charge_attempt(db, e, f"No result within {STALE_AFTER} of dispatch; delivery presumed lost.")
         db.commit()
         return len(rows)
 

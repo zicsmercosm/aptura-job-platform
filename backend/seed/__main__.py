@@ -234,6 +234,9 @@ def seed() -> None:
         return
     if state == "partial":
         raise SystemExit("A previous demo seed did not finish. Run `python -m seed --reset` (with SEED_DEMO=1) to rebuild.")
+    # Never add the publicly documented demo accounts to a database that already holds other data.
+    if not database_is_empty():
+        raise SystemExit("Refusing to seed: this database already holds data the demo seed did not create.")
     pools = base_data()
     ops = Client()
     ops.post("/auth/login", {"email": OPS_EMAIL, "password": PASSWORD})
@@ -425,7 +428,9 @@ def clear_files_and_queue() -> None:
                 res = storage.client.delete_objects(Bucket=storage.bucket, Delete={"Objects": keys, "Quiet": True})
                 if res.get("Errors"):
                     raise SystemExit(f"Could not delete {len(res['Errors'])} stored object(s), e.g. {res['Errors'][0]}; reset stopped.")
-    if s.queue_backend == "sqs" and s.sqs_queue_url:
+    # Keyed to the configured broker, not the current worker mode: queues written in SQS mode keep their
+    # backlog even if the stack has since been switched to QUEUE_BACKEND=db.
+    if s.sqs_queue_url or s.sqs_dlq_url:
         import boto3
 
         creds = {"aws_access_key_id": s.sqs_access_key_id, "aws_secret_access_key": s.sqs_secret_access_key} if s.sqs_access_key_id else {}
@@ -434,15 +439,19 @@ def clear_files_and_queue() -> None:
             _drain_queue(sqs, url)
 
 
-def assert_demo_target() -> None:
-    """Reset is destructive: only allow it on an empty database or one this seeder created."""
+def database_is_empty() -> bool:
     tables = [t for t in inspect(engine).get_table_names() if t != "alembic_version"]
     with engine.connect() as conn:
-        if "users" in tables and conn.execute(select(User.id).where(User.email == OPS_EMAIL)).first():
+        return all(conn.execute(text(f'SELECT NOT EXISTS (SELECT 1 FROM "{t}")')).scalar() for t in tables)
+
+
+def assert_demo_target() -> None:
+    """Reset is destructive: only allow it on an empty database or one this seeder created."""
+    with engine.connect() as conn:
+        if "users" in inspect(conn).get_table_names() and conn.execute(select(User.id).where(User.email == OPS_EMAIL)).first():
             return  # created by this seed (complete or partial: the demo ops user is committed first)
-        if all(conn.execute(text(f'SELECT NOT EXISTS (SELECT 1 FROM "{t}")')).scalar() for t in tables):
-            return  # no data at all
-    raise SystemExit("Refusing to reset: this database holds data the demo seed did not create.")
+    if not database_is_empty():
+        raise SystemExit("Refusing to reset: this database holds data the demo seed did not create.")
 
 
 def reset() -> None:

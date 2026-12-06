@@ -1,6 +1,7 @@
 """Application settings, read from environment variables (see .env.example)."""
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -46,6 +47,15 @@ class Settings(BaseSettings):
 
     operational_timezone: str = "Europe/London"
     max_upload_mb: int = 10
+
+    @model_validator(mode="after")
+    def _encryption_only_off_locally(self) -> "Settings":
+        # Turning off explicit SSE is a local-MinIO convenience; refuse it anywhere else so a copied demo
+        # setting can't silently send CVs and identity documents to a real bucket unencrypted.
+        if self.storage_backend == "s3" and not self.s3_server_side_encryption:
+            if self.environment != "local" or not self.s3_endpoint_url:
+                raise ValueError("S3_SERVER_SIDE_ENCRYPTION may only be empty with ENVIRONMENT=local and an S3_ENDPOINT_URL (MinIO).")
+        return self
 
 
 @lru_cache

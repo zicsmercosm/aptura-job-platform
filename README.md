@@ -39,7 +39,7 @@ on the half-reset data.
 For a clean slate including volumes: `docker compose down -v && docker compose up --build`.
 
 Demo accounts are only created when `SEED_DEMO=1` and `ENVIRONMENT=local` are both set explicitly (Compose sets them for
-the `api` service); the image's default command never seeds otherwise, and `--reset` refuses any database it didn't create. All host ports bind to `127.0.0.1`.
+the `api` service); the image's default command never seeds otherwise. Seeding only writes to an empty database, and `--reset` refuses any database it didn't create. All host ports bind to `127.0.0.1`.
 
 ### Without Docker
 

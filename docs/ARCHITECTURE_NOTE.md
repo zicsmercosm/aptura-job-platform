@@ -33,7 +33,7 @@ flowchart LR
 **Background work** (CV parsing, embeddings, written-answer grading, project re-indexing) always starts with a row in
 `outbox_events`, written in the same transaction as the change that caused it. The worker either claims rows directly
 (`QUEUE_BACKEND=db`, `FOR UPDATE SKIP LOCKED`) or a dispatcher publishes them to SQS and a consumer processes them
-(`QUEUE_BACKEND=sqs`). Each event's effects and its `processed_events` marker commit together, so redelivery is harmless.
+(`QUEUE_BACKEND=sqs`). Each event's effects and its `processed_events` marker commit together, so redelivery is harmless. A handler takes a lease on its event when it starts; an event whose lease is 30 minutes old is recovered and charged an attempt, so a job that keeps killing its worker still ends as failed after five tries. Recovery can occasionally run a handler twice (for example a slow SQS backlog), which costs a duplicate AI call but never a duplicate commit.
 After 5 failed attempts the event is dead-lettered and the domain object (the CV or the attempt) is marked failed, which shows
 on the ops dashboard with a retry button.
 
