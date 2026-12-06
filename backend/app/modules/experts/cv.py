@@ -2,14 +2,16 @@
 import hashlib
 import io
 import re
+from datetime import date
 
 import docx
 import pymupdf
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.errors import DomainError
-from app.integrations.ai import get_ai
+from app.integrations.ai import get_embedder, get_llm
 from app.integrations.storage import get_storage
 from app.modules.experts.models import CvExtraction, ExpertDocument, ExpertEmbedding, ExpertProfile, Skill
 
@@ -45,10 +47,12 @@ def _norm(s: str) -> str:
 
 
 def evidence_supported(evidence: str, text_norm: str) -> bool:
+    """True only if the whole quote, normalised the same way as the CV text, appears in the CV.
+
+    Normalisation (lower case, punctuation and whitespace collapsed) absorbs PDF line breaks and hyphenation
+    differences, but a quote whose opening matches and whose remainder was invented is rejected."""
     ev = _norm(evidence)
-    if not ev:
-        return False
-    return ev in text_norm or ev[:40] in text_norm
+    return bool(ev) and ev in text_norm
 
 
 def keyword_extract(db: Session, text: str) -> dict:
@@ -77,6 +81,63 @@ def normalise_skill(db: Session, name: str) -> Skill:
     return s
 
 
+_YM = re.compile(r"^\s*(\d{4})(?:-(\d{1,2}))?\s*$")
+
+
+def _month_index(value: str | None, today: date, end: bool) -> int | None:
+    if value is None:
+        return None
+    if value.strip().lower() in {"present", "current", "now", "today"}:
+        return today.year * 12 + today.month - 1 if end else None
+    m = _YM.match(value)
+    if not m:
+        return None
+    month = int(m.group(2)) if m.group(2) else 1
+    if not 1 <= month <= 12:
+        return None
+    return int(m.group(1)) * 12 + month - 1
+
+
+def years_from_employment(employment: list[dict], today: date | None = None) -> int | None:
+    """Whole years covered by the extracted employment dates, overlaps merged. None if any role's dates are unusable,
+    so a partial history never produces a confident-looking number. Year-only dates count from January."""
+    today = today or clock.now().date()
+    now = today.year * 12 + today.month - 1
+    spans = []
+    for job in employment or []:
+        start, end = _month_index(job.get("start"), today, False), _month_index(job.get("end"), today, True)
+        if start is None or end is None or end < start:
+            return None
+        if start > now:  # a role that has not started yet adds no experience
+            continue
+        spans.append((start, min(end, now)))  # never count time after the reference date
+    if not spans:
+        return None
+    total, cur_s, cur_e = 0, None, None
+    for s_, e_ in sorted(spans):
+        if cur_e is None or s_ > cur_e:
+            total += (cur_e - cur_s) if cur_e is not None else 0
+            cur_s, cur_e = s_, e_
+        else:
+            cur_e = max(cur_e, e_)
+    total += cur_e - cur_s
+    return total // 12
+
+
+def finalize_profile(profile: dict, text_norm: str, today: date | None = None) -> dict:
+    """Post-process a model profile the same way everywhere (app and eval): drop items whose evidence is not in the
+    document, and derive years from the extracted employment dates when the model left it empty."""
+    profile = dict(profile)
+    profile["skills"] = [s for s in profile["skills"] if evidence_supported(s["evidence"], text_norm)]
+    profile["domains"] = [d for d in profile["domains"] if evidence_supported(d["evidence"], text_norm)]
+    if profile.get("years_experience") is None:
+        derived = years_from_employment(profile.get("employment") or [], today)
+        if derived is not None:
+            profile["years_experience"] = derived
+            profile["years_experience_source"] = "employment_dates"
+    return profile
+
+
 def process_cv(db: Session, document_id: str, generation: int) -> None:
     """Worker handler for 'cv.uploaded'. Idempotent per (document, generation)."""
     doc = db.get(ExpertDocument, document_id)
@@ -98,7 +159,7 @@ def process_cv(db: Session, document_id: str, generation: int) -> None:
         db.add(CvExtraction(document_id=doc.id, generation=generation, source="keyword", extracted_text=text, profile=keyword_extract(db, text)))
         return
 
-    result = get_ai().extract_cv(text)  # provider errors propagate -> retried by the worker
+    result = get_llm().extract_cv(text)  # provider errors propagate -> retried by the worker
     text_norm = _norm(text)
     if result is None:
         db.add(CvExtraction(document_id=doc.id, generation=generation, source="keyword", extracted_text=text, profile=keyword_extract(db, text)))
@@ -106,10 +167,7 @@ def process_cv(db: Session, document_id: str, generation: int) -> None:
         doc.processing_error = None
         return
 
-    profile = result.output.profile.model_dump()
-    # Drop items whose quoted evidence cannot be found in the document.
-    profile["skills"] = [s for s in profile["skills"] if evidence_supported(s["evidence"], text_norm)]
-    profile["domains"] = [d for d in profile["domains"] if evidence_supported(d["evidence"], text_norm)]
+    profile = finalize_profile(result.output.profile.model_dump(), text_norm)
     db.add(
         CvExtraction(
             document_id=doc.id,
@@ -137,21 +195,28 @@ def professional_text(profile: ExpertProfile) -> str:
     return "\n".join(p for p in parts if p)
 
 
+def content_hash(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
 def embed_profile(db: Session, expert_id: str, profile_version: int) -> None:
-    """Worker handler for 'profile.confirmed'. Stale versions never overwrite newer ones."""
+    """Worker handler for 'profile.confirmed'. Stale versions never overwrite newer ones.
+
+    Vectors are stored per embedding space (provider, model, dimensions); switching EMBEDDING_PROVIDER or
+    EMBEDDING_MODEL writes new rows in a new space instead of overwriting or mixing with the old ones."""
     profile = db.get(ExpertProfile, expert_id)
     if profile is None or profile.profile_version != profile_version:
         return
-    ai = get_ai()
+    embedder = get_embedder()
     text = professional_text(profile)
-    content_hash = hashlib.sha256(text.encode()).hexdigest()
+    digest = content_hash(text)
     row = db.scalar(
-        select(ExpertEmbedding).where(ExpertEmbedding.expert_id == profile.id, ExpertEmbedding.model_id == ai.embedding_model_id)
+        select(ExpertEmbedding).where(ExpertEmbedding.expert_id == profile.id, ExpertEmbedding.model_id == embedder.space_id)
     )
-    if row and row.content_hash == content_hash and row.profile_version >= profile_version:
+    if row and row.content_hash == digest and row.profile_version >= profile_version:
         return
-    vector = ai.embed(text)
+    vector = embedder.embed(text)
     if row is None:
-        db.add(ExpertEmbedding(expert_id=profile.id, model_id=ai.embedding_model_id, profile_version=profile_version, content_hash=content_hash, embedding=vector))
+        db.add(ExpertEmbedding(expert_id=profile.id, model_id=embedder.space_id, profile_version=profile_version, content_hash=digest, embedding=vector))
     else:
-        row.embedding, row.content_hash, row.profile_version = vector, content_hash, profile_version
+        row.embedding, row.content_hash, row.profile_version = vector, digest, profile_version

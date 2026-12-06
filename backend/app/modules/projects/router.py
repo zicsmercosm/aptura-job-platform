@@ -10,10 +10,11 @@ from app.core.errors import not_found
 from app.core.security import require_expert, require_ops
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
-from app.modules.intelligence.matching import POLICY_VERSION, WEIGHTS, rank
+from app.integrations.ai import get_embedder
+from app.modules.intelligence.matching import POLICY_VERSION, WEIGHTS, current_project_vector, rank
 from app.modules.projects import service
 from app.modules.projects.models import Project, ProjectMembership
-from app.modules.projects.schemas import EndIn, InviteIn, MembershipOut, ProjectIn, ProjectOut
+from app.modules.projects.schemas import AssignIn, EndIn, InviteIn, MembershipOut, ProjectIn, ProjectOut
 
 router = APIRouter(prefix="/api/v1", tags=["projects"])
 
@@ -61,6 +62,10 @@ def matches(project_id: uuid.UUID, min_coverage: float = 0.0, _: User = Depends(
         "policy_version": POLICY_VERSION,
         "weights": WEIGHTS,
         "embedding_model": p.embedding_model,
+        "embedding_space": get_embedder().space_id,
+        # False when the project vector is missing, from another embedding space or older than the project text:
+        # semantic similarity is then left out of the domain feature rather than computed from stale data.
+        "embedding_current": current_project_vector(p) is not None,
         "results": [
             {**{k: v for k, v in r.__dict__.items() if k != "reasons"}, "expert_id": str(r.expert_id),
              "reasons": [x.__dict__ for x in r.reasons]}
@@ -80,8 +85,8 @@ def invite(project_id: uuid.UUID, body: InviteIn, user: User = Depends(require_o
 
 
 @router.post("/ops/memberships/{membership_id}/assign", response_model=MembershipOut)
-def assign(membership_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    m = service.assign(db, membership_id, user)
+def assign(membership_id: uuid.UUID, body: AssignIn | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    m = service.assign(db, membership_id, user, body.override if body else None)
     db.commit()
     return service.to_membership_out(db, m)
 

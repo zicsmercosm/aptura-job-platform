@@ -31,7 +31,7 @@ export function StepRow({ step, canStart = true }: { step: StepLike; canStart?: 
             <>
               {step.time_limit_minutes ? `${step.time_limit_minutes} min · ` : ""}
               {step.passing_score !== undefined ? `Pass mark ${step.passing_score}%` : ""}
-              {left !== undefined && step.status === "pending" ? ` · ${left} attempt${left === 1 ? "" : "s"} left` : ""}
+              {left !== undefined && (step.status === "pending" || step.status === "expired") ? ` · ${left} attempt${left === 1 ? "" : "s"} left` : ""}
               {score !== null && score !== undefined && ` · Score ${score}%`}
             </>
           )}
@@ -39,9 +39,9 @@ export function StepRow({ step, canStart = true }: { step: StepLike; canStart?: 
       </div>
       <div className="flex items-center gap-2">
         {waiting ? <Badge tone="warning">Being reviewed</Badge> : <StatusBadge status={step.status} />}
-        {canStart && step.status === "pending" && !waiting && (left === undefined || left > 0) && (
+        {canStart && (step.status === "pending" || step.status === "expired") && !waiting && (inProgress || left === undefined || left > 0) && (
           <Button size="sm" loading={start.isPending} onClick={() => start.mutate()}>
-            {inProgress ? "Resume" : la ? "Retake" : "Start"}
+            {inProgress ? "Resume" : la || step.status === "expired" ? "Retake" : "Start"}
           </Button>
         )}
       </div>

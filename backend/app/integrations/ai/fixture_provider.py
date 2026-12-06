@@ -23,9 +23,8 @@ def text_key(text: str) -> str:
     return hashlib.sha256(" ".join(text.lower().split()).encode()).hexdigest()
 
 
-class FixtureProvider:
+class FixtureLLM:
     name = "fixture"
-    embedding_model_id = "fixture-lexical-v1"
 
     def extract_cv(self, text: str) -> ExtractionResult | None:
         path = FIXTURE_DIR / f"{text_key(text)}.json"
@@ -41,6 +40,11 @@ class FixtureProvider:
 
     def grade_answer(self, question: str, rubric: list[dict], answer: str) -> GradeResult | None:
         return None
+
+
+class FixtureEmbedder:
+    name = "fixture"
+    space_id = "fixture-lexical-v1"  # its own space: never compared with Titan or any other model's vectors
 
     def embed(self, text: str) -> list[float]:
         vec = [0.0] * DIM

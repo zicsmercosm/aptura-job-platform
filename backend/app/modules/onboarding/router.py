@@ -70,7 +70,7 @@ def my_onboarding(user: User = Depends(require_expert), db: Session = Depends(ge
                      "provider_label": "Manual review by our operations team"},
         "msa": {"status": r.msa, "template": {"id": str(msa.id), "name": msa.name, "version": msa.version, "body": msa.body} if msa else None,
                 "consent_text": service.CONSENT_TEXT, "full_name": p.full_name},
-        "blockers": [b.__dict__ for b in r.blockers],
+        "blockers": [{"code": b.code, "message": b.message} for b in r.blockers],
     }
 
 
@@ -135,7 +135,7 @@ def onboarding_board(_: User = Depends(require_ops), db: Session = Depends(get_d
         rows.append({"expert_id": str(eid), "name": e.full_name, "headline": e.headline, "stage": stage, "ready": r.ready,
                      "offer": r.offer, "identity": r.identity, "msa": r.msa,
                      "pending_identity": {"id": str(idv.id), "document_id": str(idv.document_id), "document_type": idv.document_type} if idv else None,
-                     "blockers": [b.__dict__ for b in r.blockers]})
+                     "blockers": [{"code": b.code, "message": b.message} for b in r.blockers]})
     order = {"offer": 0, "identity": 1, "msa": 2, "ready": 3}
     rows.sort(key=lambda x: (order[x["stage"]], x["name"]))
     return rows

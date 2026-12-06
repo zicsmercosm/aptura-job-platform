@@ -128,6 +128,10 @@ def retry_cv(db: Session, doc: ExpertDocument, actor: User) -> None:
 
 
 def save_profile(db: Session, p: ExpertProfile, body: ProfileIn, actor: User) -> ExpertProfile:
+    # Take the expert row before changing anything (FOR NO KEY UPDATE), so an assignment's eligibility check, which
+    # share-locks this row, sees either the whole old profile or the whole new one, never a mix.
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == p.id).with_for_update(key_share=True))
+    db.refresh(p)
     p.full_name = body.full_name.strip()
     for field in ("phone", "country", "timezone", "headline", "summary", "years_experience", "hourly_rate_expectation", "weekly_availability_hours"):
         setattr(p, field, getattr(body, field))
@@ -147,11 +151,16 @@ def save_profile(db: Session, p: ExpertProfile, body: ProfileIn, actor: User) ->
         keep[skill.id] = row
     p.skills = list(keep.values())
 
+    # Reuse existing rows: replacing them with new objects inserts before deleting and trips the
+    # (expert_id, domain) unique constraint when a profile is re-saved with the same domain.
+    existing_domains = {d.domain: d for d in p.domains}
     domains: dict[str, ExpertDomain] = {}
     for item in body.domains:
         key = item.name.strip()
         if key.lower() not in {k.lower() for k in domains}:
-            domains[key] = ExpertDomain(domain=key, evidence=item.evidence)
+            row = existing_domains.get(key) or ExpertDomain(domain=key)
+            row.evidence = item.evidence
+            domains[key] = row
     p.domains = list(domains.values())
 
     p.profile_version += 1

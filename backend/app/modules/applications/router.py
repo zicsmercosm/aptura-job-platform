@@ -13,7 +13,7 @@ from app.core.security import require_expert, require_ops
 from app.modules.applications import service
 from app.modules.applications.models import Application
 from app.modules.assessments.models import AssessmentAttempt
-from app.modules.assessments.service import attempts_used
+from app.modules.assessments.service import _still_valid, attempts_used, valid_pass
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile, IntegritySignal
@@ -59,12 +59,16 @@ class ApplicationOut(BaseModel):
 def _steps(db: Session, app: Application, ops_view: bool = False) -> list[StepOut]:
     out = []
     for r in app.requirements:
-        latest = db.scalar(
+        status = r.status
+        if status == "satisfied" and not _still_valid(db, r) and valid_pass(db, app.expert_id, r.version_id) is None:
+            status = "expired"  # the expert can retake it from the application page; acceptance is blocked meanwhile
+        # Show the pass behind a satisfied step; otherwise the newest attempt, so a retake in progress (possibly
+        # started through a sibling step on the same version) can be resumed from here.
+        latest = db.get(AssessmentAttempt, r.satisfying_attempt_id) if r.satisfying_attempt_id and status == "satisfied" else None
+        latest = latest or db.scalar(
             select(AssessmentAttempt).where(AssessmentAttempt.expert_id == app.expert_id, AssessmentAttempt.version_id == r.version_id)
             .order_by(AssessmentAttempt.attempt_no.desc()).limit(1)
         )
-        if r.satisfying_attempt_id:
-            latest = db.get(AssessmentAttempt, r.satisfying_attempt_id)
         la = None
         if latest:
             la = {"id": str(latest.id), "status": latest.status, "attempt_no": latest.attempt_no,
@@ -73,7 +77,7 @@ def _steps(db: Session, app: Application, ops_view: bool = False) -> list[StepOu
                 la.update({"auto_score": latest.auto_score, "grading_source": latest.grading_source})
         out.append(StepOut(
             requirement_id=r.id, version_id=r.version_id, name=r.version.definition.name, kind=r.version.definition.kind,
-            status=r.status, carried_over=r.carried_over, attempts_used=attempts_used(db, app.expert_id, r.version_id),
+            status=status, carried_over=r.carried_over, attempts_used=attempts_used(db, app.expert_id, r.version_id),
             max_attempts=r.version.max_attempts, time_limit_minutes=r.version.time_limit_minutes,
             passing_score=r.version.passing_score, latest_attempt=la,
         ))

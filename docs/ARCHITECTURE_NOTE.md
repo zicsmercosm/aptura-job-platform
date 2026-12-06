@@ -1,12 +1,15 @@
 # Architecture note (as built)
 
 The full design, including the parts not built in two days, is in [architecture.md](architecture.md). This note describes what
-the repository actually contains.
+the repository actually contains. Decision records: [ADR 0001](adr/0001-keep-nextjs-as-presentation-layer.md) (Next.js stays,
+as presentation only) and [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md) (AI providers and embedding spaces).
 
 ## Shape
 
 A **modular monolith**: one FastAPI service whose domains live in `backend/app/modules/<domain>` and talk through service
 functions, one background worker sharing the same code, one Next.js app serving both portals, one Postgres database.
+Next.js is presentation only (routing, layouts, themes, UI state, API calls): it has no server actions, no route
+handlers and no database access, and its `/api/*` rewrite to FastAPI is a plain same-origin proxy. Every rule lives in FastAPI.
 For a two-day build with one team this keeps transactions simple (an application, its requirements, the audit event and the
 outbox message commit together) while the module boundaries make later extraction possible.
 
@@ -25,7 +28,8 @@ flowchart LR
   D[Dispatcher] -->|publish| Q[[Queue + DLQ]]
   PG --> D
   Q --> K[Worker]
-  K --> AI[AI provider<br/>fixture or Bedrock]
+  K --> AI[LLM provider<br/>fixture, OpenRouter or Bedrock]
+  K --> EM[Embedding provider<br/>configured separately]
   K --> PG
   K --> S3
 ```
@@ -47,7 +51,7 @@ on the ops dashboard with a retry button.
 | Postgres + pgvector | RDS for PostgreSQL 16 with the `vector` extension, Multi-AZ |
 | MinIO | S3 bucket with SSE, Block Public Access, presigned or proxied downloads |
 | ElasticMQ | SQS standard queue + DLQ (redrive after 5 receives) |
-| Fixture AI | Bedrock: Claude Haiku 5.5 (EU inference profile) for parsing and grading, Titan Embeddings V2 |
+| Fixture AI / OpenRouter (trial) | Bedrock: Claude Haiku 5.5 (EU inference profile) for parsing and grading, Titan Embeddings V2 |
 | Server-side sessions | Same, or Cognito for SSO/MFA later |
 | In-app notifications | + SES for email |
 | `.env` | Secrets Manager / SSM Parameter Store, task IAM roles instead of keys |
@@ -86,6 +90,15 @@ Key decisions:
   all hang off `expert_profiles`, so a second application reuses everything.
 - **Separate state machines** for job, application, attempt, offer, identity and membership (`core/state.py`). Illegal transitions
   raise; assignment returns **409 with `blocked_by`** listing every unmet condition.
+- **Assignment re-checks everything at the moment of assignment**, against current data rather than the state at invite
+  time: project open, current terms version accepted (checked on the terms, not inferred from status), every project test
+  still backed by a passed attempt that hasn't expired, mandatory skills and minimum years on the current confirmed
+  profile (`intelligence/eligibility.py`, shared with ranking), onboarding readiness and capacity (under a project row lock).
+  Eligibility has three outcomes: `eligible`, `unknown` (e.g. years of experience not recorded) and `ineligible`; unknown
+  is never treated as eligible. Only eligibility blockers are overridable, only by an admin, only with a reason of 10+
+  characters and an explicit list of the blocker codes being accepted (so an override can't silently cover a blocker
+  that appeared later). The override is stored on the membership (`eligibility_override`) and as an audit event.
+  An expired project-test pass reopens the step so the expert can retake it.
 - **Assessment versions are immutable.** A pass carries over only for the same version and while `valid_until` is in the future.
   Attempt limits are enforced under a row lock on the expert.
 - **Removal never deletes.** Memberships end with `removed`/`completed`, a reason, and a rating that feeds matching.
@@ -94,16 +107,23 @@ Key decisions:
 
 ## Talent intelligence
 
-- **Extraction**: CV text → strict tool schema → Pydantic. Each skill and domain carries a verbatim evidence quote, which is checked
-  against the CV; unsupported items are dropped. Unknown CVs in fixture mode fall back to keyword matching and say so.
+- **Extraction**: CV text → strict JSON schema (OpenRouter `response_format`, or a Bedrock tool schema) → Pydantic. Each skill and
+  domain carries a verbatim evidence quote; the whole normalised quote must appear in the normalised CV text (a matching prefix
+  is not enough), otherwise the item is dropped. Unknown CVs in fixture mode fall back to keyword matching and say so.
+- **Providers**: the LLM and the embedder are separate interfaces (`integrations/ai`), each `fixture`, `openrouter` or `bedrock`,
+  with bounded timeouts and retries, typed errors and no cross-provider fallback. Usage (tokens, cost, latency, upstream host)
+  is stored with each extraction and graded answer.
 - **Search**: Postgres full-text (`tsvector` + GIN) over the confirmed profile, plus structured filters (skills, domain, assessment
   score, past project, pool, readiness).
-- **Ranking** (`intelligence/matching.py`, policy `match-v1`) is deterministic and explainable:
+- **Ranking** (`intelligence/matching.py`, policy `match-v2`) is deterministic and explainable:
   `fit = Σ(weight × score) / Σ(weights of known features)`, `coverage = Σ(known weights) / Σ(all weights)`.
   Weights: skills 35, domain 25, relevant assessments 20, experience 15, past performance 5. Missing data lowers coverage instead of
-  counting as zero, and is shown. Mandatory skills and minimum years decide eligibility, not score. The snapshot is saved with each invitation.
-- **Embeddings** (Titan V2, or a labelled lexical hash in fixture mode) are stored per profile version for semantic retrieval; the
-  ranking itself does not depend on them, so it stays reproducible.
+  counting as zero, and is shown. Mandatory skills and minimum years decide eligibility (eligible, unknown, ineligible, sorted in
+  that order), not score. The snapshot is saved with each invitation.
+- **Embeddings** are stored per embedding space (`provider:model:dimensions`; fixture uses its own lexical space). Semantic
+  similarity feeds the domain feature only when both vectors are current: same space as the configured embedder, project vector
+  computed from the current project text (`projects.embedding_content_hash`), expert vector from the current profile version and
+  content. Otherwise it is left out and the matches screen says so. `python -m app.tools.reembed` fills a new space.
 
 ## Security
 
@@ -125,10 +145,19 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   the handler leaves the same state as one killed mid-handler, so the 30-minute sweep charges it an attempt. Telling them
   apart would need a commit between the row lock and the handler, which the lock-through-handler design rules out.
 
-## Next steps
+- **Retakes after expiry** are limited by the version's lifetime attempt count; ops can publish a new version if needed.
 
-1. Weekly availability prompts and capacity-aware staffing (design §11), then the PM workspace with scoped grants (§4).
-2. CDK stack for the AWS mapping above, with CI running the API tests, Playwright and the extraction eval against Bedrock.
-3. KYC and e-signature providers behind the existing identity and contract interfaces; SES notifications.
-4. Page-aware support assistant and the recorded interview (§9, §10).
-5. Learn ranking weights from staffing outcomes once there is enough history, keeping the explanation format.
+## Migrations
+
+- `0001` initial schema.
+- `0002` (Phase 2, additive and reversible): `projects.embedding_content_hash`, `project_memberships.eligibility_override`.
+  Existing project vectors have no hash, so they count as stale until `python -m app.tools.reembed` runs (the seed does this
+  automatically on a fresh database).
+
+## Next steps (ordered backlog, one PR each)
+
+1. AI interviewer as an assessment type, and the read-only page-aware support assistant (design §9, §10).
+2. Weekly availability (Saturday–Saturday operational week) and staffing requests in the ops project workspace (§11).
+3. `TaskPlatformProvider` with a deterministic mock for work records, performance and access provisioning.
+4. CV refresh requests and payment policies, if time allows.
+5. CDK stack for the AWS mapping above, with CI running the API tests, Playwright and the extraction eval.

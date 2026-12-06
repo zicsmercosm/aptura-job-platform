@@ -52,6 +52,19 @@ class TermsOut(BaseModel):
 class BlockerOut(BaseModel):
     code: str
     message: str
+    overridable: bool = False
+
+
+class OverrideIn(BaseModel):
+    """Admin-only: assign despite eligibility blockers. `messages` must be exactly the blocker messages the admin
+    reviewed (they name the missing skills and the years required), so an edit between review and confirmation
+    can't be covered by an override the admin never saw."""
+    reason: str = Field(min_length=1, max_length=2000)
+    messages: list[str] = Field(min_length=1, max_length=10)
+
+
+class AssignIn(BaseModel):
+    override: OverrideIn | None = None
 
 
 class StepStatus(BaseModel):
@@ -77,6 +90,7 @@ class MembershipOut(BaseModel):
     terms: TermsOut | None
     steps: list[StepStatus]
     blockers: list[BlockerOut]
+    eligibility_override: dict | None = None
 
 
 class ProjectOut(BaseModel):

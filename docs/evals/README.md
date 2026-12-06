@@ -1,0 +1,56 @@
+# CV extraction evaluation results
+
+Harness: `backend/evals/cv_extraction.py`. It runs 17 synthetic CVs (16 PDF, 1 DOCX), with hand-checked gold labels in `backend/seed/personas.py`.
+Raw per-run JSON goes to `backend/evals/results/` (git-ignored); the summaries below are copied from real runs.
+
+All live runs were made on 2026-12-06 on a developer PC (Docker, `LLM_PROVIDER=openrouter`), because the build
+environment cannot reach openrouter.ai. Routing preflight (`python -m app.tools.check_openrouter`) reported 5 endpoints
+for `anthropic/claude-haiku-5.5`, with Google, Azure and Anthropic supporting `max_tokens`, `response_format` and
+`structured_outputs`. Every call was served by the Google endpoint.
+
+## Summary
+
+| Metric | Fixture (harness check) | Live, prompt cv-v2 (568a924) | Live, prompt cv-v3 (e7e7420) |
+|---|---|---|---|
+| Skill precision / recall / F1 | 1.0 / 1.0 / 1.0 | 1.0 / 1.0 / 1.0 | 0.971 / 1.0 / 0.98 |
+| Domain precision / recall | 1.0 / 1.0 | 0.029 / 0.059 | 0.882 / 0.912 |
+| Years of experience exact / within 1 | 1.0 / 1.0 | 0.471 / 0.471 | 1.0 / 1.0 |
+| Evidence support | 1.0 | 1.0 | 1.0 |
+| Structured-output validity | 1.0 | 1.0 (17/17) | 1.0 (17/17) |
+| Errors | 0 | 0 | 0 |
+| Latency p50 / p95 / max | ~0 | 7.2 s / 10.8 s / 11.2 s | 6.4 s / 8.0 s / 8.2 s |
+| Tokens (prompt / completion) | 0 | 40,905 / 28,610 | 43,217 / 24,709 |
+| Cost (OpenRouter-reported) | n/a | $0.0184 total, $0.00108 per CV | $0.0167 total, $0.00098 per CV |
+
+The fixture column only checks the harness: it scores 1.0 by construction and says nothing about model quality.
+
+## What changed between the live runs
+
+The live run with prompt cv-v2 returned schema-valid output for every CV, with perfect skills and evidence. Two fields were weak:
+
+- **Domains:** recall was 0.059. The prompt never defined a domain or named the domain vocabulary that projects and
+  ranking match on, so the model either returned none or used other names.
+- **Years of experience:** the model returned null on 9 of 17 CVs. Every value it did return was correct. The
+  prompt had no reference date, so "present" could not be resolved.
+
+Prompt cv-v3 fixes both. It defines domains, lists the vocabulary (`DOMAIN_VOCABULARY` in
+`app/integrations/ai/prompts.py`), and sends a reference date with each CV. The app also derives years from the
+extracted employment dates when the model leaves them empty (`finalize_profile` in `app/modules/experts/cv.py`). In
+the cv-v3 run the model returned years for all 17 CVs, so that fallback was not exercised (`years_source` = `model`
+on every row).
+
+## Remaining failures (cv-v3 run)
+
+| CV | Issue |
+|---|---|
+| maya | Domains: got "AI training data, Data science"; gold is "AI training data, Software engineering" (borderline: ML engineer, earlier data scientist) |
+| carlos | Domains: got "Data engineering"; gold is "Software engineering" (outside the vocabulary; "data engineering" does not contain-match "software engineering") |
+| mei | Domains: an extra "Technical localisation" alongside the correct "Languages" |
+| ravi | Skills: an extra "Test automation" (the CV supports it with a verbatim quote, but it is not in the gold labels) |
+
+## Caveats
+
+- The set is 17 synthetic CVs, and the gold labels and domain vocabulary come from the same seed data. The cv-v3 domain
+  score shows the model can follow the app's vocabulary. It is not a measure of accuracy on real CVs.
+- Each configuration was run once; latency and cost vary between runs and upstream endpoints.
+- Grading (written answers) and embeddings are not covered by this eval.

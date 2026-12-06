@@ -1,14 +1,32 @@
 """Application settings, read from environment variables (see .env.example)."""
 from functools import lru_cache
+import re
 from typing import Literal
 from urllib.parse import urlparse
 
-from pydantic import model_validator
+from pydantic import SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 # Hosts that can only be the local MinIO from the Compose stack or a developer machine.
 LOCAL_S3_HOSTS = frozenset({"minio", "localhost", "127.0.0.1", "::1"})
+
+class ConfigError(RuntimeError):
+    """Invalid configuration. Its message never includes setting values that may be secrets."""
+
+
+AIProviderName = Literal["fixture", "openrouter", "bedrock"]
+# Vector column width (see app.modules.experts.models.EMBEDDING_DIM). Changing it needs a migration.
+VECTOR_DIM = 1024
+
+DEFAULT_MODELS: dict[str, dict[str, str]] = {
+    # Verified against OpenRouter's /api/v1/models and /api/v1/embeddings/models on 2026-12-06:
+    # claude-haiku-5.5 lists structured_outputs; titan-embed-text-v2 returns 1024-d vectors.
+    "openrouter": {"llm": "anthropic/claude-haiku-5.5", "embedding": "amazon/titan-embed-text-v2"},
+    "bedrock": {"llm": "eu.anthropic.claude-haiku-5-5", "embedding": "amazon.titan-embed-text-v2:0"},
+    "fixture": {"llm": "fixture", "embedding": "fixture-lexical-v1"},
+}
+_OPENROUTER_ID = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._:~-]+$")
 
 
 class Settings(BaseSettings):
@@ -42,17 +60,112 @@ class Settings(BaseSettings):
 
     aws_region: str = "eu-west-2"
 
-    # AI: "fixture" (no cloud, labelled) or "bedrock"
-    ai_provider: str = "fixture"
-    cv_parser_model: str = "eu.anthropic.claude-haiku-5-5"
-    grading_model: str = "eu.anthropic.claude-haiku-5-5"
-    embedding_model: str = "amazon.titan-embed-text-v2:0"
+    # --- AI -------------------------------------------------------------------------------------------
+    # The LLM (CV extraction, written-answer grading) and the embedding model are configured separately, so they
+    # can come from different providers. Each is one of:
+    #   fixture    : no network, deterministic, every output labelled (offline demos and tests)
+    #   openrouter : live trial inference with the OpenRouter key from the environment
+    #   bedrock    : AWS production inference through the default credential chain (task role in ECS)
+    # AI_PROVIDER is the older single switch; it is used for either side that is not set explicitly.
+    ai_provider: AIProviderName = "fixture"
+    llm_provider: AIProviderName | None = None
+    embedding_provider: AIProviderName | None = None
+    # Model ids are provider-specific (OpenRouter "vendor/model", Bedrock "eu.anthropic..."); empty = provider default.
+    cv_parser_model: str | None = None
+    grading_model: str | None = None
+    embedding_model: str | None = None
     embedding_dimensions: int = 1024
-    ai_timeout_seconds: int = 60
-    ai_max_retries: int = 3
+    ai_timeout_seconds: int = 60          # per HTTP call (read timeout); connect timeout is 10 s
+    ai_max_retries: int = 2               # retries after the first try, for timeouts, 429 and 5xx only
+    ai_max_output_tokens: int = 4096
+    # Unset = model default. Newer models/endpoints may not accept it (OpenRouter then finds no route).
+    ai_temperature: float | None = None
+
+    # OpenRouter (only read when a provider above is "openrouter"). Never logged or sent to the browser.
+    openrouter_api_key: SecretStr | None = None
+    openrouter_base_url: str = "https://openrouter.ai/api/v1"
+    # Off by default: a request goes to the model's first eligible upstream host or fails visibly.
+    openrouter_allow_fallbacks: bool = False
+    # Optional upstream order, comma-separated OpenRouter provider slugs (e.g. "anthropic,amazon-bedrock").
+    openrouter_provider_order: str | None = None
+    # Only send `dimensions` for embedding models that accept it (e.g. openai/text-embedding-3-*).
+    openrouter_embedding_send_dimensions: bool = False
+    # OpenRouter sends CV and profile text to a third party: only these environments may enable it. Keep the
+    # trial deployment and its (synthetic) data separate from any deployment that holds real expert data.
+    openrouter_allowed_environments: str = "local,trial"
+    # Optional reasoning effort for models that reason by default (e.g. "low"); unset = model default.
+    openrouter_reasoning_effort: str | None = None
 
     operational_timezone: str = "Europe/London"
     max_upload_mb: int = 10
+
+    @field_validator("llm_provider", "embedding_provider", "cv_parser_model", "grading_model", "embedding_model",
+                     "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", "ai_temperature",
+                     mode="before")
+    @classmethod
+    def _blank_is_unset(cls, v):
+        # Compose passes unset variables as empty strings; treat them as "use the default".
+        return None if isinstance(v, str) and not v.strip() else v
+
+    # Resolved AI settings ---------------------------------------------------------------------------
+    @property
+    def resolved_llm_provider(self) -> str:
+        return self.llm_provider or self.ai_provider
+
+    @property
+    def resolved_embedding_provider(self) -> str:
+        return self.embedding_provider or self.ai_provider
+
+    @property
+    def resolved_cv_parser_model(self) -> str:
+        return self.cv_parser_model or DEFAULT_MODELS[self.resolved_llm_provider]["llm"]
+
+    @property
+    def resolved_grading_model(self) -> str:
+        return self.grading_model or DEFAULT_MODELS[self.resolved_llm_provider]["llm"]
+
+    @property
+    def resolved_embedding_model(self) -> str:
+        return self.embedding_model or DEFAULT_MODELS[self.resolved_embedding_provider]["embedding"]
+
+    @model_validator(mode="after")
+    def _ai_settings_consistent(self) -> "Settings":
+        # Fail at startup, not on the first CV: a Bedrock id sent to OpenRouter (or the reverse) can only error.
+        problems = []
+        llm, emb = self.resolved_llm_provider, self.resolved_embedding_provider
+        for label, provider, model, explicit in (
+            ("CV_PARSER_MODEL", llm, self.resolved_cv_parser_model, self.cv_parser_model),
+            ("GRADING_MODEL", llm, self.resolved_grading_model, self.grading_model),
+            ("EMBEDDING_MODEL", emb, self.resolved_embedding_model, self.embedding_model),
+        ):
+            if provider == "openrouter" and not _OPENROUTER_ID.match(model):
+                problems.append(f"{label}={model!r} is not an OpenRouter model id (expected 'vendor/model', "
+                                "e.g. 'anthropic/claude-haiku-5.5'); Bedrock ids do not work with OpenRouter")
+            elif provider == "bedrock" and "/" in model and not model.startswith("arn:"):
+                problems.append(f"{label}={model!r} looks like an OpenRouter id; Bedrock needs a Bedrock model or "
+                                "inference-profile id, e.g. 'eu.anthropic.claude-haiku-5-5'")
+            elif provider == "fixture" and explicit:
+                problems.append(f"{label} is set but its provider is 'fixture', which ignores model ids")
+        if "openrouter" in (llm, emb):
+            allowed = {e.strip() for e in self.openrouter_allowed_environments.split(",") if e.strip()}
+            if self.environment not in allowed:
+                problems.append(f"OpenRouter is a trial-only provider and is not allowed with ENVIRONMENT={self.environment!r} "
+                                f"(allowed: {sorted(allowed)}); use Bedrock, or isolate the trial deployment and add it to "
+                                "OPENROUTER_ALLOWED_ENVIRONMENTS")
+            url = urlparse(self.openrouter_base_url)
+            if not (url.scheme == "https" or (url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1"))):
+                problems.append("OPENROUTER_BASE_URL must use https:// (plain http only for a loopback test server): "
+                                "the API key is sent with every request")
+        if "openrouter" in (llm, emb) and self.openrouter_api_key is None:
+            problems.append("OPENROUTER_API_KEY is required when LLM_PROVIDER or EMBEDDING_PROVIDER is 'openrouter'")
+        if self.embedding_dimensions != VECTOR_DIM:
+            problems.append(f"EMBEDDING_DIMENSIONS must be {VECTOR_DIM}: the vector columns are {VECTOR_DIM}-d "
+                            "(a different size needs a migration)")
+        if problems:
+            # Not a ValueError: pydantic would wrap that in a ValidationError that echoes every input value,
+            # including OPENROUTER_API_KEY, into the startup log.
+            raise ConfigError("Invalid AI configuration: " + "; ".join(problems))
+        return self
 
     @model_validator(mode="after")
     def _encryption_only_off_locally(self) -> "Settings":

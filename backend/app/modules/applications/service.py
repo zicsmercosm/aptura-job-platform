@@ -64,8 +64,9 @@ def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str
 
 def refresh_application(db: Session, app_id: uuid.UUID) -> None:
     """Recompute status after a requirement changes (called by the assessment engine)."""
-    app = db.get(Application, app_id)
     db.flush()
+    # Lock and re-read the row so a withdrawal or decision that committed meanwhile is seen, not overwritten.
+    app = get_locked(db, Application, app_id)
     db.refresh(app, ["requirements"])
     if app.status not in ("assessing", "under_review"):
         return
@@ -76,6 +77,9 @@ def refresh_application(db: Session, app_id: uuid.UUID) -> None:
         app.decided_at = clock.now()
         notify(db, expert.user_id, "application_closed", f"Application closed: {app.job.title}",
                "You did not pass the required assessment within the allowed attempts.", f"/expert/applications/{app.id}")
+    elif app.status == "under_review" and any(r.status != "satisfied" for r in app.requirements):
+        # A step reopened (its pass expired before review finished): back to assessing until it is retaken.
+        _transition(db, app, "assessing", None, "An assessment pass expired and must be retaken")
     elif app.status == "assessing" and all(r.status == "satisfied" for r in app.requirements):
         _transition(db, app, "under_review", None)
         notify_ops(db, "application_review", f"Ready for review: {app.job.title}", expert.full_name, f"/ops/jobs/{app.job_id}")
@@ -89,10 +93,26 @@ def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, ac
         raise not_found("Application")
     expert = db.get(ExpertProfile, app.expert_id)
     if decision == "accept":
+        from app.modules.assessments.service import _still_valid, valid_pass
+
+        def expired(r) -> bool:  # linked pass expired and no other valid pass on the same version
+            return not _still_valid(db, r) and valid_pass(db, app.expert_id, r.version_id) is None
+
         blockers = [
             Blocker("assessment_incomplete", f"'{r.version.definition.name}' is not passed yet")
-            for r in app.requirements if r.status != "satisfied"
+            if r.status != "satisfied" else
+            Blocker("assessment_expired", f"The pass for '{r.version.definition.name}' has expired and must be retaken")
+            for r in app.requirements if r.status != "satisfied" or expired(r)
         ]
+        stale = [r for r in app.requirements if r.status == "satisfied" and expired(r)]
+        if stale and app.status == "under_review":
+            # Apply the expiry now rather than leave it for the expert's next click: each step reopens for a retake,
+            # or fails if no attempt is left (closing the application). The repair is kept although accept is refused.
+            from app.modules.assessments.service import reopen_expired
+
+            for r in stale:
+                reopen_expired(db, r)
+            db.commit()
         if blockers or app.status != "under_review":
             raise conflict("not_ready", "This application can't be accepted yet", blockers or [Blocker("status", f"Application is {app.status}")])
         _transition(db, app, "accepted", actor.id, reason)
@@ -117,7 +137,7 @@ def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, ac
 
 
 def withdraw(db: Session, expert: ExpertProfile, app_id: uuid.UUID, actor: User) -> Application:
-    app = db.get(Application, app_id)
+    app = get_locked(db, Application, app_id)
     if app is None or app.expert_id != expert.id:
         raise not_found("Application")
     _transition(db, app, "withdrawn", actor.id, "Withdrawn by expert")

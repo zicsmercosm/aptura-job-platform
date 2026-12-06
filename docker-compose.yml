@@ -20,24 +20,35 @@ x-backend-env: &backend-env
   SQS_ACCESS_KEY_ID: local             # ElasticMQ gets its own dummy keys, never the Bedrock identity
   SQS_SECRET_ACCESS_KEY: local
   AWS_REGION: ${AWS_REGION:-eu-west-2}
-  # Used only by Bedrock (AI_PROVIDER=bedrock); MinIO and ElasticMQ have their own keys above.
+  # Used only by Bedrock; MinIO and ElasticMQ have their own keys above.
   AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-local}
   AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-local}
+  # AI: LLM and embeddings are chosen separately (fixture | openrouter | bedrock). Empty model = provider default.
   AI_PROVIDER: ${AI_PROVIDER:-fixture}
-  CV_PARSER_MODEL: ${CV_PARSER_MODEL:-eu.anthropic.claude-haiku-5-5}
-  GRADING_MODEL: ${GRADING_MODEL:-eu.anthropic.claude-haiku-5-5}
-  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-amazon.titan-embed-text-v2:0}
+  LLM_PROVIDER: ${LLM_PROVIDER:-}
+  EMBEDDING_PROVIDER: ${EMBEDDING_PROVIDER:-}
+  CV_PARSER_MODEL: ${CV_PARSER_MODEL:-}
+  GRADING_MODEL: ${GRADING_MODEL:-}
+  EMBEDDING_MODEL: ${EMBEDDING_MODEL:-}
+  AI_TEMPERATURE: ${AI_TEMPERATURE:-}
+  # Backend only: the web container never receives this.
+  OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+  OPENROUTER_ALLOW_FALLBACKS: ${OPENROUTER_ALLOW_FALLBACKS:-false}
 
 services:
   db:
     image: pgvector/pgvector:pg16
     environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: expert_sourcing }
-    ports: ["127.0.0.1:5432:5432"]
+    ports: ["127.0.0.1:${POSTGRES_HOST_PORT:-5432}:5432"]   # set POSTGRES_HOST_PORT if 5432 is taken
     volumes: [pgdata:/var/lib/postgresql/data]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U app -d expert_sourcing"], interval: 3s, retries: 20 }
 
+  # MinIO stopped publishing minio/minio and minio/mc to Docker Hub and Quay in 2026, so a fresh machine can't
+  # pull them. Chainguard's MinIO image is maintained and also ships the mc client. It runs as root here so the
+  # named volume is writable (Chainguard images default to a non-root user).
   minio:
-    image: minio/minio:latest
+    image: cgr.dev/chainguard/minio:latest
+    user: "0"
     command: server /data --console-address ":9001"
     environment: { MINIO_ROOT_USER: minioadmin, MINIO_ROOT_PASSWORD: minioadmin }
     ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
@@ -45,7 +56,8 @@ services:
     healthcheck: { test: ["CMD", "mc", "ready", "local"], interval: 3s, retries: 20 }
 
   minio-init:
-    image: minio/mc:latest
+    image: cgr.dev/chainguard/minio:latest
+    user: "0"
     depends_on: { minio: { condition: service_healthy } }
     entrypoint: ["sh", "-c", "mc alias set local http://minio:9000 minioadmin minioadmin && mc mb --ignore-existing local/expert-sourcing"]
 

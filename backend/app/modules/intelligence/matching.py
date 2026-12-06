@@ -3,7 +3,10 @@
 fit      = sum(weight * score) / sum(weights of KNOWN features)
 coverage = sum(weights of KNOWN features) / sum(all weights)
 
-Missing data is 'unknown', never zero. Mandatory requirements are guards, not points.
+Missing data is 'unknown', never zero. Mandatory requirements are guards, not points: each expert is
+`eligible` (verified), `unknown` (can't be verified yet) or `ineligible`, using the same rules as assignment.
+Semantic similarity is used only when both vectors are current: same embedding space as the configured embedder,
+computed from the current project text and the current profile version.
 No names, contact details, demographics or speech metrics are used."""
 import math
 import uuid
@@ -14,11 +17,14 @@ from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.modules.assessments.models import AssessmentAttempt, AssessmentDefinition, AssessmentVersion
+from app.integrations.ai import get_embedder
+from app.modules.experts.cv import content_hash, professional_text
 from app.modules.experts.models import ExpertEmbedding, ExpertProfile
+from app.modules.intelligence.eligibility import evaluate, skill_index
 from app.modules.onboarding.service import readiness
 from app.modules.projects.models import Project, ProjectMembership
 
-POLICY_VERSION = "match-v1"
+POLICY_VERSION = "match-v2"
 WEIGHTS = {"skills": 35, "domain": 25, "assessments": 20, "experience": 15, "past_performance": 5}
 LABELS = {
     "skills": "Required/preferred skills",
@@ -40,7 +46,8 @@ class MatchResult:
     expert_id: uuid.UUID
     name: str
     headline: str | None
-    eligible: bool
+    eligible: bool  # verified eligible; see `eligibility` for unknown vs ineligible
+    eligibility: str  # eligible | unknown | ineligible
     fit: float | None
     coverage: float
     features: dict[str, float | None]
@@ -61,23 +68,27 @@ def _norm(s: str) -> str:
     return s.strip().lower()
 
 
-def score_expert(db: Session, project: Project, expert: ExpertProfile, embedding: list[float] | None) -> MatchResult:
+def current_project_vector(project: Project) -> list[float] | None:
+    """The project's embedding, only if it is in the configured space and was computed from the current text."""
+    if project.embedding is None or project.embedding_model != get_embedder().space_id:
+        return None
+    from app.modules.projects.service import project_text
+
+    if project.embedding_content_hash != content_hash(project_text(project)):
+        return None
+    return project.embedding
+
+
+def score_expert(db: Session, project: Project, expert: ExpertProfile, embedding: list[float] | None,
+                 project_vector: list[float] | None = None) -> MatchResult:
     reasons: list[Reason] = []
     features: dict[str, float | None] = dict.fromkeys(WEIGHTS)
-    skill_names = {_norm(s.skill.name): s for s in expert.skills}
-    eligible = True
+    skill_names = skill_index(expert)
 
-    # Guards -------------------------------------------------------------------------------------
-    missing_mandatory = [s for s in project.mandatory_skills if _norm(s) not in skill_names]
-    if missing_mandatory:
-        eligible = False
-        reasons.append(Reason("negative", f"Missing mandatory skill(s): {', '.join(missing_mandatory)}"))
-    if project.min_years_experience is not None:
-        if expert.years_experience is None:
-            reasons.append(Reason("neutral", f"Years of experience unknown (project needs {project.min_years_experience}+)"))
-        elif expert.years_experience < project.min_years_experience:
-            eligible = False
-            reasons.append(Reason("negative", f"{expert.years_experience} years' experience, project needs {project.min_years_experience}+"))
+    # Guards (shared with assignment) ---------------------------------------------------------------
+    elig = evaluate(project, expert)
+    for b in elig.blockers:
+        reasons.append(Reason("neutral" if b.code == "experience_unverified" else "negative", b.message))
 
     # Skills -------------------------------------------------------------------------------------
     wanted = [(s, 1.0) for s in project.mandatory_skills] + [(s, 0.5) for s in project.preferred_skills if s not in project.mandatory_skills]
@@ -103,8 +114,8 @@ def score_expert(db: Session, project: Project, expert: ExpertProfile, embedding
             reasons.append(Reason("positive", f"Domain match: {', '.join(hits)}"))
         else:
             reasons.append(Reason("negative", f"No documented experience in {', '.join(project.domains)}"))
-    if embedding is not None and project.embedding is not None:
-        sim = _cos(embedding, project.embedding)
+    if embedding is not None and project_vector is not None:
+        sim = _cos(embedding, project_vector)
         parts.append(max(0.0, min(100.0, 100 * (sim - 0.1) / 0.6)))
     if parts:
         features["domain"] = sum(parts) / len(parts)
@@ -157,7 +168,8 @@ def score_expert(db: Session, project: Project, expert: ExpertProfile, embedding
 
     r = readiness(db, expert.id)
     return MatchResult(
-        expert_id=expert.id, name=expert.full_name, headline=expert.headline, eligible=eligible, fit=fit, coverage=coverage,
+        expert_id=expert.id, name=expert.full_name, headline=expert.headline, eligible=elig.eligible, eligibility=elig.status,
+        fit=fit, coverage=coverage,
         features={k: (round(v, 1) if v is not None else None) for k, v in features.items()}, reasons=reasons,
         readiness="ready_to_staff" if r.ready else "qualified_not_ready", readiness_blockers=[b.message for b in r.blockers],
         low_evidence=coverage < 0.6,
@@ -172,12 +184,21 @@ def rank(db: Session, project: Project, min_coverage: float = 0.0, limit: int = 
     experts = db.scalars(
         select(ExpertProfile).where(ExpertProfile.profile_confirmed_at.is_not(None), ExpertProfile.id.not_in(active))
     ).all()
-    emb = {}
-    if project.embedding_model:
-        emb = dict(db.execute(
-            select(ExpertEmbedding.expert_id, ExpertEmbedding.embedding).where(ExpertEmbedding.model_id == project.embedding_model)
-        ).all())
-    results = [score_expert(db, project, e, emb.get(e.id)) for e in experts]
+    project_vector = current_project_vector(project)
+    emb: dict = {}
+    if project_vector is not None:
+        # Only vectors from the same space, for the expert's current profile version and content.
+        rows = db.execute(
+            select(ExpertEmbedding.expert_id, ExpertEmbedding.embedding, ExpertEmbedding.profile_version, ExpertEmbedding.content_hash)
+            .where(ExpertEmbedding.model_id == project.embedding_model)
+        ).all()
+        by_id = {e.id: e for e in experts}
+        for expert_id, vec, version, digest in rows:
+            e = by_id.get(expert_id)
+            if e is not None and version == e.profile_version and digest == content_hash(professional_text(e)):
+                emb[expert_id] = vec
+    results = [score_expert(db, project, e, emb.get(e.id), project_vector) for e in experts]
     results = [r for r in results if r.coverage >= min_coverage]
-    results.sort(key=lambda r: (r.eligible, r.fit or 0, r.coverage), reverse=True)
+    order = {"eligible": 2, "unknown": 1, "ineligible": 0}
+    results.sort(key=lambda r: (order[r.eligibility], r.fit or 0, r.coverage), reverse=True)
     return results[:limit]

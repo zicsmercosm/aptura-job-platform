@@ -44,7 +44,8 @@ export type Membership = {
   status: string; invited_at: string | null; assigned_at: string | null; ended_at: string | null; end_reason: string | null;
   terms: { version: number; role: string; rate: string; currency: string; rate_unit: string; weekly_hours: number | null; notes: string; accepted_at: string | null } | null;
   steps: { requirement_id: string; name: string; status: string; carried_over: boolean; score: number | null }[];
-  blockers: { code: string; message: string }[];
+  blockers: { code: string; message: string; overridable?: boolean }[];
+  eligibility_override: { codes: string[]; messages: string[]; reason: string; by: string; at: string } | null;
 };
 
 export type Project = {
