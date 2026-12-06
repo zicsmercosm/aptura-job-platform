@@ -7,12 +7,15 @@ from app.core.db import get_db
 from app.core.security import require_ops
 from app.modules.applications.models import Application
 from app.modules.assessments.models import AssessmentAttempt
+from app.modules.compliance.models import SupportRequest
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertDocument, ExpertProfile, IntegritySignal
+from app.modules.integrity.models import SubmissionSignal
 from app.modules.jobs.models import Job
 from app.modules.onboarding.models import IdentityVerification, Offer
 from app.modules.outbox.models import OutboxEvent
 from app.modules.projects.models import Project, ProjectMembership
+from app.modules.workforce.models import WeeklyAvailability
 
 router = APIRouter(prefix="/api/v1/ops", tags=["dashboard"])
 
@@ -49,6 +52,12 @@ def dashboard(_: User = Depends(require_ops), db: Session = Depends(get_db)):
             "cv_processing_failed": count(select(func.count()).where(ExpertDocument.kind == "cv", ExpertDocument.processing_status == "failed")),
             "integrity_flags": count(select(func.count(func.distinct(IntegritySignal.expert_id))).where(IntegritySignal.status == "open")),
             "failed_background_jobs": count(select(func.count()).where(OutboxEvent.status == "failed")),
+        },
+        # Exact totals for the other queues, so the overview needn't download their records (the lists are capped).
+        "queues": {
+            "availability_reviews": count(select(func.count()).where(WeeklyAvailability.review_status == "needs_review")),
+            "support_open": count(select(func.count()).where(SupportRequest.status == "open")),
+            "integrity_open": count(select(func.count()).where(SubmissionSignal.status == "open")),
         },
         "staffing_gaps": gaps,
     }

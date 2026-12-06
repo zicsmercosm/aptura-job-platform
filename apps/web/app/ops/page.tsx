@@ -14,6 +14,7 @@ type D = {
   talent_pool: number; open_jobs: number; active_projects: number; staffed_experts: number;
   pipeline: Record<string, number>; attention: Record<string, number>;
   staffing_gaps: { id: string; name: string; assigned: number; capacity: number }[];
+  queues?: { availability_reviews: number; support_open: number; integrity_open: number };
 };
 
 type Attention = { key: string; label: string; href: string; dest: string; icon: LucideIcon; tone: "warning" | "danger" | "info" };
@@ -33,17 +34,12 @@ const PIPELINE: [string, string, "primary" | "success" | "muted" | "warning"][] 
 
 const TONE_ICON = { warning: "bg-warning-soft text-warning", danger: "bg-danger-soft text-danger", info: "bg-info-soft text-info" };
 
-/** Count from another queue's existing endpoint; null while unknown so it never reads as zero. */
-function useQueueCount(key: unknown[], path: string, pick: (d: unknown) => number) {
-  const q = useQuery({ queryKey: key, queryFn: () => api<unknown>(path), refetchInterval: 30_000 });
-  return { count: q.data === undefined ? null : pick(q.data), error: q.isError, loading: q.isLoading };
-}
-
-function OtherQueues() {
+/** Exact totals from the dashboard endpoint; null while unknown so it never reads as zero. */
+function OtherQueues({ counts, error }: { counts: D["queues"] | undefined; error: boolean }) {
   const queues = [
-    { label: "Reduced-availability reviews", href: "/ops/capacity", icon: CalendarClock, ...useQueueCount(["availability-reviews"], "/ops/availability-reviews", (d) => (d as unknown[]).length) },
-    { label: "Open support requests", href: "/ops/support", icon: LifeBuoy, ...useQueueCount(["ops-support", "open"], "/ops/support-requests?status=open", (d) => (d as unknown[]).length) },
-    { label: "Submission signals to look at", href: "/ops/integrity", icon: ScanSearch, ...useQueueCount(["integrity-queue", "open"], "/ops/integrity?status=open", (d) => (d as { signals: unknown[] }).signals.length) },
+    { label: "Reduced-availability reviews", href: "/ops/capacity", icon: CalendarClock, count: counts?.availability_reviews ?? null, error },
+    { label: "Open support requests", href: "/ops/support", icon: LifeBuoy, count: counts?.support_open ?? null, error },
+    { label: "Submission signals to look at", href: "/ops/integrity", icon: ScanSearch, count: counts?.integrity_open ?? null, error },
   ];
   return (
     <Card className="p-0">
@@ -115,7 +111,7 @@ export default function Dashboard() {
                 </ul>
               )}
             </Card>
-            <OtherQueues />
+            <OtherQueues counts={data?.queues} error={isError} />
           </StaggerItem>
 
           <StaggerItem className="min-w-0 space-y-6 lg:col-span-2">

@@ -12,6 +12,7 @@ type N = { id: string; title: string; body: string; link: string | null; read_at
 export function NotificationsBell() {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
+  const bell = useRef<HTMLButtonElement>(null);
   const qc = useQueryClient();
   const { data } = useQuery({
     queryKey: ["notifications"],
@@ -21,7 +22,11 @@ export function NotificationsBell() {
   const readAll = useMutation({ mutationFn: () => post("/me/notifications/read-all"), onSuccess: () => qc.invalidateQueries({ queryKey: ["notifications"] }) });
   useEffect(() => {
     const close = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
-    const esc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const esc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || !ref.current) return;
+      // Only when the panel is open: return focus to the bell so keyboard users aren't dropped at the page top.
+      if (ref.current.querySelector("[data-notifications-panel]")) { setOpen(false); bell.current?.focus(); }
+    };
     document.addEventListener("mousedown", close);
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
@@ -36,15 +41,15 @@ export function NotificationsBell() {
 
   return (
     <div className="relative" ref={ref}>
-      <button type="button" aria-label={`Notifications (${unread} unread)`} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(!open)}
+      <button ref={bell} type="button" aria-label={`Notifications (${unread} unread)`} aria-expanded={open} aria-haspopup="true" onClick={() => setOpen(!open)}
         className="relative grid size-9 place-items-center rounded-md text-muted transition-colors hover:bg-surface-3 hover:text-foreground">
         <Bell className="size-[18px]" aria-hidden />
         {unread > 0 && <span className="tnum absolute right-0.5 top-0.5 grid h-4 min-w-4 place-items-center rounded-full bg-danger px-1 text-[10px] font-semibold leading-none text-white ring-2 ring-background dark:text-background" aria-hidden>{unread > 99 ? "99+" : unread}</span>}
       </button>
       <AnimatePresence>
         {open && (
-          <motion.div key="panel" initial={{ opacity: 0, y: -4, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -4, scale: 0.98 }} transition={transitions.fast}
-            className="absolute right-0 z-40 mt-2 w-[min(22rem,calc(100vw-1.5rem))] origin-top-right overflow-hidden rounded-xl border border-border bg-surface shadow-pop">
+          <motion.div key="panel" data-notifications-panel initial={{ opacity: 0, y: -4, scale: 0.98 }} animate={{ opacity: 1, y: 0, scale: 1 }} exit={{ opacity: 0, y: -4, scale: 0.98 }} transition={transitions.fast}
+            className="fixed inset-x-3 top-16 z-40 origin-top sm:absolute sm:inset-x-auto sm:right-0 sm:top-auto sm:mt-2 sm:w-[22rem] sm:origin-top-right overflow-hidden rounded-xl border border-border bg-surface shadow-pop">
             <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
               <span className="text-sm font-semibold">Notifications</span>
               {unread > 0 && <button type="button" className="text-xs font-medium text-primary hover:underline" onClick={() => readAll.mutate()}>Mark all read</button>}

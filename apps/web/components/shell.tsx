@@ -39,7 +39,10 @@ function initials(name: string) {
 }
 
 function useCollapsed() {
-  const [collapsed, setCollapsed] = React.useState(() => typeof window !== "undefined" && window.localStorage.getItem(COLLAPSE_KEY) === "1");
+  const [collapsed, setCollapsed] = React.useState(() => {
+    if (typeof window === "undefined") return false;
+    try { return window.localStorage.getItem(COLLAPSE_KEY) === "1"; } catch { return false; /* storage blocked: start expanded */ }
+  });
   const toggle = React.useCallback(() => setCollapsed((c) => {
     try { window.localStorage.setItem(COLLAPSE_KEY, c ? "0" : "1"); } catch { /* private mode: keep it in memory */ }
     return !c;

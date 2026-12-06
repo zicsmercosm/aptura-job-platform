@@ -42,7 +42,7 @@ export default function Home() {
                 </StaggerItem>
               ))}
             </StaggerGroup>
-            <p className="mt-3 text-xs text-muted">Every application is reviewed by a person. Applying or passing an assessment doesn&apos;t guarantee an offer or a set amount of work.</p>
+            <p className="mt-3 text-xs text-muted">Applications that complete the required assessments are reviewed by a person; an application closes automatically if its assessment attempts run out without a pass. Applying or passing doesn&apos;t guarantee an offer or a set amount of work.</p>
           </div>
         </section>
         <section id="open-work" className="mx-auto max-w-6xl scroll-mt-16 px-4 py-12 sm:px-6" aria-labelledby="open-work-h">

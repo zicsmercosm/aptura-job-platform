@@ -47,7 +47,7 @@ function FormCard({ f }: { f: ProposalForm }) {
         )}
       </div>
       {chosen?.missing && chosen.missing.length > 0 && <Callout tone="warning" title="Qualification needed for this role">{chosen.missing.join(" ")}</Callout>}
-      <p className="text-xs text-muted">You can have up to <span className="tnum">{f.max_open_per_expert}</span> open proposal{f.max_open_per_expert === 1 ? "" : "s"} on this form at a time.</p>
+      <p className="text-xs text-muted">This form accepts proposals while you have fewer than <span className="tnum">{f.max_open_per_expert}</span> open proposal{f.max_open_per_expert === 1 ? "" : "s"} in total, across all forms.</p>
       <ErrorBox error={start.error} />
       <Button size="sm" loading={start.isPending} onClick={() => start.mutate()}>Start or resume proposal</Button>
     </Card>

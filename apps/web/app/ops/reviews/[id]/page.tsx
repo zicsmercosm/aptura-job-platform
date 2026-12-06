@@ -2,6 +2,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Cpu } from "lucide-react";
 import { use, useState } from "react";
 import { toast } from "sonner";
 import { AiOriginBadge, AiWorking, HumanDecisionBadge } from "@/components/ai";
@@ -16,7 +17,7 @@ type B = { question_id: string; points: number; earned: number | null; percent?:
 type Attempt = {
   id: string; expert_id: string; expert_name: string; assessment: string; version: number; attempt_no: number; max_attempts: number;
   status: string; auto_score: number | null; final_score: number | null; passing_score: number; grading_source: string | null;
-  grading_model: string | null; submitted_at: string | null; decision_reason: string | null;
+  grading_model: string | null; submitted_at: string | null; decision_reason: string | null; decided_by_name?: string | null;
   questions: Q[]; answers: Record<string, string | string[] | number>; breakdown: B[] | null;
   definition_id: string; version_id: string; late: boolean; files: F[]; reference_files: F[]; grants: { reason: string; at: string }[];
   draft_private?: boolean;
@@ -99,7 +100,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
                       <div className="mt-3 whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-sm">{(ans as string) || <span className="text-muted">No answer</span>}</div>
                     )}
                     {q.rubric && <div className="mt-3 text-sm">
-                      <div className="mb-2 flex flex-wrap items-center gap-2"><p className="text-xs font-semibold uppercase tracking-wide text-muted">Rubric</p>{b?.criteria?.length ? <AiOriginBadge origin={a.grading_source === "ai" || a.grading_source === "ai_assisted" ? "ai" : a.grading_source} model={a.grading_model} label="AI-suggested marks" /> : <Badge>Not yet graded</Badge>}</div>
+                      <div className="mb-2 flex flex-wrap items-center gap-2"><p className="text-xs font-semibold uppercase tracking-wide text-muted">Rubric</p>{b?.criteria?.length ? <AiOriginBadge origin={a.grading_source === "ai" || a.grading_source === "ai_assisted" ? "ai" : a.grading_source} model={a.grading_model} label="AI-suggested marks" /> : a.final_score != null || DONE.includes(a.status) ? <Badge>No AI marks</Badge> : <Badge>Not yet graded</Badge>}</div>
                       <ul className="space-y-1.5">
                         {q.rubric.map((c) => {
                           const s = b?.criteria?.find((x) => x.criterion === c.criterion);
@@ -120,7 +121,9 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
             <p className="tnum text-3xl font-semibold tracking-tight">{suggested != null ? `${suggested}%` : "–"}</p>
             <div className="my-2 flex flex-wrap gap-1.5">
               {a.grading_source && <AiOriginBadge origin={a.grading_source === "ai" || a.grading_source === "ai_assisted" ? "ai" : a.grading_source} model={a.grading_model} label={a.grading_source === "deterministic" ? "Auto-marked" : undefined} />}
-              <HumanDecisionBadge decided={DONE.includes(a.status)} />
+              {a.decided_by_name ? <HumanDecisionBadge decided by={a.decided_by_name} />
+                : DONE.includes(a.status) ? <Badge><Cpu className="size-3" aria-hidden />Automatic result</Badge>
+                : <HumanDecisionBadge decided={false} />}
             </div>
             <p className="text-xs text-muted">Pass mark {a.passing_score}% · {a.grading_source === "deterministic" ? "auto-marked quiz" : a.grading_source === "ai" ? "AI-suggested, needs your decision" : a.grading_source === "ai_assisted" ? "AI-suggested for written answers; practical items need your marks" : "needs manual grading"}</p>
             {a.late && <Badge tone="warning">Submitted after the deadline</Badge>}

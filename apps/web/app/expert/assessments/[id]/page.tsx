@@ -51,6 +51,16 @@ function useCountdown(deadline: string | null, serverNow: string | undefined) {
   return left;
 }
 
+/** Screen-reader announcement for the countdown: changes only when a milestone is crossed, not every second. */
+function timeMilestone(left: number) {
+  if (left <= 0) return "Time is up.";
+  if (left <= 30_000) return "30 seconds left.";
+  if (left <= 60_000) return "1 minute left.";
+  if (left <= 120_000) return "2 minutes left.";
+  if (left <= 300_000) return "5 minutes left.";
+  return "";
+}
+
 export default function TakeAssessment({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const router = useRouter();
@@ -226,7 +236,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
     <>
       <PageHeader title={a.assessment} subtitle={`Attempt ${a.attempt_no} of ${a.max_attempts} · pass mark ${a.passing_score}%`}
         actions={left !== null && (
-          <Badge tone={left < 120_000 ? "danger" : "info"} className="tnum px-2.5 py-1 text-sm"><Clock className="size-4" aria-hidden /><span role="timer" aria-live={left < 120_000 ? "polite" : "off"}>{Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")} left</span></Badge>
+          <Badge tone={left < 120_000 ? "danger" : "info"} className="tnum px-2.5 py-1 text-sm"><Clock className="size-4" aria-hidden /><span role="timer" aria-live="off">{Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")} left</span><span className="sr-only" aria-live="polite">{timeMilestone(left)}</span></Badge>
         )} />
       {(a.instructions || a.deliverables.length > 0 || a.reference_files.length > 0) && (
         <Card className="mb-4 space-y-3 text-sm">
