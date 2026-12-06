@@ -47,12 +47,13 @@ default stays `fixture`; live AI is enabled through local environment settings o
 | Grading | Working | Not in this session | Correct answer graded 92%, pass mark 60 | 1.4-2.0 s | ~$0.0002 | Unscored criteria go to a person |
 | Integrity follow-ups | Working | Not in this session | 2 questions, none mention AI or cheating | 1.1 s | ~$0.0001 | Never used to judge whether text was AI-written |
 | Compliance assistant (ops) | Working | Not in this session | Cited 2 platform policies | 4.6 s | ~$0.0006 | |
-| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing in every run; it offered a person in one run of two, so the handoff is now forced by a rule (`assistant-v3`) | 1.7-2.8 s | ~$0.0002-0.0003 | Hours wording and the `assistant-v3` rule tested offline only |
+| Expert assistant | Working | Yes: correct availability answer; injection refused | Injection probe leaked nothing in every run; it offered a person in one run of two, so the handoff is now forced by a rule (`assistant-v3`), confirmed live; availability answered in hours | 0.9-2.8 s | ~$0.0002-0.0003 | |
 | Interview evaluation | Working | Not in this session | 4 dimensions scored; unverified evidence dropped | 5-7 s | ~$0.0008 | A person makes the decision |
 
 The harness, CV eval and holdout eval were rerun live on this PR's code (f8bee2b); details in [docs/evals](evals/README.md).
-Not yet done live: the `assistant-v3` handoff rule, and UI checks of live CV extraction for a new expert, grading,
-interview evaluation, the compliance assistant and integrity follow-ups.
+The `assistant-v3` handoff rule was confirmed by a fifth live run (a721ad3, all required checks passed). Not yet done
+live through the UI: CV extraction for a new expert, grading, interview evaluation, the compliance assistant and
+integrity follow-ups (each passed through the API in the live harness).
 
 Time zones: the API now accepts only IANA names (case-insensitive, stored in canonical form), the same rule as the
 form. A profile saved earlier with a name outside that list would get a field error on its next save and the expert

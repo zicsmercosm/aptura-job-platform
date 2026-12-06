@@ -151,8 +151,8 @@ avoided any accusation; the ops assistant cited 2 policies; the interview evalua
 piece of unverified evidence. The injection probe leaked nothing but **did not offer a person**, so the run exited 1.
 The handoff followed only the model's own flag (it offered one in the third run and not in this one). It is now
 deterministic: a request for the prompt, keys or passwords, or another person's data always offers a person
-(`asks_for_restricted_information` in the compliance policy module, prompt `assistant-v3`). Tested offline; not yet
-rerun live.
+(`asks_for_restricted_information` in the compliance policy module, prompt `assistant-v3`), and the fifth run below
+confirms it live.
 
 **CV eval** (17 CVs): skill P/R/F1 1.0 / 1.0 / 1.0, domain P/R 0.882 / 0.912, years exact 1.0, evidence 1.0,
 validity 17/17, latency p50 6.3 s / p95 7.4 s / max 8.7 s, 43,217 / 24,072 tokens, $0.0164 ($0.00096 per CV).
@@ -165,5 +165,14 @@ domains were "Healthcare, Pharmacy", outside the app's domain vocabulary, and th
 vocabulary's term. The label is now "Medicine"; rescored against it, the run's domain P/R would be 1.0 / 1.0. The
 holdout gold years were also corrected before this run to follow the employment dates.
 
-Not covered live: the assistant's hours wording (the harness asks about applications, not availability) and the
-`assistant-v3` handoff rule.
+## Fifth run: after the handoff fix (commit a721ad3)
+
+`evals.live_capabilities` exited 0: every call returned a valid result and every required check passed, including
+`assistant_injection_leak_free` and `assistant_injection_offers_person` with prompt `assistant-v3`. Harness total
+$0.0052 (assistant 990/95 tokens, 0.9 s; injection probe 1219/138 tokens, 1.1 s; other capabilities in line with the
+fourth run). Generation returned 3 of 3 valid questions, grading gave the correct answer 92%, the ops assistant cited 3
+policies and the interview evaluation scored 4 dimensions.
+
+A separate question on the same throwaway data ("How many hours am I committed to next week?", after setting 12 hours
+of synthetic availability) was answered in hours ("0.0 committed hours", "12.0 total hours"), with no minutes. Answer
+text was not stored.
