@@ -1,0 +1,32 @@
+"""Acceptance checks requested by the independent QA audit that no other test covered directly."""
+import json
+
+from tests.conftest import decl
+from tests.test_invariants import _apply, _job
+from tests.test_journey import QUIZ
+
+
+def test_answer_keys_and_grading_guidance_never_reach_the_candidate(ops, expert):
+    """Acceptance (QA audit): the candidate's attempt, before and after submitting, carries no answer key, numeric
+    answer, tolerance or rubric guidance; ops still see them."""
+    body = {**QUIZ, "name": "Key secrecy", "version": {**QUIZ["version"], "questions": QUIZ["version"]["questions"] + [
+        {"id": "q3", "type": "numeric", "prompt": "What is 6 x 7?", "correct_value": 42, "tolerance": 0.5},
+        {"id": "q4", "type": "short_text", "prompt": "Explain a tuple.",
+         "rubric": [{"criterion": "Correctness", "weight": 1, "guidance": "SECRET-GUIDANCE mentions immutability"}]},
+    ]}}
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json=body)
+    req = _apply(expert, _job(ops, quiz["latest"]["id"], "Keys"))["steps"][0]["requirement_id"]
+    att = expert.ok("POST", f"/api/v1/assessment-requirements/{req}/start")
+
+    def leaks(payload) -> list[str]:
+        blob = json.dumps(payload)
+        return [k for k in ('"correct"', '"correct_value"', '"tolerance"', "SECRET-GUIDANCE", '"guidance"') if k in blob]
+
+    assert leaks(att) == []
+    assert leaks(expert.ok("GET", f"/api/v1/me/attempts/{att['id']}")) == []
+    expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit",
+              json={"answers": {"q1": "b", "q2": ["a", "c"], "q3": "42", "q4": "Immutable sequence."}, "declarations": decl(expert, att["id"])})
+    assert leaks(expert.ok("GET", f"/api/v1/me/attempts/{att['id']}")) == []
+    # Ops keep the key.
+    full = ops.ok("GET", f"/api/v1/ops/assessments/{quiz['id']}")
+    assert "SECRET-GUIDANCE" in str(full)

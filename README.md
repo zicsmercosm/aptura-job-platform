@@ -101,8 +101,8 @@ entered them to approve.
 2. **Ops: capacity.** *Capacity* shows total, committed, allocated, reserved and spare hours separately. Dr Priya Raman
    lowered her hours below her Meridian commitment, so she is in the review list: resolve it with a note.
 3. **Expert: Project Hub and assistant.** *Projects → Atlas* shows the rubric, FAQ, announcement and payment policy.
-   Open **Help** and ask "How many hours am I committed to next week?": the answer cites its sources, is labelled as a
-   fixture answer, and always offers a person. During an assessment it switches to restricted mode.
+   Open **Help** and ask "How many hours am I committed to next week?": the answer cites its sources, is labelled
+   ("AI answer" with a live model, "Fixture answer" without one), and always offers a person. During an assessment it switches to restricted mode.
 4. **Sourcing.** *Sourcing* lists campaign and agency links with visits from real link events, and the funnel by channel.
    *Senior reviewers: Atlas extension* is an internal job: Daniel sees it, a new sign-up does not. Lucas has an invitation
    to the Atlas job; Maya has a referral link.
@@ -138,6 +138,17 @@ entered them to approve.
 Other seeded states to show: a written clinical answer waiting for manual grading (*Assessment reviews*), an expert auto-rejected
 after using both quiz attempts, an offer not yet accepted, an ID awaiting verification, an unsigned MSA, an unconfirmed profile.
 
+### Demo on a database that has already been used
+
+The seed describes a fresh database. On the shared demo machine some synthetic records were changed during QA on
+6 December: Daniel's five-hour Atlas offer is already accepted (he shows 20 h committed, no pending offer), his own
+capacity review was closed (Dr Priya Raman's seeded review remains), an unpublished synthetic assessment draft and an
+"FP&A Budget Variance Commentary Review" AI draft exist, a simulated task-platform import has run, and
+`aptura.qa.20261206@example.com` is a registered expert whose profile is still unconfirmed. To show the extra-hours
+offer again, show the new-expert journey with a fresh synthetic account, or start from a clean seed, ask before
+resetting that database. For a new expert, register any `@example.com` address and upload
+`backend/seed/samples/cvs/alex-morgan-cv.pdf`; decimal hourly rates (45.50) confirm normally now.
+
 ## Tests
 
 ```bash
@@ -152,7 +163,9 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
   evidence checks, stale-embedding exclusion, and the OpenRouter client (mocked HTTP: strict schema, retries, timeouts,
   error mapping, usage, no key leakage) and configuration validation.
 - **Playwright** runs a new expert and ops in separate browser contexts from registration to assignment, the admin
-  eligibility-override flow, and one integrated final-product scenario (`e2e/final-product.spec.ts`: availability, staffing
+  eligibility-override flow, new-expert profile confirmation with field errors and a decimal rate
+  (`e2e/profile-confirmation.spec.ts`), four-eyes approval in the browser (`e2e/four-eyes.spec.ts`), and one integrated
+  final-product scenario (`e2e/final-product.spec.ts`: availability, staffing
   offer, Project Hub, assistant with citations and human fallback, simulated earnings, an availability review, sourcing
   links and interviews).
 - **Final-product API tests** cover the operational week and DST, carry-forward of commitments only, reductions to review,
@@ -167,10 +180,12 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
   qualification, assistant restrictions across sessions, the ops assistant, and fixed, on-acceptance and unverified-hours
   payments.
 
-**Latest results** (6 December 2026, cloud sandbox, fixture AI, after the frontend polish): backend `pytest` 156
-passed; web `npm run lint` (typegen + `tsc`) clean; `npm run build` succeeded; Playwright 5 of 5 passed on a freshly
-reset and seeded stack (journey, ops-only access, admin override, compliance with assistant restriction and integrity
-review, final-product scenario). A fresh database ran all migrations and the full seed without errors.
+**Latest results** (6 December 2026, cloud sandbox, fixture AI, PR #4 after the QA remediation): backend `pytest`
+157 passed; web `npm run lint` (typegen + `tsc`) clean; `npm run build` succeeded; Playwright 7 of 7 passed on a
+freshly reset and seeded stack (journey, ops-only access, admin override, compliance with assistant restriction and
+integrity review, final-product scenario, new-expert profile confirmation, four-eyes approval). A fresh database ran
+all migrations and the full seed without errors. The QA findings, their root causes and the retests are in
+[docs/QA_REMEDIATION.md](docs/QA_REMEDIATION.md).
 - **Extraction eval** scores the configured LLM against hand-labelled gold for 17 synthetic CVs: skill precision/recall/F1,
   domain precision/recall, years, evidence-support rate, structured-output validity, latency, tokens, reported cost, and
   failure examples. In fixture mode it only checks the harness (1.0 by construction). Latest live run (Haiku 5.5 via
