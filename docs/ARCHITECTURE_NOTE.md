@@ -200,7 +200,7 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   from elsewhere for that one question (another tab's record is taken over only once idle, checked every 30 seconds); a
   browser upgrading from the pre-PR local-only draft restores its differing answers over the server draft once (the
   old record has no timestamp to compare); a deadline auto-submit can win against a file replacement still uploading,
-  finalising the previously uploaded file (the expert sees the submitted file in the result).
+  finalising the previously uploaded file.
 - **Task-platform hours** are treated as unverified; an approver (any ops user other than
   the one who entered or imported the record) must confirm them before approving an hourly record. There is no separate
   finance role yet.
