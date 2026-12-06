@@ -108,6 +108,8 @@ class ProjectOut(BaseModel):
     default_rate: Decimal | None
     currency: str
     weekly_hours: int | None
+    payment_frequency: str = "weekly"
+    monthly_cutoff_day: int = 25
     start_date: date | None
     end_date: date | None
     assessments: list[dict]

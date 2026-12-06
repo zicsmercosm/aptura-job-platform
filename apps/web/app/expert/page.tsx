@@ -2,6 +2,7 @@
 import { ArrowRight, CheckCircle2 } from "lucide-react";
 import Link from "next/link";
 import { Invitations, Recommendations } from "@/components/opportunities";
+import { EarningsCard } from "@/components/earnings-card";
 import { AvailabilityCard, ProfileRefreshCard, StaffingOffers } from "@/components/availability";
 import { Card, LinkButton, PageHeader, Spinner, StatusBadge } from "@/components/ui";
 import { useMe } from "@/lib/auth";
@@ -62,6 +63,7 @@ export default function ExpertHome() {
         )}
       </section>
       <div className="grid gap-4 md:grid-cols-2">
+        <EarningsCard />
         <Card>
           <h2 className="font-semibold">Active projects</h2>
           {active.length === 0 ? <p className="mt-2 text-sm text-muted">None yet.</p> : (

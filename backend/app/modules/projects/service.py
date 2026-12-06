@@ -321,5 +321,6 @@ def to_project_out(db: Session, p: Project, with_members: bool = False) -> Proje
         id=p.id, name=p.name, client_name=p.client.name if p.client else None, description=p.description, status=p.status,
         capacity=p.capacity, assigned_count=assigned, mandatory_skills=p.mandatory_skills, preferred_skills=p.preferred_skills,
         domains=p.domains, min_years_experience=p.min_years_experience, default_rate=p.default_rate, currency=p.currency,
-        weekly_hours=p.weekly_hours, start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
+        weekly_hours=p.weekly_hours, payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
+        start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
     )

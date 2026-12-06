@@ -15,3 +15,4 @@ from app.modules.compliance import models as _compliance  # noqa: F401
 from app.modules.workforce import models as _workforce  # noqa: F401
 from app.modules.sourcing import models as _sourcing  # noqa: F401
 from app.modules.hub import models as _hub  # noqa: F401
+from app.modules.earnings import models as _earnings  # noqa: F401

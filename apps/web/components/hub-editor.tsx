@@ -9,6 +9,22 @@ type Res = { id: string; kind: string; title: string; body: string; url: string 
 const KINDS = ["introduction", "instructions", "document", "video", "faq", "announcement", "external_workspace", "working_policy", "payment_policy"];
 const blank = { kind: "instructions", title: "", body: "", url: "", audience: "team", position: 0, published: true, pinned: false };
 
+function PaymentPolicy({ projectId }: { projectId: string }) {
+  const q = useQuery({ queryKey: ["project", projectId], queryFn: () => api<{ payment_frequency: string; monthly_cutoff_day: number }>(`/ops/projects/${projectId}`) });
+  const [f, setF] = useState<{ payment_frequency: string; monthly_cutoff_day: number } | null>(null);
+  const v = f ?? (q.data ? { payment_frequency: q.data.payment_frequency, monthly_cutoff_day: q.data.monthly_cutoff_day } : null);
+  const save = useMutation({ mutationFn: () => put(`/ops/projects/${projectId}/payment-policy`, v), onSuccess: () => toast.success("Payment policy saved; applies to work recorded from now on"), onError: (e) => toast.error((e as Error).message) });
+  if (!v) return null;
+  return (
+    <Card className="flex flex-wrap items-end gap-3 lg:col-span-2">
+      <p className="mr-auto font-semibold">Payment policy</p>
+      <Field label="Frequency" htmlFor="pf"><Select id="pf" value={v.payment_frequency} onChange={(e) => setF({ ...v, payment_frequency: e.target.value })}><option value="weekly">Weekly</option><option value="monthly">Monthly</option></Select></Field>
+      {v.payment_frequency === "monthly" && <Field label="Monthly cutoff day" htmlFor="pc"><Input id="pc" type="number" min={1} max={28} value={v.monthly_cutoff_day} onChange={(e) => setF({ ...v, monthly_cutoff_day: Number(e.target.value) })} /></Field>}
+      <Button size="sm" loading={save.isPending} onClick={() => save.mutate()}>Save</Button>
+    </Card>
+  );
+}
+
 export function HubEditor({ projectId }: { projectId: string }) {
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["ops-hub", projectId], queryFn: () => api<Res[]>(`/ops/projects/${projectId}/hub`) });
@@ -29,6 +45,7 @@ export function HubEditor({ projectId }: { projectId: string }) {
   });
   return (
     <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
+      <PaymentPolicy projectId={projectId} />
       <Card className="h-fit space-y-3">
         <p className="font-semibold">{editing ? "Edit resource" : "Add to the Project Hub"}</p>
         <Field label="Type" htmlFor="hk"><Select id="hk" value={f.kind} onChange={(e) => setF({ ...f, kind: e.target.value })}>{KINDS.map((k) => <option key={k} value={k}>{k.replace("_", " ")}</option>)}</Select></Field>

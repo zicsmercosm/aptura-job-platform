@@ -102,12 +102,16 @@ const STATUS_TONES: Record<string, keyof typeof tones> = {
   awaiting_review: "warning", pending: "warning", sent: "warning", invited: "warning", requirements_pending: "warning",
   queued: "info", processing: "info", manual_required: "warning", qualified_not_ready: "warning", outdated: "warning",
   rejected: "danger", failed: "danger", removed: "danger", grading_failed: "danger",
+  paid: "success", approved: "success", filled: "success", awaiting_approval: "warning", offered: "warning",
+  partially_filled: "info", viewed: "info", applied: "success", revoked: "neutral", released: "neutral", resolved: "success",
+  cancelled: "neutral",
 };
 
 const STATUS_TEXT: Record<string, string> = {
   under_review: "Under review", auto_graded: "Graded – needs decision", awaiting_review: "Needs manual grading",
   requirements_pending: "Project test pending", ready_to_staff: "Ready to staff", qualified_not_ready: "Onboarding incomplete",
   manual_required: "Needs your input", in_progress: "In progress", satisfied: "Passed",
+  awaiting_approval: "Awaiting approval", pending: "Pending", partially_filled: "Partially filled",
 };
 
 export function StatusBadge({ status }: { status: string }) {
