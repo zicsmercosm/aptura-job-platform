@@ -287,3 +287,36 @@ def test_reembed_events_are_refused_by_a_worker_in_another_space():
 
     with SessionLocal() as db, pytest.raises(AIConfigError, match="embedding space"):
         HANDLERS["project.changed"](db, {"project_id": "00000000-0000-0000-0000-000000000000", "embedding_space": "openrouter:x/y:1024"})
+
+
+def test_stale_link_to_an_expired_pass_is_repaired_and_kept(ops, expert):
+    """A step still linked to an expired pass is re-pointed at another valid pass, and the repair is saved
+    even though starting the step is then refused as already satisfied."""
+    from app.modules.assessments.models import AssessmentAttempt, AssessmentRequirement
+
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json=QUIZ)
+    job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": "Pool", "assessment_version_ids": [quiz["latest"]["id"]]})
+    ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
+    req_id = app["steps"][0]["requirement_id"]
+    answer_quiz(expert, req_id)
+
+    with SessionLocal() as db:  # the linked pass expires; a second, still-valid pass exists on the same version
+        req = db.get(AssessmentRequirement, req_id)
+        old = db.get(AssessmentAttempt, req.satisfying_attempt_id)
+        old.valid_until = clock.now() - timedelta(days=1)
+        new = AssessmentAttempt(
+            expert_id=old.expert_id, version_id=old.version_id, attempt_no=old.attempt_no + 1, status="passed",
+            started_at=clock.now(), submitted_at=clock.now(), answers={}, final_score=90,
+            valid_until=clock.now() + timedelta(days=30),
+        )
+        db.add(new)
+        db.commit()
+        old_id, new_id = old.id, new.id
+
+    r = expert.post(f"/api/v1/assessment-requirements/{req_id}/start")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "already_satisfied"
+    with SessionLocal() as db:
+        req = db.get(AssessmentRequirement, req_id)
+        assert req.status == "satisfied" and req.satisfying_attempt_id == new_id != old_id

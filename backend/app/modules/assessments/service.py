@@ -104,6 +104,10 @@ def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: 
     req = _owned_requirement(db, req_id, expert)
     if req.status == "satisfied" and not _still_valid(db, req):
         _reopen_expired(db, req)
+        if req.status == "satisfied":
+            # Re-pointed at another valid pass: keep that repair even though this request is refused,
+            # so project and application views stop reporting the expired attempt.
+            db.commit()
     if req.status == "satisfied":
         raise conflict("already_satisfied", "You have already passed this step")
     version = req.version
