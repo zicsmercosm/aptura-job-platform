@@ -12,7 +12,7 @@ type Version = {
   id: string; version: number; status: string; question_count: number; passing_score: number; max_attempts: number; validity_days: number;
   time_limit_minutes: number | null; auto_decide: boolean; instructions: string; deliverables: string[];
   policy: { permitted_tools?: string; confidentiality?: string; adjustments?: string }; questions: EditQ[];
-  generation: { source: string; model?: string; prompt_version?: string; dropped_questions?: number } | null;
+  generation: { source: string; model?: string; prompt_version?: string; dropped_questions?: number; dropped_reasons?: string[] } | null;
   reference_files: { id: string; filename: string; size_bytes: number }[]; pilot_reviews: Pilot[];
 };
 type Detail = { id: string; name: string; description: string; kind: string; skill_tags: string[]; versions_full: Version[] };
@@ -122,7 +122,8 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
       {draft && v.generation && (
         <Callout tone={v.generation.source === "ai" ? "info" : "warning"} className="mb-4" title={v.generation.source === "ai" ? "AI-generated draft: review before publishing" : "Template draft: no AI provider was configured"}>
           {v.generation.source === "ai"
-            ? <>Check every question, answer key and rubric below and edit anything that is wrong. Nothing is shown to candidates until you approve and publish.{v.generation.dropped_questions ? ` ${v.generation.dropped_questions} generated question(s) failed validation and were dropped; add replacements if you need them.` : ""}</>
+            ? <>Check every question, answer key and rubric below and edit anything that is wrong. Nothing is shown to candidates until you approve and publish.{v.generation.dropped_questions ? ` ${v.generation.dropped_questions} generated question(s) failed validation and were dropped; add replacements if you need them.` : ""}
+              {!!v.generation.dropped_reasons?.length && <span className="mt-1 block text-xs">Why: {v.generation.dropped_reasons.join("; ")}</span>}</>
             : <>This draft was filled from a template so the flow can be demonstrated offline. Replace the questions before publishing.</>}
         </Callout>
       )}

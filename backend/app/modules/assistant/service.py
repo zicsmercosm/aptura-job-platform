@@ -20,7 +20,7 @@ from app.modules.ai_usage import service as ai_usage
 from app.modules.assistant import context
 from app.modules.experts.models import ExpertProfile
 
-PROMPT_VERSION = "assistant-v1"
+PROMPT_VERSION = "assistant-v2"  # v2: availability context in hours
 CATEGORIES = ("assessment_adjustment", "payment", "project", "technical", "data_request", "other")
 
 SYSTEM = """You are the read-only support assistant in Aptura's expert portal.
@@ -68,8 +68,8 @@ def _fixture_answer(message: str, sources: list[dict]) -> AssistantAnswer:
         d = s["data"]
         if s["id"] == "availability":
             lines.append(f"Next week ({d['week_start']}): {('confirmed' if d['confirmed'] else d['source'].replace('_', ' '))}, "
-                         f"committed {d['committed_minutes'] / 60:g}h"
-                         + (f", spare {d['spare_minutes'] / 60:g}h" if d["spare_minutes"] is not None else ", spare unknown") + ".")
+                         f"committed {d['committed_hours']:g}h"
+                         + (f", spare {d['spare_hours']:g}h" if d["spare_hours"] is not None else ", spare unknown") + ".")
         elif s["id"] == "applications" and d["applications"]:
             a = d["applications"][0]
             lines.append(f"Your latest application ({a['job']}) is {a['status'].replace('_', ' ')}"

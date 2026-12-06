@@ -29,7 +29,7 @@ def _summary(v: AssessmentVersion) -> VersionSummary:
     return VersionSummary(id=v.id, version=v.version, question_count=len(v.questions), passing_score=v.passing_score,
                           max_attempts=v.max_attempts, validity_days=v.validity_days, time_limit_minutes=v.time_limit_minutes,
                           auto_decide=v.auto_decide, created_at=v.created_at, status=v.status, published_at=v.published_at,
-                          generation={k: (v.generation or {}).get(k) for k in ("source", "model", "prompt_version", "dropped_questions")} if v.generation else None)
+                          generation={k: (v.generation or {}).get(k) for k in ("source", "model", "prompt_version", "dropped_questions", "dropped_reasons")} if v.generation else None)
 
 
 def _out(d: AssessmentDefinition) -> AssessmentOut:

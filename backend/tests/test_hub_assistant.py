@@ -120,7 +120,7 @@ def test_assistant_uses_session_identity_and_allowlisted_context(ops, monkeypatc
     assert out["sources"][0]["id"] == f"hub:{p['id']}" and "https://tasks.example.com/hub" in out["answer"]
     with SessionLocal() as db:
         calls = db.scalars(select(AiCall).where(AiCall.capability == "assistant")).all()
-    assert len(calls) == 2 and all(c.prompt_version == "assistant-v1" for c in calls)
+    assert len(calls) == 2 and all(c.prompt_version == "assistant-v2" for c in calls)
 
 
 def test_assistant_restricted_during_assessment(ops, monkeypatch):
