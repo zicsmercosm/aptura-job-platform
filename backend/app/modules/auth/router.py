@@ -27,7 +27,7 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     full_name: str = Field(min_length=2, max_length=200)
-    # Notices the sign-up form showed, as "kind:version" (e.g. "privacy_notice:2026-12-trial-2"; a bare kind is
+    # Notices the sign-up form showed, as "kind:version" (e.g. "privacy_notice:2026-12-trial-3"; a bare kind is
     # accepted for older clients). Recorded as information given, not consent.
     acknowledged_notices: list[str] = Field(default_factory=list, max_length=5)
     ref: str | None = Field(None, max_length=64)  # campaign/referral/agency link code, for sign-up attribution

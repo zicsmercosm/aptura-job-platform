@@ -58,7 +58,10 @@ test("a new expert sees field errors, then confirms the profile and can apply", 
 
   // The dashboard no longer asks for confirmation and the expert can apply.
   await page.goto("/expert");
-  await expect(page.getByRole("link", { name: "Set up my profile" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
+  await expect(page.getByText("Loading your home page")).toHaveCount(0);
+  await expect(page.getByText("Confirm your profile")).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Review profile" })).toHaveCount(0);
   await page.goto("/expert/jobs");
   await page.getByRole("link", { name: /Software Engineers: AI code evaluation/ }).first().click();
   await page.getByRole("button", { name: /Apply with my profile/ }).click();

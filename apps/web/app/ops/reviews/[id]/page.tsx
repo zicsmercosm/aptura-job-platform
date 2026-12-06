@@ -17,7 +17,7 @@ type B = { question_id: string; points: number; earned: number | null; percent?:
 type Attempt = {
   id: string; expert_id: string; expert_name: string; assessment: string; version: number; attempt_no: number; max_attempts: number;
   status: string; auto_score: number | null; final_score: number | null; passing_score: number; grading_source: string | null;
-  grading_model: string | null; submitted_at: string | null; decision_reason: string | null; decided_by_name?: string | null;
+  grading_model: string | null; submitted_at: string | null; decision_reason: string | null; decided_by_name?: string | null; decision_source?: "person" | "automatic" | null;
   questions: Q[]; answers: Record<string, string | string[] | number>; breakdown: B[] | null;
   definition_id: string; version_id: string; late: boolean; files: F[]; reference_files: F[]; grants: { reason: string; at: string }[];
   draft_private?: boolean;
@@ -121,8 +121,10 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
             <p className="tnum text-3xl font-semibold tracking-tight">{suggested != null ? `${suggested}%` : "–"}</p>
             <div className="my-2 flex flex-wrap gap-1.5">
               {a.grading_source && <AiOriginBadge origin={a.grading_source === "ai" || a.grading_source === "ai_assisted" ? "ai" : a.grading_source} model={a.grading_model} label={a.grading_source === "deterministic" ? "Auto-marked" : undefined} />}
-              {a.decided_by_name ? <HumanDecisionBadge decided by={a.decided_by_name} />
-                : DONE.includes(a.status) ? <Badge><Cpu className="size-3" aria-hidden />Automatic result</Badge>
+              {/* Attribution is shown only when the API states it; an older API without decision_source shows "unknown". */}
+              {a.decision_source === "person" ? <HumanDecisionBadge decided by={a.decided_by_name ?? undefined} />
+                : a.decision_source === "automatic" ? <Badge><Cpu className="size-3" aria-hidden />Automatic result</Badge>
+                : DONE.includes(a.status) ? <Badge>Decided (attribution unknown)</Badge>
                 : <HumanDecisionBadge decided={false} />}
             </div>
             <p className="text-xs text-muted">Pass mark {a.passing_score}% · {a.grading_source === "deterministic" ? "auto-marked quiz" : a.grading_source === "ai" ? "AI-suggested, needs your decision" : a.grading_source === "ai_assisted" ? "AI-suggested for written answers; practical items need your marks" : "needs manual grading"}</p>

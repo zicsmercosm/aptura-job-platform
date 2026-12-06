@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// Four-eyes approval of a work record, in the browser: the ops user who imports a simulated week cannot approve its
-// records; the second ops user (finance) can. No payment is executed: approval only marks the record payable.
+// Four-eyes approval of a work record, in the browser: the ops user who enters a work record cannot approve it; the
+// second ops user (finance) can. No payment is executed: approval only marks the record payable.
 async function login(page: Page, email: string) {
   await page.goto("/login");
   await page.getByLabel("Email").fill(email);
@@ -21,13 +21,21 @@ test("the person who entered a work record cannot approve it; a second person ca
   const week = thisSaturday();
   const ops = await (await browser.newContext()).newPage();
   await login(ops, "ops@aptura.dev");
-  await ops.goto("/ops/earnings");
-  await ops.getByLabel("Week to import").fill(week);
-  await ops.getByRole("button", { name: /Import week from task platform/ }).click();
-  await expect(ops.getByText(/Simulated import: \d+ new/)).toBeVisible();
+  // Deterministic setup, independent of what the simulated task platform returns: ops enters one manual record for
+  // this week on a membership that has none yet.
+  const headers = { "X-Requested-With": "fetch" };
+  const existing: { membership_id: string; expert_name: string; week_start: string }[] =
+    await (await ops.request.get("/api/v1/ops/work-records", { headers })).json();
+  let expertName = "";
+  for (const m of new Map(existing.map((r) => [r.membership_id, r])).values()) {
+    if (existing.some((r) => r.membership_id === m.membership_id && r.week_start === week)) continue;
+    const res = await ops.request.post("/api/v1/ops/work-records", { headers, data: { membership_id: m.membership_id, week_start: week, minutes: 120, units: 4, note: "Four-eyes browser test" } });
+    if (res.status() === 201) { expertName = m.expert_name; break; }
+  }
+  expect(expertName, "a membership without a record this week").not.toBe("");
 
-  const row = (p: Page) => p.getByRole("row").filter({ hasText: week }).filter({ has: p.getByRole("button", { name: /approve/i }) }).first();
-  const expertName = (await row(ops).getByRole("cell").first().textContent())!.trim();
+  await ops.goto("/ops/earnings");
+  const row = (p: Page) => p.getByRole("row").filter({ hasText: week }).filter({ hasText: expertName }).filter({ has: p.getByRole("button", { name: /approve/i }) }).first();
   await row(ops).getByRole("button", { name: /approve/i }).click();
   await expect(ops.getByText("Someone other than the person who entered this record must approve it")).toBeVisible();
   await expect(row(ops)).toBeVisible();

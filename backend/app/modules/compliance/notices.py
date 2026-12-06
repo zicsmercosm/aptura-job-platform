@@ -3,7 +3,7 @@ the text's hash). These are trial texts for synthetic data, not legal advice and
 import hashlib
 
 PRIVACY_NOTICE = {
-    "version": "2026-12-trial-2",
+    "version": "2026-12-trial-3",
     "title": "Privacy notice",
     "text": (
         "What we collect: your account details, profile and CV, assessment and interview answers, weekly availability, "
@@ -11,8 +11,12 @@ PRIVACY_NOTICE = {
         "Why: to assess your fit for expert work, contact you about opportunities, onboard and contract you, plan "
         "project staffing and pay you. Aptura operations staff can see this information; other experts cannot.\n\n"
         "How AI is used: an AI model drafts your profile from your CV and suggests scores for written answers. You check "
-        "your profile before it is used, a person reviews every decision, and identity documents are never sent to an "
+        "your profile before it is used, an AI model never makes a decision, and identity documents are never sent to an "
         "AI model. See \"How we use AI\" for details.\n\n"
+        "Automatic results: some assessments with fixed answers (for example multiple choice) are marked against an "
+        "answer key, without AI. Where Aptura has set such an assessment to decide automatically, your pass or fail is "
+        "recorded without a person reviewing it, and if you use up your attempts the application can close "
+        "automatically. You are notified of the result. All other decisions are made by a person.\n\n"
         "Your rights and getting help: once signed in, open Support and choose \"My data (copy, correction or deletion)\" to ask for a copy of "
         "your data, a correction or deletion, or to ask a question. A person handles each request.\n\n"
         "How long we keep it: Aptura has not yet approved retention periods for this service. They will be added to "

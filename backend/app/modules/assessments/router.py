@@ -191,6 +191,8 @@ def _attempt_full(db: Session, a: AssessmentAttempt) -> dict:
         "submitted_at": a.submitted_at.isoformat() if a.submitted_at else None, "decision_reason": a.decision_reason,
         # Who recorded the decision; None when the result was automatic (for example an auto-marked quiz).
         "decided_by_name": (u.full_name if a.decided_by and (u := db.get(User, a.decided_by)) else None),
+        # Stated explicitly so a client never infers "automatic" from a missing name.
+        "decision_source": "person" if a.decided_by else ("automatic" if a.status in ("passed", "failed") else None),
         "questions": a.version.questions, "answers": a.answers if submitted else {}, "breakdown": a.breakdown if submitted else None,
         "draft_private": not submitted,
         "deliverables": a.version.deliverables, "late": bool(a.deadline_at and a.submitted_at and a.submitted_at > a.deadline_at + service.GRACE),

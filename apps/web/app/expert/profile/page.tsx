@@ -74,6 +74,22 @@ function validateProfile(f: Form): Errors {
   return e;
 }
 
+const NUMBER_FIELDS: [FieldKey, string, string][] = [
+  ["hourly_rate_expectation", "rate", "Enter an amount such as 45 or 45.50."],
+  ["weekly_availability_hours", "hours", "Enter hours as a whole number."],
+  ["years_experience", "years", "Enter years as a whole number."],
+];
+
+/** Number inputs whose text the browser could not parse (validity.badInput): their value reads as empty. */
+function unparsedNumbers(): Errors {
+  const e: Errors = {};
+  for (const [k, id, msg] of NUMBER_FIELDS) {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el?.validity.badInput) e[k] = msg;
+  }
+  return e;
+}
+
 /** Maps the API's "field: message" validation error to the field it names, when it is one of the form's fields. */
 function serverFieldError(error: unknown): Errors {
   if (!(error instanceof ApiError) || error.code !== "validation_error") return {};
@@ -110,12 +126,14 @@ function ProfileEditor() {
   const [errors, setErrors] = useState<Errors>({});
   const [justConfirmed, setJustConfirmed] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Bumped on every change to the form, so a save that finishes after further edits does not claim they are confirmed.
+  const revision = useRef(0);
 
   useEffect(() => {
     if (!p) return;
     const ex = p.extraction?.created_at ?? null;
     if (!form) { setForm(fromProfile(p, !p.profile_confirmed_at)); setLoadedExtraction(ex); }
-    else if (!p.profile_confirmed_at && ex && ex !== loadedExtraction) { setForm(fromProfile(p, true)); setLoadedExtraction(ex); toast.success("We've pre-filled your profile from your CV. Please check it."); }
+    else if (!p.profile_confirmed_at && ex && ex !== loadedExtraction) { revision.current += 1; setForm(fromProfile(p, true)); setLoadedExtraction(ex); toast.success("We've pre-filled your profile from your CV. Please check it."); }
   }, [p]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const upload = useMutation({
@@ -124,7 +142,7 @@ function ProfileEditor() {
   });
   const retry = useMutation({ mutationFn: (id: string) => post(`/me/documents/${id}/retry`), onSuccess: () => qc.invalidateQueries({ queryKey: ["profile"] }) });
   const save = useMutation({
-    mutationFn: (f: Form) => put<Profile>("/me/profile", {
+    mutationFn: ({ f }: { f: Form; rev: number }) => put<Profile>("/me/profile", {
       ...f,
       linkedin_url: f.linkedin_url || null, phone: f.phone || null, country: f.country || null, timezone: f.timezone || null,
       headline: f.headline || null, summary: f.summary || null,
@@ -134,13 +152,15 @@ function ProfileEditor() {
       skills: f.skills.filter((s) => s.name.trim()).map((s) => ({ name: s.name, evidence: s.evidence || null })),
       domains: f.domains.filter((s) => s.name.trim()).map((s) => ({ name: s.name, evidence: s.evidence || null })),
     }),
-    onSuccess: (saved) => {
+    onSuccess: (saved, { rev }) => {
       // Show the confirmed state from the API's own answer, then refresh everything that depends on the profile.
       qc.setQueryData(["profile"], saved);
       qc.invalidateQueries();
       setErrors({});
-      setJustConfirmed(true);
-      toast.success("Profile saved and confirmed");
+      // Only when the form still holds what was sent: later edits are not confirmed yet.
+      const unchanged = rev === revision.current;
+      setJustConfirmed(unchanged);
+      toast.success(unchanged ? "Profile saved and confirmed" : "Profile saved. You have changed it since; confirm again to save those changes.");
       if (next?.startsWith("/")) router.push(next);
     },
     onError: (err) => {
@@ -156,7 +176,9 @@ function ProfileEditor() {
   }
 
   if (isLoading || !p || !form) return <Spinner />;
+  const replaceForm = (f: Form) => { revision.current += 1; setForm(f); if (justConfirmed) setJustConfirmed(false); };
   const set = (patch: Partial<Form>) => {
+    revision.current += 1;
     setForm({ ...form, ...patch });
     // Clear an error as soon as its field is edited; the rest stay until the next attempt.
     const touched = Object.keys(patch).filter((k) => k in errors);
@@ -164,10 +186,12 @@ function ProfileEditor() {
     if (justConfirmed) setJustConfirmed(false);
   };
   const submit = () => {
-    const e = validateProfile(form);
+    // A number field holding text the browser cannot parse reports "" to the page; without this check the save would
+    // silently clear the stored value.
+    const e: Errors = { ...unparsedNumbers(), ...validateProfile(form) };
     setErrors(e);
     if (Object.keys(e).length) { focusFirst(e); return; }
-    save.mutate(form);
+    save.mutate({ f: form, rev: revision.current });
   };
   const errorList = FIELD_IDS.filter(([k]) => errors[k]);
   const serverHandled = Object.keys(serverFieldError(save.error)).length > 0;
@@ -200,7 +224,7 @@ function ProfileEditor() {
         {p.extraction && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-xs">
             <Sparkles className="size-4 text-primary" /> {p.extraction.source_label}
-            {p.profile_confirmed_at && <Button size="sm" variant="ghost" onClick={() => setForm(fromProfile(p, true))}>Use extracted data</Button>}
+            {p.profile_confirmed_at && <Button size="sm" variant="ghost" onClick={() => replaceForm(fromProfile(p, true))}>Use extracted data</Button>}
           </div>
         )}
         <ErrorBox error={upload.error} />

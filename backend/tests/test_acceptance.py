@@ -30,3 +30,17 @@ def test_answer_keys_and_grading_guidance_never_reach_the_candidate(ops, expert)
     # Ops keep the key.
     full = ops.ok("GET", f"/api/v1/ops/assessments/{quiz['id']}")
     assert "SECRET-GUIDANCE" in str(full)
+
+
+def test_profile_api_and_form_share_the_same_limits(expert):
+    """QA-001 follow-up: the API refuses what the web form refuses (unknown time zone, rate beyond cents), names the
+    field, and saves nothing; a valid profile with 45.50 is confirmed."""
+    from tests.test_journey import profile_body
+
+    for bad, field in (({"timezone": "Mars/Olympus"}, "timezone"), ({"hourly_rate_expectation": "45.555"}, "hourly_rate_expectation")):
+        r = expert.put("/api/v1/me/profile", json=profile_body(**bad))
+        assert r.status_code == 422, r.text
+        assert field in r.text
+    assert expert.ok("GET", "/api/v1/me/profile")["profile_confirmed_at"] is None
+    saved = expert.ok("PUT", "/api/v1/me/profile", json=profile_body(timezone=" Europe/London ", hourly_rate_expectation="45.50"))
+    assert saved["timezone"] == "Europe/London" and saved["profile_confirmed_at"]

@@ -49,9 +49,11 @@ async def validation_error(_: Request, exc: RequestValidationError):
     first = exc.errors()[0] if exc.errors() else {}
     loc = ".".join(str(p) for p in first.get("loc", []) if p not in ("body", "query"))
     msg = first.get("msg", "Invalid input").removeprefix("Value error, ")
+    # Only location, message and type: "ctx" can hold the exception object (not JSON) and "input" echoes what was sent.
+    details = [{"loc": list(e.get("loc", [])), "msg": e.get("msg"), "type": e.get("type")} for e in exc.errors()]
     return JSONResponse(
         status_code=422,
-        content={"error": {"code": "validation_error", "message": f"{loc}: {msg}" if loc else msg, "blocked_by": [], "details": exc.errors()}},
+        content={"error": {"code": "validation_error", "message": f"{loc}: {msg}" if loc else msg, "blocked_by": [], "details": details}},
         headers={},
     )
 
