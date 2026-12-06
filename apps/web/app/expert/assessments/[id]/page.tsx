@@ -299,7 +299,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         )}
         <ErrorBox error={submit.error} />
         {recovered && <Callout tone="warning">Answers you changed on this device but hadn&apos;t saved yet were restored. Check them before you submit.</Callout>}
-        <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
+        <div className="sticky bottom-20 z-10 -mx-1 sm:bottom-0 sm:mr-28 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
           <div className="min-w-0 flex-1 space-y-1.5 text-sm">
             <div className="flex max-w-xs items-center gap-2">
               <AnimatedProgress size="sm" value={answered} max={a.questions.length} tone="success" label={`${answered} of ${a.questions.length} questions answered`} />

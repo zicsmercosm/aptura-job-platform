@@ -474,7 +474,7 @@ export function TagInput({ value, onChange, placeholder, id }: { value: string[]
     setDraft("");
   };
   return (
-    <div className="rounded-lg border border-border bg-surface p-1.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-primary focus-within:ring-3 focus-within:ring-primary/20">
+    <div className="min-h-9 rounded-lg border border-border bg-surface px-1.5 py-1 shadow-xs transition-[border-color,box-shadow] focus-within:border-primary focus-within:ring-3 focus-within:ring-primary/20">
       <div className="flex flex-wrap gap-1.5">
         {value.map((t) => (
           <span key={t} className="inline-flex items-center gap-1 rounded-md bg-surface-3 py-0.5 pl-2 pr-1 text-xs font-medium">
@@ -484,7 +484,7 @@ export function TagInput({ value, onChange, placeholder, id }: { value: string[]
         ))}
         <input
           id={id}
-          className="min-w-32 flex-1 bg-transparent px-1 py-1 text-sm outline-none placeholder:text-subtle focus-visible:outline-none"
+          className="min-w-32 flex-1 bg-transparent px-1 py-0.5 text-sm outline-none placeholder:text-subtle focus-visible:outline-none"
           value={draft}
           placeholder={placeholder}
           onChange={(e) => setDraft(e.target.value)}

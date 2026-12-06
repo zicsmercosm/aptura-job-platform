@@ -127,7 +127,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
       )}
       </SwapPanel>
       <div className="mt-4"><ErrorBox error={submit.error} /></div>
-      <div className="sticky bottom-0 z-10 -mx-1 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
+      <div className="sticky bottom-20 z-10 -mx-1 sm:bottom-0 sm:mr-28 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
         <p className="flex items-center gap-1.5 text-xs text-muted" role="status" aria-live="polite">{draft.error ? <span className="flex items-center gap-1.5 text-danger"><CloudOff className="size-3.5" aria-hidden />Draft not saved yet. <button type="button" className="font-medium underline" onClick={draft.retry}>Retry</button></span>
           : draft.saving ? <><Loader2 className="size-3.5 animate-spin" aria-hidden />Saving draft…</> : draft.savedAt ? <><CheckCircle2 className="size-3.5 text-success" aria-hidden />Draft saved {new Date(draft.savedAt).toLocaleTimeString()}</> : "Your draft saves as you type"}</p>
         <div className="flex gap-2">

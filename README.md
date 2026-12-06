@@ -167,10 +167,10 @@ after using both quiz attempts, an offer not yet accepted, an ID awaiting verifi
   qualification, assistant restrictions across sessions, the ops assistant, and fixed, on-acceptance and unverified-hours
   payments.
 
-**Latest results** (6 December 2026, cloud sandbox, fixture AI): backend `pytest` 114 passed; web `npm run lint`
-(typegen + `tsc`) clean; `npm run build` succeeded; Playwright 4 of 4 passed on a freshly reset and seeded stack
-(journey, ops-only access, admin override, final-product scenario). A fresh database ran migrations `0001` to `0008`
-and the full seed without errors.
+**Latest results** (6 December 2026, cloud sandbox, fixture AI, after the frontend polish): backend `pytest` 156
+passed; web `npm run lint` (typegen + `tsc`) clean; `npm run build` succeeded; Playwright 5 of 5 passed on a freshly
+reset and seeded stack (journey, ops-only access, admin override, compliance with assistant restriction and integrity
+review, final-product scenario). A fresh database ran all migrations and the full seed without errors.
 - **Extraction eval** scores the configured LLM against hand-labelled gold for 17 synthetic CVs: skill precision/recall/F1,
   domain precision/recall, years, evidence-support rate, structured-output validity, latency, tokens, reported cost, and
   failure examples. In fixture mode it only checks the harness (1.0 by construction). Latest live run (Haiku 5.5 via
