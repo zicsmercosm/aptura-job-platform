@@ -1,4 +1,5 @@
 import uuid
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
 from fastapi.responses import Response
@@ -135,9 +136,15 @@ def grant_attempt(expert_id: uuid.UUID, version_id: uuid.UUID, body: GrantIn, us
 
 # --- Files (reference documents and deliverables) ----------------------------------------------------
 
+def content_disposition(filename: str) -> str:
+    """ASCII fallback plus RFC 5987 filename* so non-Latin-1 names don't break the header."""
+    ascii_name = filename.encode("ascii", "replace").decode().replace("?", "_").replace('"', "_").replace("\\", "_") or "download"
+    return f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(filename, safe='')}"
+
+
 def _send(data: bytes, content_type: str, filename: str) -> Response:
     return Response(data, media_type=content_type, headers={
-        "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "private, no-store",
+        "Content-Disposition": content_disposition(filename), "Cache-Control": "private, no-store",
         "X-Content-Type-Options": "nosniff"})
 
 

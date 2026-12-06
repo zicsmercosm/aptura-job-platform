@@ -14,7 +14,9 @@ export function Invitations() {
   const decline = useMutation({
     mutationFn: (id: string) => post(`/me/job-invitations/${id}/decline`),
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["job-invitations-me"] }); qc.invalidateQueries({ queryKey: ["recommendations"] }); toast.success("Invitation declined"); },
+    onError: (e) => toast.error((e as Error).message),
   });
+  if (q.isError) return <Card className="text-sm text-danger">Couldn&apos;t load your invitations. <button className="underline" onClick={() => q.refetch()}>Try again</button></Card>;
   if (!q.data?.length) return null;
   return (
     <Card className="space-y-2" data-testid="job-invitations">

@@ -90,7 +90,10 @@ def _fixture_answer(message: str, sources: list[dict]) -> AssistantAnswer:
         if len(lines) >= 3:
             break
     needs_human = any(k in message.lower() for k in ("human", "person", "dispute", "wrong", "complain")) or not lines
-    return AssistantAnswer(answer=" ".join(lines) or "I don't have that information. A person on the ops team can help.",
+    text = " ".join(lines) or "I don't have that information. A person on the ops team can help."
+    if len(text) > 1500:  # long Project Hub titles or help text: stay within the answer schema
+        text = text[:1490].rsplit(" ", 1)[0] + " …"
+    return AssistantAnswer(answer=text,
                            cited_source_ids=cited, needs_human=needs_human,
                            handoff_category=_guess_category(message) if needs_human else None)
 

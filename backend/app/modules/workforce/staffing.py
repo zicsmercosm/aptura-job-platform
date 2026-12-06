@@ -1,6 +1,8 @@
 """Staffing requests on a project workspace, offers of extra hours that reserve capacity, and acceptance.
 
-Lock order everywhere: staffing request row, then the expert/week availability row, then the reservation.
+Lock order everywhere: staffing request row, then the expert/week availability row, then the membership, then the
+reservation. Ending a membership locks only the membership row, so it serialises with offers and acceptances
+without forming a cycle.
 Offers to people not yet on the project go through the existing invitation and assignment flow; a staffing offer
 is for additional hours from an assigned member."""
 import uuid
@@ -18,7 +20,7 @@ from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile, ExpertSkill, Skill
 from app.modules.notifications.service import notify, notify_ops
 from app.modules.projects.models import Project, ProjectMembership
-from app.modules.workforce import service
+from app.modules.workforce import calendar, service
 from app.modules.workforce.models import AllocationReservation, StaffingRequest, WeeklyAllocation
 
 OPEN = ("open", "partially_filled")
@@ -37,6 +39,7 @@ def create(db: Session, project: Project, week: date, mode: str, hours: float, s
                         notes=notes, created_by=actor.id)
     db.add(r)
     db.flush()
+    _refresh_status(db, r)  # a target already met by existing commitments starts as filled
     audit.record(db, actor_id=actor.id, entity_type="staffing_request", entity_id=r.id, action="staffing_request_created",
                  meta={"project_id": str(project.id), "week_start": week.isoformat(), "mode": mode, "minutes": minutes})
     return r
@@ -79,7 +82,8 @@ def _refresh_status(db: Session, r: StaffingRequest) -> None:
         return
     s = summary(db, r)
     filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
-    r.status = "filled" if filled >= r.minutes else "partially_filled" if s["accepted_minutes"] > 0 else "open"
+    r.status = "filled" if filled >= r.minutes else "partially_filled" if s["accepted_minutes"] > 0 or (
+        r.mode == "target" and filled > 0) else "open"
 
 
 def _skills(db: Session, expert_id: uuid.UUID) -> set[str]:
@@ -131,7 +135,12 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     if m is None:
         raise conflict("not_on_project", "Extra hours can only be offered to an assigned team member",
                        [Blocker("not_on_project", "Invite this expert to the project first; staffing offers add hours to an existing engagement")])
+    if r.project.status == "closed":
+        raise conflict("project_closed", "This project is closed")
     service.lock_row(db, expert_id, r.week_start)
+    m = get_locked(db, ProjectMembership, m.id)  # re-read under lock: a concurrent end_membership wins or waits
+    if m.status != "assigned":
+        raise conflict("not_on_project", "This expert is no longer assigned to the project")
     if db.scalar(select(AllocationReservation.id).where(
             AllocationReservation.staffing_request_id == r.id, AllocationReservation.expert_id == expert_id,
             AllocationReservation.status == "offered", AllocationReservation.expires_at > clock.now())):
@@ -166,6 +175,7 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         raise not_found("Offer")
     r = get_locked(db, StaffingRequest, peek.staffing_request_id)
     service.lock_row(db, expert.id, peek.week_start)
+    m = get_locked(db, ProjectMembership, peek.membership_id)
     res = get_locked(db, AllocationReservation, reservation_id)
     if res.status != "offered":
         raise conflict("offer_closed", f"This offer is already {res.status}")
@@ -179,9 +189,12 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         notify_ops(db, "staffing_offer_declined", f"{expert.full_name} declined extra hours", r.project.name,
                    f"/ops/projects/{r.project_id}")
     else:
-        m = db.get(ProjectMembership, res.membership_id)
         if m is None or m.status != "assigned":
             raise conflict("not_on_project", "You are no longer on this project")
+        if r.project.status == "closed" or r.status not in (*OPEN, "filled"):
+            raise conflict("request_closed", "This project or staffing request is closed")
+        if calendar.bounds(res.week_start)[1] <= clock.now():
+            raise conflict("week_ended", "That week has already ended")
         cap = service.capacity(db, expert.id, res.week_start)
         if not cap["confirmed"]:
             raise conflict("availability_unconfirmed", "Confirm your availability for that week first",
@@ -219,9 +232,9 @@ def set_status(db: Session, request_id: uuid.UUID, status: str, actor: User) -> 
     return r
 
 
-def expire_offers(db: Session) -> int:
+def expire_offers(db: Session, now=None) -> int:
     rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered",
-                                                          AllocationReservation.expires_at <= clock.now())
+                                                          AllocationReservation.expires_at <= (now or clock.now()))
                       .with_for_update(skip_locked=True, of=AllocationReservation)).all()
     for res in rows:
         res.status = "expired"
@@ -229,9 +242,14 @@ def expire_offers(db: Session) -> int:
 
 
 def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
-    rows = db.scalars(select(AllocationReservation).where(AllocationReservation.expert_id == expert.id)
-                      .order_by(AllocationReservation.created_at.desc()).limit(20)).all()
     now = clock.now()
+    # Every open offer, plus recent history: an outstanding offer never drops out behind older ones.
+    open_ = db.scalars(select(AllocationReservation).where(AllocationReservation.expert_id == expert.id,
+                                                           AllocationReservation.status == "offered", AllocationReservation.expires_at > now)
+                       .order_by(AllocationReservation.created_at.desc())).all()
+    recent = db.scalars(select(AllocationReservation).where(AllocationReservation.expert_id == expert.id)
+                        .order_by(AllocationReservation.created_at.desc()).limit(20)).all()
+    rows = open_ + [x for x in recent if x not in open_]
     return [{"id": str(x.id), "project_name": x.request.project.name, "project_id": str(x.request.project_id),
              "week_start": x.week_start.isoformat(), "minutes": x.minutes,
              "status": "expired" if x.status == "offered" and x.expires_at <= now else x.status,

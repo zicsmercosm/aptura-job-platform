@@ -57,6 +57,7 @@ def upsert(db: Session, project: Project, body: dict, actor: User, resource: Pro
     if kind in ("video", "external_workspace") and not url:
         raise DomainError("url_required", "Add the https link", 422)
     new = resource is None
+    was_published = bool(resource and resource.published)
     r = resource or ProjectResource(project_id=project.id, created_by=actor.id)
     r.kind, r.title, r.body, r.url = kind, body["title"].strip(), body.get("body", ""), url
     r.audience = body.get("audience", "team")
@@ -66,7 +67,7 @@ def upsert(db: Session, project: Project, body: dict, actor: User, resource: Pro
     db.flush()
     audit.record(db, actor_id=actor.id, entity_type="project_resource", entity_id=r.id,
                  action="hub_resource_created" if new else "hub_resource_updated", meta={"project_id": str(project.id), "kind": kind})
-    if new and kind == "announcement" and r.published:
+    if kind == "announcement" and r.published and (new or not was_published):  # created live, or a draft published now
         statuses = TEAM if r.audience == "team" else INVITEES
         for m in db.scalars(select(ProjectMembership).where(ProjectMembership.project_id == project.id,
                                                             ProjectMembership.status.in_(statuses))).all():
@@ -82,7 +83,9 @@ def attach_file(db: Session, r: ProjectResource, filename: str, data: bytes, act
         raise DomainError("not_a_document", "Files can only be attached to document resources", 422)
     content_type, _digest = check_upload(filename, data, list(DOC_TYPES))
     r.filename, r.content_type, r.size_bytes = safe_filename(filename), content_type, len(data)
-    r.storage_key = f"projects/{r.project_id}/hub/{r.id}"
+    # A new key per upload: the previous object stays intact until this metadata commits, and concurrent
+    # replacements can't leave one upload's metadata pointing at another's bytes.
+    r.storage_key = f"projects/{r.project_id}/hub/{r.id}/{uuid.uuid4()}"
     get_storage().put(r.storage_key, data, content_type)
     audit.record(db, actor_id=actor.id, entity_type="project_resource", entity_id=r.id, action="hub_file_attached")
     return r

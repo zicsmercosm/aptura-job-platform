@@ -137,15 +137,20 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 | Module | What it owns | Key rules |
 |---|---|---|
 | `assessments` (extended), `compliance` | Draft/publish versions, AI-assisted drafting, numeric/URL/file deliverables, reference files, pilot reviews, notices, acknowledgements, support requests | Files are checked by content and always marked by a person; notices are versioned and acknowledgement is not consent |
-| `workforce` | Weekly availability, recurring and one-off allocations, staffing requests, reservations, scheduler runs, profile refresh | Saturday-to-Saturday Europe/London week; total, commitments, allocations, reservations and spare kept apart; lock order request → availability → reservation ([ADR 0003](adr/0003-operational-week-and-capacity-ledger.md)) |
+| `workforce` | Weekly availability, recurring and one-off allocations, staffing requests, reservations, scheduler runs, profile refresh | Saturday-to-Saturday week in `OPERATIONAL_TIMEZONE` (default Europe/London); total, commitments, allocations, reservations and spare kept apart; lock order request → availability → membership → reservation ([ADR 0003](adr/0003-operational-week-and-capacity-ledger.md)) |
 | `sourcing` | Job visibility (public, internal, invite-only), job invitations, recommendations, campaign/agency/referral links, visits, attribution, funnel | Visibility enforced in every job query; a link only attributes, it never grants access; visitors hashed with HMAC |
 | `hub`, `assistant`, `expert_dashboard` | Project Hub resources, the support assistant, the expert home summary | Hub access by membership and audience; assistant over allowlisted read-only functions ([ADR 0004](adr/0004-read-only-support-assistant.md)) |
 | `earnings` | Work records, payouts, performance feedback, payment policy per project, `TaskPlatformProvider` | Four-eyes approval, rate snapshots, per-currency totals, simulated data labelled ([ADR 0005](adr/0005-earnings-and-mock-task-platform.md)) |
 | `interviews` | Templates, sessions, written and recorded answers, AI suggestions, human decisions | Text-only AI evaluation on separate dimensions, no voice inference ([ADR 0006](adr/0006-reduced-scope-async-interviewer.md)) |
-| `ai_usage` | `ai_calls` log for every model call | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
+| `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
 
 The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
-from the demo command `python -m app.modules.workforce.scheduler --at <ISO time>`, never sends a prompt twice.
+from the demo command `python -m app.modules.workforce.scheduler --at <ISO time>` (refused outside local, test and
+demo environments, since it writes with a simulated clock), never sends a prompt twice.
+
+Rollback note for sourcing: once ops publish an internal or invite-only job, an API older than migration `0005` must not
+serve traffic, because it has no audience check and would list the job publicly. Roll back the API only after setting
+such jobs back to public or closing them.
 
 ## Security
 
@@ -167,7 +172,15 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   the handler leaves the same state as one killed mid-handler, so the 30-minute sweep charges it an attempt. Telling them
   apart would need a commit between the row lock and the handler, which the lock-through-handler design rules out.
 
-- **Retakes after expiry** are limited by the version's lifetime attempt count; ops can publish a new version if needed.
+- **Retakes after expiry** are limited by the version's lifetime attempt count; ops can grant an extra attempt (audited).
+- **Grant racing a final review (accepted trade-off).** If ops grant an extra attempt at the same moment another
+  reviewer fails the expert's last attempt, the review can still close the step and reject the application, because
+  grants and exhaustion use different lock paths (unifying them risks a lock-order cycle with submission). The grant is
+  kept, so ops can see it and grant again to reopen. Low probability: it needs two ops users acting on the same expert
+  within one request's duration.
+- **Internal visibility** follows the expert's relationship with Aptura: an accepted platform offer or an assigned or
+  completed project. An expert removed from one project usually keeps their accepted offer and so stays internal; that
+  is intended, since removal is about one project, not the platform relationship.
 
 ## Migrations
 

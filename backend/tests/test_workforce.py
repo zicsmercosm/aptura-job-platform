@@ -296,3 +296,18 @@ def test_ops_capacity_overview(wed):
     row = ov["experts"][0]
     assert row["name"] == "Overview Expert" and row["shortfall_minutes"] == 480 and row["review_status"] == "needs_review"
     assert ov["totals"]["committed_minutes"] == 1200
+
+
+def test_closed_project_blocks_offers_and_acceptance(wed):
+    ops = login_ops()
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Closing project", "capacity": 5})
+    e, eid = ready_expert(ops, "c@test.dev", "Closing Member")
+    assign(ops, e, eid, p["id"], 10)
+    e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 20})
+    req = ops.ok("POST", f"{API}/ops/projects/{p['id']}/staffing-requests", 201, json={"week_start": NEXT, "hours": 8})
+    offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
+    ops.ok("POST", f"{API}/ops/projects/{p['id']}/status", json={"status": "closed"})
+    r = e.post(f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True})
+    assert r.status_code == 409 and r.json()["error"]["code"] in ("request_closed", "not_on_project")
+    assert e.ok("GET", f"{API}/me/availability/{NEXT}")["committed_minutes"] in (0, 600)  # no one-off hours were added
+    assert all(c["one_off_minutes"] == 0 for c in e.ok("GET", f"{API}/me/availability/{NEXT}")["commitments"])

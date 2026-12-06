@@ -75,7 +75,7 @@ def _audio_type(filename: str, data: bytes) -> str:
     sig_ok = {
         "webm": data[:4] == b"\x1a\x45\xdf\xa3",
         "wav": data[:4] == b"RIFF" and data[8:12] == b"WAVE",
-        "mp3": data[:3] == b"ID3" or (data[0] == 0xFF and (data[1] & 0xE0) == 0xE0),
+        "mp3": data[:3] == b"ID3" or (len(data) > 1 and data[0] == 0xFF and (data[1] & 0xE0) == 0xE0),
         "m4a": data[4:8] == b"ftyp",
         "ogg": data[:4] == b"OggS",
     }[ext]

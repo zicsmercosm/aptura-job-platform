@@ -1,7 +1,7 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Mic, Square, Upload } from "lucide-react";
-import { use, useRef, useState } from "react";
+import { use, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Card, ErrorBox, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
@@ -10,12 +10,15 @@ type Answer = { text?: string; transcript_source?: "typed" | "simulated"; audio_
 type S = { id: string; name: string; description: string; status: string; due_at: string | null; questions: { id: string; prompt: string; max_minutes: number }[];
   answers: Record<string, Answer>; outcome: string | null; feedback: string | null };
 
-function QuestionCard({ s, q, i, editable }: { s: S; q: S["questions"][number]; i: number; editable: boolean }) {
+function QuestionCard({ s, q, i, editable, onBusy }: { s: S; q: S["questions"][number]; i: number; editable: boolean; onBusy: (id: string, busy: boolean) => void }) {
   const qc = useQueryClient();
   const a = s.answers[q.id] ?? {};
   const [text, setText] = useState(a.transcript_source === "typed" ? a.text ?? "" : "");
   const [recording, setRecording] = useState(false);
   const rec = useRef<MediaRecorder | null>(null);
+  const stream = useRef<MediaStream | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tearingDown = useRef(false);
   const fileRef = useRef<HTMLInputElement>(null);
   const set = (v: S) => qc.setQueryData(["interview", s.id], v);
   const saveText = useMutation({ mutationFn: () => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text }), onSuccess: (v) => { set(v); toast.success("Answer saved"); }, onError: (e) => toast.error((e as Error).message) });
@@ -23,17 +26,39 @@ function QuestionCard({ s, q, i, editable }: { s: S; q: S["questions"][number]; 
     mutationFn: (f: File) => { const fd = new FormData(); fd.append("file", f); return api<S>(`/me/interviews/${s.id}/answers/${q.id}/audio`, { method: "POST", form: fd }); },
     onSuccess: (v) => { set(v); toast.success("Recording saved"); }, onError: (e) => toast.error((e as Error).message),
   });
+  const busy = recording || saveText.isPending || upload.isPending;
+  useEffect(() => onBusy(q.id, busy), [q.id, busy, onBusy]);
+  const releaseMic = () => {
+    if (timer.current) clearTimeout(timer.current);
+    stream.current?.getTracks().forEach((t) => t.stop());
+    stream.current = null;
+  };
+  // Leaving the page stops the recorder and the microphone, and nothing is uploaded after teardown.
+  useEffect(() => () => {
+    tearingDown.current = true;
+    if (rec.current?.state === "recording") rec.current.stop();
+    releaseMic();
+    onBusy(q.id, false);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   async function toggle() {
     if (recording) { rec.current?.stop(); return; }
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const r = new MediaRecorder(stream, { mimeType: "audio/webm" });
+      stream.current = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const r = new MediaRecorder(stream.current, { mimeType: "audio/webm" });
       const chunks: Blob[] = [];
       r.ondataavailable = (e) => chunks.push(e.data);
-      r.onstop = () => { stream.getTracks().forEach((t) => t.stop()); setRecording(false); upload.mutate(new File(chunks, `answer-${q.id}.webm`, { type: "audio/webm" })); };
+      r.onstop = () => {
+        releaseMic();
+        if (tearingDown.current) return;
+        setRecording(false);
+        upload.mutate(new File(chunks, `answer-${q.id}.webm`, { type: "audio/webm" }));
+      };
       r.start(); rec.current = r; setRecording(true);
-      setTimeout(() => r.state === "recording" && r.stop(), q.max_minutes * 60_000);
-    } catch { toast.error("Microphone not available. You can type your answer or upload a recording instead."); }
+      timer.current = setTimeout(() => r.state === "recording" && r.stop(), q.max_minutes * 60_000);
+    } catch {
+      releaseMic();
+      toast.error("Microphone not available. You can type your answer or upload a recording instead.");
+    }
   }
   return (
     <Card className="space-y-3" data-testid="interview-question">
@@ -61,6 +86,9 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const qc = useQueryClient();
   const q = useQuery({ queryKey: ["interview", id], queryFn: () => api<S>(`/me/interviews/${id}`) });
   const start = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/start`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
+  const [busy, setBusy] = useState<Record<string, boolean>>({});
+  const onBusy = useCallback((qid: string, b: boolean) => setBusy((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
+  const anyBusy = Object.values(busy).some(Boolean);
   const submit = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/submit`), onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); }, onError: (e) => toast.error((e as Error).message) });
   if (q.isLoading) return <Spinner />;
   if (q.error || !q.data) return <ErrorBox error={q.error} />;
@@ -76,8 +104,8 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
       </Card>
       {s.status === "invited" ? <Button onClick={() => start.mutate()} loading={start.isPending}>Start interview</Button> : (
         <div className="space-y-4">
-          {s.questions.map((qq, i) => <QuestionCard key={qq.id + (s.answers[qq.id]?.audio_id ?? "")} s={s} q={qq} i={i} editable={editable} />)}
-          {editable && <Button onClick={() => submit.mutate()} loading={submit.isPending}>Submit for review</Button>}
+          {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} onBusy={onBusy} />)}
+          {editable && <Button onClick={() => submit.mutate()} loading={submit.isPending} disabled={anyBusy} title={anyBusy ? "Finish recording or saving first" : undefined}>Submit for review</Button>}
           {s.status === "decided" && <Card><p className="font-semibold">Result: <StatusBadge status={s.outcome ?? ""} /></p>{s.feedback && <p className="mt-1 text-sm">{s.feedback}</p>}</Card>}
         </div>
       )}

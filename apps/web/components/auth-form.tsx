@@ -31,13 +31,14 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
     try {
       const body: Record<string, unknown> = Object.fromEntries(f);
       delete body.informed;
-      if (mode === "register") { body.acknowledged_notices = Object.keys(notices.data ?? {}); body.ref = currentRef(); }
+      if (mode === "register") { body.acknowledged_notices = Object.entries(notices.data ?? {}).map(([k, n]) => `${k}:${n.version}`); body.ref = currentRef(); }
       const me = await post<Me>(`/auth/${mode}`, body);
       qc.setQueryData(["me"], me);
       const dest = next && next.startsWith("/") ? next : mode === "register" ? "/expert/profile" : homeFor(me);
       router.push(dest);
     } catch (err) {
       setError(err);
+      if ((err as { code?: string }).code === "notice_changed") { setInformed(false); qc.invalidateQueries({ queryKey: ["notices"] }); }
     } finally {
       setLoading(false);
     }
@@ -63,7 +64,9 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
                     <summary className="cursor-pointer font-medium">{n.title} <span className="text-xs text-muted">({n.version})</span></summary>
                     <p className="mt-1 text-muted">{n.text}</p>
                   </details>
-                )) : <p className="text-muted">Loading notices…</p>}
+                )) : notices.isError ? (
+                  <p className="text-danger">Couldn&apos;t load the notices. <button type="button" className="underline" onClick={() => notices.refetch()}>Try again</button></p>
+                ) : <p className="text-muted">Loading notices…</p>}
                 <label className="flex items-start gap-2">
                   <input type="checkbox" name="informed" required checked={informed} onChange={(e) => setInformed(e.target.checked)} className="mt-1" />
                   <span>I have read the privacy notice and how AI is used. <span className="text-muted">(This records that you were informed. It is not consent.)</span></span>

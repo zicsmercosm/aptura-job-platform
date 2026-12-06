@@ -4,12 +4,11 @@ Each takes the expert resolved from the session (never an id from the browser or
 snapshot of that expert's own records. None of them returns contact details, identity documents, banking data,
 internal ops notes, AI analyses of the expert, answer keys, or anything about other experts."""
 import uuid
-from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core import clock
+from app.core.config import get_settings
 from app.modules.applications.models import Application
 from app.modules.assessments.models import AssessmentAttempt, AssessmentRequirement
 from app.modules.compliance.models import SupportRequest
@@ -21,7 +20,7 @@ from app.modules.workforce import service as workforce
 
 HELP = [
     {"id": "help:availability", "title": "Help: weekly availability", "link": "/expert",
-     "text": "Weeks run Saturday to Friday (UK time). From Wednesday you confirm next week's hours: same, more, less or "
+     "text": f"Weeks run Saturday to Friday ({get_settings().operational_timezone} time). From Wednesday you confirm next week's hours: same, more, less or "
              "unavailable. If you don't answer, only your existing project commitments carry forward; spare hours are "
              "never assumed. Fewer hours than you are committed to is reviewed by the ops team."},
     {"id": "help:assessments", "title": "Help: assessments", "link": "/expert/applications",
@@ -144,12 +143,10 @@ HELP_KEYWORDS = {
 
 
 def active_attempt(db: Session, e: ExpertProfile) -> AssessmentAttempt | None:
-    now = clock.now()
-    for a in db.scalars(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == e.id,
-                                                        AssessmentAttempt.status == "in_progress")).all():
-        if a.deadline_at is None or a.deadline_at + timedelta(minutes=2) > now:
-            return a
-    return None
+    """Any attempt still in progress, even past its deadline: a late submission is still accepted (and marked
+    late), so the assistant stays restricted until the attempt is closed."""
+    return db.scalar(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == e.id,
+                                                     AssessmentAttempt.status == "in_progress").limit(1))
 
 
 def gather(db: Session, e: ExpertProfile, route_key: str, message: str, project_id: uuid.UUID | None) -> list[dict]:

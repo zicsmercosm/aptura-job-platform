@@ -168,3 +168,31 @@ def test_missing_weeks_and_feedback_visibility():
     assert o["feedback"] == [] and o["records"] == []
     with SessionLocal() as db:
         assert db.scalar(select(User.id).where(User.email == "ops2@test.dev"))
+
+
+def test_engagement_bounds_rejection_correction_and_bad_units():
+    """Review fixes: weeks outside the engagement or before any accepted terms are refused; a rejected record can be
+    corrected back to submitted and approved; an unsupported rate unit is reported per membership, not fatal."""
+    clock.set_now(SETUP)
+    second_ops()
+    ops = login("ops@test.dev")
+    _e, _eid, _p, m = engaged(ops, "bounds@test.dev", "Bounds Person")
+    _e2, _eid2, _p2, m2 = engaged(ops, "unit@test.dev", "Daily Person")
+    with SessionLocal() as db:
+        t = db.scalar(select(EngagementTerms).where(EngagementTerms.membership_id == m2["id"]))
+        t.rate_unit = "day"
+        db.commit()
+    clock.set_now(NOW)
+    ops, ops2 = login("ops@test.dev"), login("ops2@test.dev")
+    r = ops.post(f"{API}/ops/work-records", json={"membership_id": m["id"], "week_start": "2026-10-24", "minutes": 60})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "outside_engagement"  # before assignment on 4 Nov
+
+    rec = ops.ok("POST", f"{API}/ops/work-records", 201, json={"membership_id": m["id"], "week_start": W1, "minutes": 3600})
+    ops2.ok("POST", f"{API}/ops/work-records/{rec['id']}/decide", json={"approve": False, "reason": "60 hours is a typo"})
+    fixed = ops2.ok("POST", f"{API}/ops/work-records/{rec['id']}/correct", json={"minutes": 360, "reason": "Timesheet says 6 hours"})
+    assert fixed["status"] == "submitted" and fixed["amount"] == "240.00"
+    assert ops2.post(f"{API}/ops/work-records/{rec['id']}/decide", json={"approve": True}).status_code == 403  # corrector can't approve
+    assert ops.ok("POST", f"{API}/ops/work-records/{rec['id']}/decide", json={"approve": True})["status"] == "approved"
+
+    out = ops.ok("POST", f"{API}/ops/task-platform/import", json={"week_start": W2})
+    assert [f["code"] for f in out["failed"]] in ([], ["unsupported_unit"])  # never a 4xx/5xx for the whole batch

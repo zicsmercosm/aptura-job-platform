@@ -1,7 +1,7 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Card, Input, LinkButton } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
@@ -54,8 +54,15 @@ export function AvailabilityCard() {
   const [mode, setMode] = useState<null | "more" | "less">(null);
   const [hours, setHours] = useState("");
   const [editing, setEditing] = useState(false);
+  // The editor is bound to the week it was opened for: if the server's "next week" rolls over while it is open,
+  // the edit is dropped rather than saved against a different week.
+  const [editWeek, setEditWeek] = useState<string | null>(null);
+  useEffect(() => {
+    if (q.data && editWeek && q.data.week_start !== editWeek) { setMode(null); setHours(""); setEditing(false); setEditWeek(null); }
+    else if (q.data && !editWeek) setEditWeek(q.data.week_start);
+  }, [q.data, editWeek]);
   const save = useMutation({
-    mutationFn: (h: number) => put<Capacity>(`/me/availability/${q.data!.week_start}`, { hours: h }),
+    mutationFn: (h: number) => put<Capacity>(`/me/availability/${editWeek ?? q.data!.week_start}`, { hours: h }),
     onSuccess: (c) => {
       qc.invalidateQueries({ queryKey: ["availability-next"] });
       setMode(null); setHours(""); setEditing(false);

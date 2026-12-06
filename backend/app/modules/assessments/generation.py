@@ -109,14 +109,17 @@ def _to_version(g: GeneratedAssessment) -> tuple[VersionIn, int]:
             dropped += 1
     if not kept:
         raise DomainError("ai_output_invalid", "The AI draft had no usable questions. Try again or adjust the brief.", 502)
-    v = VersionIn(
-        instructions=g.instructions[:8000], deliverables=[d[:300] for d in g.deliverables][:20],
-        policy={"permitted_tools": g.permitted_tools[:2000], "confidentiality": g.confidentiality[:2000],
-                "adjustments": "If you need an adjustment (extra time, a different format), contact Support before starting."},
-        questions=kept, passing_score=min(max(g.passing_score or 70, 1), 100),
-        time_limit_minutes=g.time_limit_minutes if g.time_limit_minutes and 1 <= g.time_limit_minutes <= 480 else None,
-        max_attempts=2, validity_days=365, auto_decide=False,
-    )
+    try:
+        v = VersionIn(
+            instructions=g.instructions[:8000], deliverables=[d[:300] for d in g.deliverables][:20],
+            policy={"permitted_tools": g.permitted_tools[:2000], "confidentiality": g.confidentiality[:2000],
+                    "adjustments": "If you need an adjustment (extra time, a different format), contact Support before starting."},
+            questions=kept, passing_score=min(max(g.passing_score or 70, 1), 100),
+            time_limit_minutes=g.time_limit_minutes if g.time_limit_minutes and 1 <= g.time_limit_minutes <= 480 else None,
+            max_attempts=2, validity_days=365, auto_decide=False,
+        )
+    except ValidationError:  # e.g. duplicate question ids across otherwise valid questions
+        raise DomainError("ai_output_invalid", "The AI draft did not form a valid assessment. Try again or adjust the brief.", 502) from None
     return v, dropped
 
 
@@ -157,7 +160,10 @@ def generate(db: Session, body: GenerateIn) -> tuple[str, str, VersionIn, dict]:
         return name, "Template draft", _template(body, skills), {"source": "template", "prompt_version": "template-v1", "inputs": inputs}
     g: GeneratedAssessment = res.output
     version, dropped = _to_version(g)
-    return (body.name or g.name)[:200], g.description[:4000], version, {
+    name = (body.name or g.name or "").strip()[:200]
+    if len(name) < 3:
+        name = f"{', '.join(skills[:2]) or 'Expert'} qualification"
+    return name, g.description[:4000], version, {
         "source": "ai", "model": res.model_id, "prompt_version": PROMPT_VERSION, "inputs": inputs, "dropped_questions": dropped,
         "usage": {k: res.usage.get(k) for k in ("prompt_tokens", "completion_tokens", "cost_usd", "latency_ms")},
     }

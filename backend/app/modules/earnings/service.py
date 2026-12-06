@@ -13,6 +13,7 @@ from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core import clock
@@ -36,13 +37,11 @@ def _q(x: Decimal) -> Decimal:
 
 
 def terms_for_week(m: ProjectMembership, week: date):
-    """The accepted terms in force at the end of that week (falls back to the earliest accepted version)."""
+    """The accepted terms in force at the end of that week; None if none had been accepted by then (no fallback to
+    later terms, so a record always carries the rate that actually applied)."""
     _, end = calendar.bounds(week)
-    accepted = [t for t in m.terms if t.accepted_at is not None]
-    if not accepted:
-        return None
-    in_force = [t for t in accepted if t.accepted_at < end]
-    return (in_force or accepted[:1])[-1]
+    in_force = [t for t in m.terms if t.accepted_at is not None and t.accepted_at < end]
+    return in_force[-1] if in_force else None
 
 
 def amount_for(minutes: int | None, units: int | None, rate: Decimal, unit: str) -> Decimal:
@@ -54,7 +53,8 @@ def amount_for(minutes: int | None, units: int | None, rate: Decimal, unit: str)
         if minutes is None:
             raise DomainError("minutes_required", "Give the hours worked", 422)
         return _q(Decimal(minutes) / Decimal(60) * rate)
-    raise DomainError("unsupported_unit", f"Work records can't be computed for '{unit}' rates; record it manually as a correction", 422)
+    raise DomainError("unsupported_unit", f"Work records can't be computed for '{unit}' rates (only hourly or per-task); "
+                      "this engagement needs its pay handled outside the platform", 422)
 
 
 def _create(db: Session, m: ProjectMembership, week: date, minutes, units, source, external_ref, provenance, note, actor) -> WorkRecord:
@@ -64,6 +64,9 @@ def _create(db: Session, m: ProjectMembership, week: date, minutes, units, sourc
         raise DomainError("future_week", "Work can't be recorded for a future week", 422)
     if m.status not in ("assigned", "completed", "removed") or m.assigned_at is None:
         raise conflict("not_engaged", "This expert was never assigned to the project")
+    start, end = calendar.bounds(week)
+    if m.assigned_at >= end or (m.ended_at is not None and m.ended_at < start):
+        raise conflict("outside_engagement", f"The week of {week} does not overlap this engagement")
     terms = terms_for_week(m, week)
     if terms is None:
         raise conflict("no_terms", "No accepted engagement terms for that week")
@@ -99,7 +102,7 @@ def import_week(db: Session, week: date, actor: User) -> dict:
     start, end = calendar.bounds(week)
     ms = db.scalars(select(ProjectMembership).where(ProjectMembership.assigned_at.is_not(None), ProjectMembership.assigned_at < end,
                                                     (ProjectMembership.ended_at.is_(None)) | (ProjectMembership.ended_at >= start))).all()
-    created, skipped, unavailable = [], [], []
+    created, skipped, unavailable, failed = [], [], [], []
     for m in ms:
         if db.scalar(select(WorkRecord.id).where(WorkRecord.membership_id == m.id, WorkRecord.week_start == week)):
             skipped.append(str(m.id))
@@ -112,9 +115,18 @@ def import_week(db: Session, week: date, actor: User) -> dict:
         if terms is None:
             unavailable.append(str(m.id))
             continue
-        rec = _create(db, m, week, ext.minutes, ext.units, provider.name, ext.external_ref,
-                      {"provider": provider.name, "simulated": ext.simulated, "fetched_at": clock.now().isoformat(),
-                       "quality_score": ext.quality_score}, "Imported from the (simulated) task platform", actor)
+        # One membership's problem (unsupported rate unit, a concurrent manual entry) is reported, not fatal.
+        try:
+            with db.begin_nested():
+                rec = _create(db, m, week, ext.minutes, ext.units, provider.name, ext.external_ref,
+                              {"provider": provider.name, "simulated": ext.simulated, "fetched_at": clock.now().isoformat(),
+                               "quality_score": ext.quality_score}, "Imported from the (simulated) task platform", actor)
+        except IntegrityError:
+            skipped.append(str(m.id))
+            continue
+        except DomainError as exc:
+            failed.append({"membership_id": str(m.id), "code": exc.code, "message": exc.message})
+            continue
         created.append(str(rec.id))
         if ext.quality_score is not None:
             db.add(PerformanceFeedback(membership_id=m.id, expert_id=m.expert_id, project_id=m.project_id, week_start=week,
@@ -122,7 +134,7 @@ def import_week(db: Session, week: date, actor: User) -> dict:
                                        provenance={"provider": provider.name, "simulated": ext.simulated, "external_ref": ext.external_ref},
                                        comments="Quality score from the simulated task platform", created_by=actor.id))
     return {"week_start": week.isoformat(), "provider": provider.name, "simulated": True, "created": len(created),
-            "already_recorded": len(skipped), "unavailable": len(unavailable)}
+            "already_recorded": len(skipped), "unavailable": len(unavailable), "failed": failed}
 
 
 def decide(db: Session, record_id: uuid.UUID, approve: bool, reason: str | None, actor: User) -> WorkRecord:
@@ -143,12 +155,15 @@ def decide(db: Session, record_id: uuid.UUID, approve: bool, reason: str | None,
 
 
 def correct(db: Session, record_id: uuid.UUID, minutes: int | None, units: int | None, reason: str, actor: User) -> WorkRecord:
-    """Submitted records can be corrected (with a reason); approved ones can't be silently edited."""
+    """Submitted or rejected records can be corrected (with a reason); a corrected rejected record goes back to
+    'submitted' and needs a fresh approval. Approved records are never edited."""
     rec = get_locked(db, WorkRecord, record_id)
     if rec is None:
         raise not_found("Work record")
-    if rec.status != "submitted":
-        raise conflict("not_editable", "Only records waiting for approval can be corrected")
+    if rec.status not in ("submitted", "rejected"):
+        raise conflict("not_editable", "Only records waiting for approval or rejected can be corrected")
+    if rec.status == "rejected":
+        rec.status, rec.decided_by, rec.decided_at = "submitted", None, None
     before = {"minutes": rec.minutes, "units": rec.units, "amount": str(rec.amount)}
     rec.minutes, rec.units = minutes, units
     rec.amount = amount_for(minutes, units, rec.rate, rec.rate_unit)
@@ -174,8 +189,9 @@ def period_of(rec: WorkRecord) -> tuple[str, date]:
 
 
 def prepare_payouts(db: Session, actor: User, as_of: datetime | None = None) -> list[Payout]:
-    """Batch approved, unbatched records whose payment period has closed. One payout per expert, currency,
-    frequency and period. Late approvals go into the next run's payout but keep their own work week."""
+    """Batch approved, unbatched records whose payment period has closed. Each run makes one payout per expert,
+    currency, frequency and period. A record approved after its period was already paid out goes into a later run,
+    as an additional payout for the same period key; it keeps its own work week."""
     today = calendar.local(as_of or clock.now()).date()
     batched = select(PayoutItem.work_record_id)
     recs = db.scalars(select(WorkRecord).where(WorkRecord.status == "approved", WorkRecord.id.not_in(batched))

@@ -50,10 +50,13 @@ def week_or_error(week_start: date, allow_current: bool = True) -> date:
 # --- Commitments ----------------------------------------------------------------------------------------------
 
 def _valid_memberships(db: Session, week: date, expert_id: uuid.UUID | None = None, project_id: uuid.UUID | None = None):
-    """Assigned memberships whose accepted terms recur into this week (project still running that week)."""
+    """Assigned memberships whose accepted terms recur into this week (project still running that week, and the
+    membership assigned before the week ended)."""
     week_end_date = week + timedelta(days=6)
+    week_end = calendar.bounds(week)[1]
     stmt = (select(ProjectMembership).join(Project, Project.id == ProjectMembership.project_id)
             .where(ProjectMembership.status == "assigned", Project.status != "closed",
+                   ProjectMembership.assigned_at.is_not(None), ProjectMembership.assigned_at < week_end,
                    (Project.end_date.is_(None)) | (Project.end_date >= week),
                    (Project.start_date.is_(None)) | (Project.start_date <= week_end_date)))
     if expert_id:
@@ -94,10 +97,17 @@ def commitments(db: Session, expert_id: uuid.UUID, week: date) -> list[dict]:
                                                "recurring_minutes": 0, "one_off_minutes": 0})
         d[f"{kind}_minutes"] += minutes
 
-    for m, terms in _valid_memberships(db, week, expert_id):
+    valid = _valid_memberships(db, week, expert_id)
+    for m, terms in valid:
         r = stored_recurring.get(m.id)
         minutes = (r.minutes if r.state == "committed" else 0) if r else terms.weekly_hours * 60
         add(m.project_id, m.project.name, minutes, "recurring")
+    # A stored, still-committed recurring allocation stays an obligation even after its membership ended
+    # (release_membership keeps the current and earlier weeks); membership validity only drives projection.
+    projected = {m.id for m, _ in valid}
+    for mid, r in stored_recurring.items():
+        if mid not in projected and r.state == "committed":
+            add(r.project_id, db.get(Project, r.project_id).name, r.minutes, "recurring")
     for r in rows:
         if r.kind == "one_off" and r.state == "committed":
             add(r.project_id, db.get(Project, r.project_id).name, r.minutes, "one_off")
@@ -222,7 +232,12 @@ def carry_forward(db: Session, week: date) -> dict:
         if row.source != "unknown":
             continue
         committed = committed_minutes(db, eid, week)
-        row.source, row.declared_minutes, row.baseline_commitment_minutes = "carried_forward", committed, committed
+        declared = min(committed, MAX_WEEKLY_MINUTES)
+        row.source, row.declared_minutes, row.baseline_commitment_minutes = "carried_forward", declared, declared
+        if committed > MAX_WEEKLY_MINUTES:  # over-committed across projects: carry the cap and ask ops to look
+            row.review_status = "needs_review"
+            row.review_reason = f"Recurring commitments total {committed / 60:g}h, above the {MAX_WEEKLY_MINUTES // 60}h weekly limit"
+            row.review_note, row.reviewed_by = None, None
         carried += 1
     return {"allocations_created": created, "carried_forward": carried}
 

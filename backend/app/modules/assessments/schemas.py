@@ -97,7 +97,7 @@ class AssessmentIn(BaseModel):
 
 class GenerateIn(BaseModel):
     """Inputs for an AI-drafted assessment. Ops review and edit the draft before publishing."""
-    name: str | None = Field(None, max_length=200)
+    name: str | None = Field(None, min_length=3, max_length=200)  # same rule as a saved assessment
     project_id: uuid.UUID | None = None
     job_id: uuid.UUID | None = None
     skills: list[str] = Field(default_factory=list, max_length=20)
