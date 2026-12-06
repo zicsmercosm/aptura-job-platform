@@ -119,7 +119,11 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   consumers on it.
 - **Demo reset scope.** Reset only runs against an empty or seed-marked database and only against local MinIO/ElasticMQ
   hosts (or local file storage), but it empties the whole configured directory, bucket and queues. Give each local
-  deployment its own storage directory, bucket and queues; they are not shared safely.
+  deployment its own storage directory, bucket and queues; they are not shared safely. An interrupted reset must be rerun
+  before the API serves again; only the Compose entrypoint enforces that.
+- **Interrupted lease before the handler.** A worker killed (or whose release fails) between taking a lease and starting
+  the handler leaves the same state as one killed mid-handler, so the 30-minute sweep charges it an attempt. Telling them
+  apart would need a commit between the row lock and the handler, which the lock-through-handler design rules out.
 
 ## Next steps
 

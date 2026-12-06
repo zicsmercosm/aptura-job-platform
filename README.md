@@ -34,6 +34,10 @@ docker compose run --rm api python -m seed --reset
 docker compose up -d
 ```
 
+If a reset fails partway, keep the API stopped and run it again until it succeeds: uploaded files may already be gone
+while database rows still point at them. The Compose entrypoint refuses to serve a half-reset demo, but a direct
+`uvicorn` launch does not check.
+
 If a reset stops with an error, keep the app stopped and run it again: until a reset completes, the API refuses to start
 on the half-reset data.
 For a clean slate including volumes: `docker compose down -v && docker compose up --build`.
