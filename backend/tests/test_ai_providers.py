@@ -26,9 +26,12 @@ AI_ENV = ["AI_PROVIDER", "LLM_PROVIDER", "EMBEDDING_PROVIDER", "CV_PARSER_MODEL"
 @pytest.fixture(autouse=True)
 def isolated_env(monkeypatch):
     """Settings here come only from each test's arguments, never from a developer's shell or .env."""
-    for name in AI_ENV:
-        monkeypatch.delenv(name, raising=False)
-    for name in [k for k in __import__("os").environ if k.startswith("OPENROUTER_")]:
+    import os
+
+    # pydantic-settings matches env names case-insensitively, so clear every spelling of every AI setting.
+    ai_fields = {n.upper() for n in Settings.model_fields if n.startswith(("ai_", "openrouter_", "llm_", "embedding_"))}
+    ai_fields |= {"CV_PARSER_MODEL", "GRADING_MODEL", *AI_ENV}
+    for name in [k for k in os.environ if k.upper() in ai_fields or k.upper().startswith(("OPENROUTER_", "AI_"))]:
         monkeypatch.delenv(name, raising=False)
 
 
@@ -236,3 +239,9 @@ def test_temperature_only_sent_when_configured(mock):
     llm, _ = install([(200, chat(json.dumps(VALID)))], ai_temperature=0)
     llm.extract_cv("x" * 100)
     assert json.loads(calls[-1].content)["temperature"] == 0
+
+
+def test_isolation_clears_lowercase_and_remaining_ai_settings():
+    import os
+
+    assert not [k for k in os.environ if k.upper() in {"OPENROUTER_API_KEY", "AI_TIMEOUT_SECONDS", "AI_MAX_OUTPUT_TOKENS"}]
