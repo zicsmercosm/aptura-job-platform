@@ -102,19 +102,38 @@ OPEN_APPLICATION = {"submitted", "assessing", "under_review"}
 OPEN_MEMBERSHIP = {"invited", "requirements_pending", "ready"}
 
 
-def _require_open_parent(db: Session, req: AssessmentRequirement) -> None:
-    """Assessment work is only for applications and memberships still in progress (not withdrawn, ended or decided)."""
+def _require_open_parent(db: Session, req: AssessmentRequirement, lock: bool = False) -> None:
+    """Assessment work is only for applications and memberships still in progress (not withdrawn, ended or decided).
+
+    With lock=True the parent row stays locked until the transaction ends, so a withdrawal or removal cannot commit
+    between this check and the work it guards."""
     from app.modules.applications.models import Application
     from app.modules.projects.models import ProjectMembership
 
-    if req.application_id:
-        status = db.get(Application, req.application_id).status
-        open_ = status in OPEN_APPLICATION
-    else:
-        status = db.get(ProjectMembership, req.membership_id).status
-        open_ = status in OPEN_MEMBERSHIP
-    if not open_:
+    model, ident, allowed = (
+        (Application, req.application_id, OPEN_APPLICATION) if req.application_id else (ProjectMembership, req.membership_id, OPEN_MEMBERSHIP)
+    )
+    status = (get_locked(db, model, ident) if lock else db.get(model, ident)).status
+    if status not in allowed:
         raise conflict("parent_closed", f"This step belongs to something that is now {status}; it can't be taken")
+
+
+def _has_open_parent(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> bool:
+    """Whether any application or membership of this expert that needs this version is still in progress."""
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    via_app = select(AssessmentRequirement.id).join(Application, Application.id == AssessmentRequirement.application_id).where(
+        AssessmentRequirement.version_id == version_id, Application.expert_id == expert_id, Application.status.in_(OPEN_APPLICATION)
+    )
+    via_membership = select(AssessmentRequirement.id).join(
+        ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id
+    ).where(
+        AssessmentRequirement.version_id == version_id,
+        ProjectMembership.expert_id == expert_id,
+        ProjectMembership.status.in_(OPEN_MEMBERSHIP),
+    )
+    return db.scalar(select(via_app.union_all(via_membership).subquery().c.id).limit(1)) is not None
 
 
 def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: User) -> AssessmentAttempt:
@@ -129,6 +148,9 @@ def start_attempt(db: Session, expert: ExpertProfile, req_id: uuid.UUID, actor: 
         db.commit()
         db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert.id).with_for_update())  # re-take the lock
         db.refresh(req)
+    # Re-check under a parent row lock held until the attempt is created: a withdrawal or removal that committed since
+    # the first check (or during the repair commit above) is seen, and none can commit before this request does.
+    _require_open_parent(db, req, lock=True)
     if req.status == "satisfied":
         raise conflict("already_satisfied", "You have already passed this step")
     version = req.version
@@ -176,6 +198,9 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
     if attempt is None or attempt.expert_id != expert.id:
         raise not_found("Attempt")
     ATTEMPT.assert_can(attempt.status, "submitted")
+    if not _has_open_parent(db, expert.id, attempt.version_id):
+        # Everything this attempt was for has since been withdrawn, removed or decided: don't grade (or bill) it.
+        raise conflict("parent_closed", "The application or project this test was for is no longer in progress")
     now = clock.now()
     late = bool(attempt.deadline_at and now > attempt.deadline_at + GRACE)
     questions = attempt.version.questions

@@ -157,7 +157,9 @@ def _requirements(db: Session, m: ProjectMembership):
 
 
 def refresh_membership(db: Session, membership_id: uuid.UUID) -> None:
-    m = db.get(ProjectMembership, membership_id)
+    db.flush()
+    # Lock and re-read the row so a removal or decline that committed meanwhile is seen, not overwritten.
+    m = get_locked(db, ProjectMembership, membership_id)
     reqs = _requirements(db, m)
     if m.status == "requirements_pending" and all(r.status == "satisfied" for r in reqs):
         _transition(db, m, "ready", None)
