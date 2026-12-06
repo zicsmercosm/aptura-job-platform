@@ -43,6 +43,9 @@ def _still_valid(db: Session, req: AssessmentRequirement) -> bool:
     return bool(attempt and attempt.status == "passed" and attempt.valid_until and attempt.valid_until > clock.now())
 
 
+UNRESOLVED = ("in_progress", "submitted", "grading", "auto_graded", "awaiting_review", "grading_failed")
+
+
 def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
     """A step whose pass has expired goes back to pending (or to another still-valid pass), so it can be retaken."""
     from app.modules.applications.service import refresh_application
@@ -56,7 +59,15 @@ def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
         # With no attempts left the step can't be retaken, so it fails (the parent then closes the usual way) rather
         # than sitting pending, waiting for a retake that could never start.
         version = db.get(AssessmentVersion, req.version_id)
-        req.status = "failed" if attempts_used(db, expert_id, req.version_id) >= version.max_attempts else "pending"
+        unresolved = db.scalar(select(AssessmentAttempt.id).where(
+            AssessmentAttempt.expert_id == expert_id,
+            AssessmentAttempt.version_id == req.version_id,
+            AssessmentAttempt.status.in_(UNRESOLVED),
+        ).limit(1))
+        exhausted = attempts_used(db, expert_id, req.version_id) >= version.max_attempts
+        # An attempt still in progress or being graded (e.g. the retake started through a sibling step) can still
+        # produce a pass, so the step stays pending until it resolves.
+        req.status = "failed" if exhausted and unresolved is None else "pending"
     req.satisfying_attempt_id = prior.id if prior else None
     req.carried_over = bool(prior)
     db.flush()
@@ -64,6 +75,10 @@ def _reopen_expired(db: Session, req: AssessmentRequirement) -> None:
         refresh_application(db, req.application_id)
     else:
         refresh_membership(db, req.membership_id)
+
+
+def reopen_expired(db: Session, req: AssessmentRequirement) -> None:
+    _reopen_expired(db, req)
 
 
 def attempts_used(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> int:
@@ -357,11 +372,14 @@ def _propagate(db: Session, attempt: AssessmentAttempt) -> None:
     exhausted = attempts_used(db, attempt.expert_id, attempt.version_id) >= attempt.version.max_attempts
     for req in reqs:
         parent_expert = _parent_expert(db, req)
-        if parent_expert != attempt.expert_id or not _parent_open(db, req):
-            continue  # another expert's step, or one whose application/membership has closed: leave its record as is
-        if attempt.status == "passed" and (req.status != "satisfied" or not _still_valid(db, req)):
-            # Also re-point a satisfied step whose linked pass has expired (e.g. a sibling requirement on the same
-            # version, while the retake happened through another one).
+        if parent_expert != attempt.expert_id:
+            continue
+        if attempt.status == "passed" and (
+            req.status != "satisfied" or (not _still_valid(db, req) and _parent_open(db, req))
+        ):
+            # Unsatisfied steps are always brought up to date (also on closed parents, so a reopen sees the pass).
+            # A satisfied step whose linked pass expired is re-pointed only while its parent is open (e.g. a sibling
+            # requirement on the same version, retaken through another one); closed history is left as it was.
             req.status, req.satisfying_attempt_id = "satisfied", attempt.id
         elif attempt.status == "failed":
             if req.satisfying_attempt_id == attempt.id:  # override of a previous pass

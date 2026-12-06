@@ -104,6 +104,15 @@ def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, ac
             Blocker("assessment_expired", f"The pass for '{r.version.definition.name}' has expired and must be retaken")
             for r in app.requirements if r.status != "satisfied" or expired(r)
         ]
+        stale = [r for r in app.requirements if r.status == "satisfied" and expired(r)]
+        if stale and app.status == "under_review":
+            # Apply the expiry now rather than leave it for the expert's next click: each step reopens for a retake,
+            # or fails if no attempt is left (closing the application). The repair is kept although accept is refused.
+            from app.modules.assessments.service import reopen_expired
+
+            for r in stale:
+                reopen_expired(db, r)
+            db.commit()
         if blockers or app.status != "under_review":
             raise conflict("not_ready", "This application can't be accepted yet", blockers or [Blocker("status", f"Application is {app.status}")])
         _transition(db, app, "accepted", actor.id, reason)

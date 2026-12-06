@@ -406,14 +406,48 @@ def test_expired_pass_with_no_attempts_left_fails_the_step_instead_of_waiting(op
 
     r = ops.post(f"/api/v1/ops/applications/{app['id']}/decision", json={"decision": "accept"})
     assert r.status_code == 409 and codes(r) == {"assessment_expired"}
-    shown = expert.ok("GET", f"/api/v1/me/applications/{app['id']}")
-    assert shown["status"] == "under_review" and shown["steps"][0]["status"] == "expired"  # the page offers a retake
-
-    r = expert.post(f"/api/v1/assessment-requirements/{req}/start")  # the only attempt is used up
-    assert r.status_code == 409 and r.json()["error"]["code"] == "parent_closed"
-    # The repair is kept, and with no retake possible the step fails and the application closes, not left assessing.
+    # The refused accept applies the expiry at once: no attempt is left, so the step fails and the application closes.
     shown = expert.ok("GET", f"/api/v1/me/applications/{app['id']}")
     assert shown["status"] == "rejected" and shown["steps"][0]["status"] == "failed"
+
+    r = expert.post(f"/api/v1/assessment-requirements/{req}/start")
+    assert r.status_code == 409 and r.json()["error"]["code"] == "parent_closed"
+
+
+def test_expired_step_stays_open_while_a_sibling_retake_is_unresolved(ops, expert):
+    """Two applications share an expired pass; the last retake started through one keeps the other pending, and
+    its pass then satisfies both."""
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json=QUIZ)  # max_attempts 2
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    apps = []
+    for title in ("Pool A", "Pool B"):
+        job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": title, "assessment_version_ids": [quiz["latest"]["id"]]})
+        ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+        apps.append(expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={}))
+    a, b = (x["steps"][0]["requirement_id"] for x in apps)
+    answer_quiz(expert, a)  # attempt 1 passes; B carries it over
+    clock.set_now(clock.now() + timedelta(days=400))
+    expert.ok("POST", "/api/v1/auth/login", json={"email": "ada@test.dev", "password": "password123"})
+    att = expert.ok("POST", f"/api/v1/assessment-requirements/{a}/start")  # attempt 2 of 2, in progress
+    resumed = expert.ok("POST", f"/api/v1/assessment-requirements/{b}/start")  # B reopens and resumes it
+    assert resumed["id"] == att["id"]
+    assert expert.ok("GET", f"/api/v1/me/applications/{apps[1]['id']}")["status"] == "assessing"
+    expert.ok("POST", f"/api/v1/me/attempts/{att['id']}/submit", json={"answers": {"q1": "b", "q2": ["a", "c"]}})
+    for x in apps:
+        assert expert.ok("GET", f"/api/v1/me/applications/{x['id']}")["status"] == "under_review"
+
+
+def test_overridden_pass_is_on_the_step_when_a_rejected_application_is_reopened(ops, expert):
+    quiz = ops.ok("POST", "/api/v1/ops/assessments", 201, json={**QUIZ, "version": {**QUIZ["version"], "max_attempts": 1}})
+    job = ops.ok("POST", "/api/v1/ops/jobs", 201, json={"job_type": "evergreen", "title": "Pool", "assessment_version_ids": [quiz["latest"]["id"]]})
+    ops.ok("POST", f"/api/v1/ops/jobs/{job['id']}/publish")
+    expert.ok("PUT", "/api/v1/me/profile", json=profile_body())
+    app = expert.ok("POST", f"/api/v1/jobs/{job['id']}/apply", 201, json={})
+    failed = answer_quiz(expert, app["steps"][0]["requirement_id"], correct=False)
+    assert expert.ok("GET", f"/api/v1/me/applications/{app['id']}")["status"] == "rejected"
+    ops.ok("POST", f"/api/v1/ops/attempts/{failed['id']}/review", json={"outcome": "passed", "final_score": 80, "reason": "Marking error"})
+    ops.ok("POST", f"/api/v1/ops/applications/{app['id']}/decision", json={"decision": "reopen", "reason": "Marking error fixed"})
+    assert ops.ok("POST", f"/api/v1/ops/applications/{app['id']}/decision", json={"decision": "accept"})["status"] == "accepted"
 
 
 def test_unstarted_claim_is_released_after_the_short_backoff():
