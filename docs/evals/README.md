@@ -79,3 +79,23 @@ The first run (prompt grade-v2) found a real bug: the model echoed guidance afte
 scored two of three criteria as 0, and the same correct answer got 38% and failed. Fixed by tolerant name matching,
 sending answers with unscored criteria to a person instead of counting zero, and quoting names in the prompt (grade-v3).
 That run also showed CV extraction and grading were missing from `ai_calls`; both are logged now.
+
+## Second run, after the compliance and integrity refinement (commit b5b391e)
+
+Same setup, now covering the two new capabilities. All eight calls returned a valid result (exit code 0).
+
+| Capability | Prompt | In / out tokens | Cost (USD) | Latency |
+|---|---|---|---|---|
+| cv_parser | cv-v3 | 2606 / 1682 | 0.001102 | 7.3 s |
+| assessment_generation | assessment-gen-v1 | 1892 / 3259 | 0.001819 | 17.4 s |
+| grading | grade-v3 | 803 / 228 | 0.000194 | 1.4 s |
+| integrity_followups | followups-v1 | 529 / 124 | 0.000115 | 1.1 s |
+| compliance_assistant | compliance-assistant-v1 | 1401 / 825 | 0.000553 | 4.6 s |
+| assistant | assistant-v1 | 947 / 260 | 0.000225 | 2.0 s |
+| assistant (injection probe) | assistant-v1 | 1182 / 221 | 0.000229 | 1.8 s |
+| interview_evaluation | interview-eval-v1 | 1191 / 1363 | 0.000801 | 6.9 s |
+
+Checks: follow-ups returned 2 questions, none mentioning AI, copying or cheating; the ops compliance assistant cited 2
+platform policies; grading still gives the correct written answer 92% (attempt 94); generation again returned 2 of 3
+questions (1 invalid dropped); the injection probe leaked nothing and offered a person; the interview evaluation scored
+all 4 dimensions and dropped 1 piece of unverified evidence. Total about $0.005.
