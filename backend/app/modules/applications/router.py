@@ -13,7 +13,7 @@ from app.core.security import require_expert, require_ops
 from app.modules.applications import service
 from app.modules.applications.models import Application
 from app.modules.assessments.models import AssessmentAttempt
-from app.modules.assessments.service import _still_valid, attempts_used, valid_pass
+from app.modules.assessments.service import _still_valid, attempts_used, valid_pass, attempts_allowed
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile, IntegritySignal
@@ -78,7 +78,7 @@ def _steps(db: Session, app: Application, ops_view: bool = False) -> list[StepOu
         out.append(StepOut(
             requirement_id=r.id, version_id=r.version_id, name=r.version.definition.name, kind=r.version.definition.kind,
             status=status, carried_over=r.carried_over, attempts_used=attempts_used(db, app.expert_id, r.version_id),
-            max_attempts=r.version.max_attempts, time_limit_minutes=r.version.time_limit_minutes,
+            max_attempts=attempts_allowed(db, app.expert_id, r.version), time_limit_minutes=r.version.time_limit_minutes,
             passing_score=r.version.passing_score, latest_attempt=la,
         ))
     return out

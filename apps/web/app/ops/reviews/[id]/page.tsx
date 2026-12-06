@@ -8,14 +8,21 @@ import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Spinner, Statu
 import { api, post } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 
-type Q = { id: string; type: string; prompt: string; points: number; options?: { id: string; text: string }[]; correct?: string[]; rubric?: { criterion: string; weight: number; guidance: string }[] };
+type F = { id: string; filename: string; size_bytes: number; question_id?: string };
+type Q = { id: string; type: string; prompt: string; points: number; correct_value?: number; tolerance?: number; options?: { id: string; text: string }[]; correct?: string[]; rubric?: { criterion: string; weight: number; guidance: string }[] };
 type B = { question_id: string; points: number; earned: number | null; percent?: number; correct?: boolean; criteria?: { criterion: string; score: number; evidence: string }[]; feedback?: string | null };
 type Attempt = {
   id: string; expert_id: string; expert_name: string; assessment: string; version: number; attempt_no: number; max_attempts: number;
   status: string; auto_score: number | null; final_score: number | null; passing_score: number; grading_source: string | null;
   grading_model: string | null; submitted_at: string | null; decision_reason: string | null;
-  questions: Q[]; answers: Record<string, string | string[]>; breakdown: B[] | null;
+  questions: Q[]; answers: Record<string, string | string[] | number>; breakdown: B[] | null;
+  definition_id: string; version_id: string; late: boolean; files: F[]; reference_files: F[]; grants: { reason: string; at: string }[];
 };
+
+const API = "/api/v1";
+function FileLink({ f, kind }: { f: F; kind: "attempt" | "assessment" }) {
+  return <a className="text-primary hover:underline" href={`${API}/${kind}-files/${f.id}/download`}>{f.filename}</a>;
+}
 
 const DONE = ["passed", "failed"];
 
@@ -26,6 +33,12 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
   const { data: a, isLoading, error } = useQuery({ queryKey: ["attempt", id], queryFn: () => api<Attempt>(`/ops/attempts/${id}`), refetchInterval: (q) => (q.state.data?.status === "grading" ? 2000 : false) });
   const [score, setScore] = useState<string>("");
   const [reason, setReason] = useState("");
+  const [grantReason, setGrantReason] = useState("");
+  const grant = useMutation({
+    mutationFn: () => post(`/ops/experts/${a!.expert_id}/assessment-versions/${a!.version_id}/grant-attempt`, { reason: grantReason }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["attempt", id] }); setGrantReason(""); toast.success("Extra attempt granted"); },
+    onError: (e) => toast.error((e as Error).message),
+  });
   const review = useMutation({
     mutationFn: (outcome: "passed" | "failed") => post<Attempt>(`/ops/attempts/${id}/review`, { outcome, final_score: score === "" ? null : Number(score), reason: reason || null }),
     onSuccess: (r) => { qc.setQueryData(["attempt", id], r); qc.invalidateQueries({ queryKey: ["reviews"] }); toast.success(`Marked ${r.status}`); router.push("/ops/reviews"); },
@@ -68,7 +81,19 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
                   </ul>
                 ) : (
                   <>
-                    <div className="mt-3 whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-sm">{(ans as string) || <span className="text-muted">No answer</span>}</div>
+                    {q.type === "file" ? (
+                      <ul className="mt-3 space-y-1 text-sm">
+                        {a.files.filter((f) => f.question_id === q.id).map((f) => <li key={f.id}><FileLink f={f} kind="attempt" /> <span className="text-xs text-muted">{Math.ceil(f.size_bytes / 1024)} KB · {f.id === ans ? "submitted" : "earlier upload"}</span></li>)}
+                        {!a.files.some((f) => f.question_id === q.id) && <li className="text-muted">No file uploaded</li>}
+                        <li className="text-xs text-muted">Files are reviewed by a person and never sent to the AI model.</li>
+                      </ul>
+                    ) : q.type === "url" ? (
+                      <div className="mt-3 text-sm">{ans ? <a className="break-all text-primary hover:underline" href={String(ans)} target="_blank" rel="noopener noreferrer nofollow">{String(ans)}</a> : <span className="text-muted">No answer</span>} <span className="text-xs text-muted">(opened by a person, not fetched by AI)</span></div>
+                    ) : q.type === "numeric" ? (
+                      <div className="mt-3 text-sm">Answer <span className="font-semibold">{ans ?? "–"}</span>{q.correct_value != null && <span className="text-muted"> · expected {q.correct_value}{q.tolerance ? ` ± ${q.tolerance}` : ""}</span>}</div>
+                    ) : (
+                      <div className="mt-3 whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-sm">{(ans as string) || <span className="text-muted">No answer</span>}</div>
+                    )}
                     {q.rubric && <div className="mt-3 text-sm">
                       <p className="mb-1 text-xs font-semibold uppercase text-muted">Rubric {b?.criteria?.length ? `· AI suggestion (${a.grading_model ?? a.grading_source})` : "· not yet graded"}</p>
                       <ul className="space-y-1.5">
@@ -89,8 +114,10 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
           <div>
             <p className="text-sm text-muted">Suggested score</p>
             <p className="text-3xl font-semibold">{suggested != null ? `${suggested}%` : "–"}</p>
-            <p className="text-xs text-muted">Pass mark {a.passing_score}% · {a.grading_source === "deterministic" ? "auto-marked quiz" : a.grading_source === "ai" ? "AI-suggested, needs your decision" : "needs manual grading"}</p>
+            <p className="text-xs text-muted">Pass mark {a.passing_score}% · {a.grading_source === "deterministic" ? "auto-marked quiz" : a.grading_source === "ai" ? "AI-suggested, needs your decision" : a.grading_source === "ai_assisted" ? "AI-suggested for written answers; practical items need your marks" : "needs manual grading"}</p>
+            {a.late && <Badge tone="warning">Submitted after the deadline</Badge>}
           </div>
+          {a.reference_files.length > 0 && <div className="text-sm"><p className="text-xs font-semibold uppercase text-muted">Reference files</p>{a.reference_files.map((f) => <div key={f.id}><FileLink f={f} kind="assessment" /></div>)}</div>}
           {DONE.includes(a.status) ? (
             <div className="text-sm"><p>Final score <span className="font-semibold">{a.final_score}%</span></p>{a.decision_reason && <p className="mt-1 text-muted">{a.decision_reason}</p>}</div>
           ) : a.status === "grading" ? <Spinner label="Grading written answers" /> : (
@@ -105,6 +132,15 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
               </div>
               <p className="text-xs text-muted">Passing or failing against the score's direction counts as an override and needs a reason.</p>
             </>
+          )}
+          {a.status === "failed" && (
+            <div className="space-y-2 border-t border-border pt-3" data-testid="grant-attempt">
+              <p className="text-sm font-medium">Grant an extra attempt</p>
+              <p className="text-xs text-muted">Allowed {a.max_attempts} attempt(s). Earlier attempts stay on record; the grant is audited.</p>
+              {a.grants.map((g) => <p key={g.at} className="text-xs text-muted">Granted {dateTime(g.at)}: {g.reason}</p>)}
+              <Textarea rows={2} placeholder="Reason (at least 10 characters), e.g. approved adjustment" value={grantReason} onChange={(e) => setGrantReason(e.target.value)} />
+              <Button variant="secondary" className="w-full" loading={grant.isPending} disabled={grantReason.trim().length < 10} onClick={() => grant.mutate()}>Grant attempt</Button>
+            </div>
           )}
         </Card>
       </div>

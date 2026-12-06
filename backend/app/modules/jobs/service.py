@@ -34,8 +34,11 @@ def _apply_fields(db: Session, job: Job, body: JobIn) -> None:
     job.currency = body.currency.upper()
     versions = []
     for vid in body.assessment_version_ids:
-        if db.get(AssessmentVersion, vid) is None:
+        v = db.get(AssessmentVersion, vid)
+        if v is None:
             raise not_found("Assessment version")
+        if v.status != "published":
+            raise DomainError("version_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
         if vid not in versions:
             versions.append(vid)
     job.assessments = [JobAssessment(assessment_version_id=v, position=i) for i, v in enumerate(versions)]

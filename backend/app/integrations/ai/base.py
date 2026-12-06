@@ -52,8 +52,21 @@ class GradeResult:
     usage: dict = field(default_factory=dict)
 
 
+@dataclass
+class StructuredResult:
+    """One validated structured-output call for a named capability (assessment generation, assistant, ...)."""
+    output: object
+    source: str  # ai
+    model_id: str
+    usage: dict = field(default_factory=dict)
+
+
 class LLMProvider(Protocol):
     name: str
+
+    def structured(self, capability: str, system: str, user: str, tool_name: str, schema: type) -> StructuredResult | None:
+        """Generic structured call. None means the provider has no model (fixture mode): callers use their own
+        labelled deterministic path, never a fabricated 'AI' result."""
 
     def extract_cv(self, text: str) -> ExtractionResult | None:
         """None means 'no trustworthy extraction available' (e.g. unknown CV in fixture mode)."""

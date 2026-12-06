@@ -9,6 +9,7 @@ from app.modules import dashboard
 from app.modules.applications.router import router as applications
 from app.modules.assessments.router import router as assessments
 from app.modules.auth.router import router as auth
+from app.modules.compliance.router import router as compliance
 from app.modules.experts.router import router as experts
 from app.modules.intelligence.router import router as talent
 from app.modules.jobs.router import router as jobs
@@ -19,7 +20,8 @@ from app.modules.projects.router import router as projects
 app = FastAPI(title="Expert Sourcing Platform API", version="0.1.0")
 register_error_handlers(app)
 
-for r in (auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router):
+for r in (auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router,
+          compliance):
     app.include_router(r)
 
 

@@ -49,8 +49,11 @@ def _apply(db: Session, p: Project, body: ProjectIn) -> None:
         setattr(p, f, getattr(body, f))
     p.currency = body.currency.upper()
     for vid in body.assessment_version_ids:
-        if db.get(AssessmentVersion, vid) is None:
+        v = db.get(AssessmentVersion, vid)
+        if v is None:
             raise not_found("Assessment version")
+        if v.status != "published":
+            raise DomainError("version_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
     p.assessments = [ProjectAssessment(assessment_version_id=v, position=i) for i, v in enumerate(dict.fromkeys(body.assessment_version_ids))]
 
 

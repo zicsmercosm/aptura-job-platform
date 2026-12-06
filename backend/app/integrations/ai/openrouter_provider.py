@@ -19,7 +19,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
-from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, GradeResult,
+from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, StructuredResult, GradeResult,
                                       embedding_space)
 from app.integrations.ai.prompts import CV_PROMPT_VERSION, CV_SYSTEM, GRADE_SYSTEM, cv_user_message, grade_user_message
 from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
@@ -216,6 +216,11 @@ class OpenRouterLLM:
             # Only the error type and count: pydantic messages can quote the model's output, which quotes the CV.
             count = exc.error_count() if isinstance(exc, ValidationError) else 1
             raise AIOutputError(f"Structured output failed validation ({type(exc).__name__}, {count} error(s))", usage) from None
+
+    def structured(self, capability: str, system: str, user: str, tool_name: str, schema: type[BaseModel]) -> StructuredResult:
+        model = self.s.resolved_model(capability)
+        out, usage = self._structured(model, system, user, tool_name, schema)
+        return StructuredResult(output=out, source="ai", model_id=model, usage=usage)
 
     def extract_cv(self, text: str) -> ExtractionResult | None:
         model = self.s.resolved_cv_parser_model

@@ -26,6 +26,14 @@ DEFAULT_MODELS: dict[str, dict[str, str]] = {
     "bedrock": {"llm": "eu.anthropic.claude-haiku-5-5", "embedding": "amazon.titan-embed-text-v2:0"},
     "fixture": {"llm": "fixture", "embedding": "fixture-lexical-v1"},
 }
+# LLM capability -> the setting holding its model id. Each capability is configured (and costed) separately.
+LLM_CAPABILITIES: dict[str, str] = {
+    "cv_parser": "cv_parser_model",
+    "grading": "grading_model",
+    "assessment_generation": "assessment_generation_model",
+    "assistant": "assistant_model",
+    "interview_evaluation": "interview_evaluation_model",
+}
 _OPENROUTER_ID = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._:~-]+$")
 
 
@@ -73,6 +81,11 @@ class Settings(BaseSettings):
     # Model ids are provider-specific (OpenRouter "vendor/model", Bedrock "eu.anthropic..."); empty = provider default.
     cv_parser_model: str | None = None
     grading_model: str | None = None
+    # Per-capability model ids (empty = the provider default, Claude Haiku 5.5). Raise one to a stronger model only
+    # where an eval shows a meaningful improvement for that capability.
+    assessment_generation_model: str | None = None
+    assistant_model: str | None = None
+    interview_evaluation_model: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: int = 1024
     ai_timeout_seconds: int = 60          # per HTTP call (read timeout); connect timeout is 10 s
@@ -100,6 +113,7 @@ class Settings(BaseSettings):
     max_upload_mb: int = 10
 
     @field_validator("llm_provider", "embedding_provider", "cv_parser_model", "grading_model", "embedding_model",
+                     "assessment_generation_model", "assistant_model", "interview_evaluation_model",
                      "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", "ai_temperature",
                      mode="before")
     @classmethod
@@ -124,6 +138,11 @@ class Settings(BaseSettings):
     def resolved_grading_model(self) -> str:
         return self.grading_model or DEFAULT_MODELS[self.resolved_llm_provider]["llm"]
 
+    def resolved_model(self, capability: str) -> str:
+        """Model id for one LLM capability (see LLM_CAPABILITIES)."""
+        explicit = getattr(self, LLM_CAPABILITIES[capability])
+        return explicit or DEFAULT_MODELS[self.resolved_llm_provider]["llm"]
+
     @property
     def resolved_embedding_model(self) -> str:
         return self.embedding_model or DEFAULT_MODELS[self.resolved_embedding_provider]["embedding"]
@@ -133,11 +152,9 @@ class Settings(BaseSettings):
         # Fail at startup, not on the first CV: a Bedrock id sent to OpenRouter (or the reverse) can only error.
         problems = []
         llm, emb = self.resolved_llm_provider, self.resolved_embedding_provider
-        for label, provider, model, explicit in (
-            ("CV_PARSER_MODEL", llm, self.resolved_cv_parser_model, self.cv_parser_model),
-            ("GRADING_MODEL", llm, self.resolved_grading_model, self.grading_model),
-            ("EMBEDDING_MODEL", emb, self.resolved_embedding_model, self.embedding_model),
-        ):
+        checks = [(field.upper(), llm, self.resolved_model(cap), getattr(self, field)) for cap, field in LLM_CAPABILITIES.items()]
+        checks.append(("EMBEDDING_MODEL", emb, self.resolved_embedding_model, self.embedding_model))
+        for label, provider, model, explicit in checks:
             if provider == "openrouter" and not _OPENROUTER_ID.match(model):
                 problems.append(f"{label}={model!r} is not an OpenRouter model id (expected 'vendor/model', "
                                 "e.g. 'anthropic/claude-haiku-5.5'); Bedrock ids do not work with OpenRouter")

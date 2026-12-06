@@ -1,0 +1,91 @@
+"""Acknowledgements (versioned, hashed) and support requests."""
+import uuid
+
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core import clock
+from app.core.errors import DomainError, conflict, not_found
+from app.modules.audit import service as audit
+from app.modules.auth.models import User
+from app.modules.compliance.models import Acknowledgement, SupportRequest
+from app.modules.compliance.notices import NOTICES, policy_text, sha
+from app.modules.notifications.service import notify, notify_ops
+
+CATEGORIES = ("assessment_adjustment", "payment", "project", "technical", "data_request", "other")
+
+
+def has_ack(db: Session, user_id: uuid.UUID, kind: str, version: str, subject_id: uuid.UUID | None = None) -> bool:
+    stmt = select(Acknowledgement.id).where(Acknowledgement.user_id == user_id, Acknowledgement.kind == kind,
+                                            Acknowledgement.version == version)
+    stmt = stmt.where(Acknowledgement.subject_id == subject_id) if subject_id else stmt.where(Acknowledgement.subject_id.is_(None))
+    return db.scalar(stmt) is not None
+
+
+def acknowledge(db: Session, user: User, kind: str, version: str, text: str, subject_id: uuid.UUID | None = None) -> None:
+    if has_ack(db, user.id, kind, version, subject_id):
+        return
+    db.add(Acknowledgement(user_id=user.id, kind=kind, version=version, subject_id=subject_id, text_sha256=sha(text),
+                           acknowledged_at=clock.now()))
+    try:
+        with db.begin_nested():
+            db.flush()
+    except IntegrityError:
+        pass  # a concurrent request recorded the same acknowledgement
+
+
+def acknowledge_notice(db: Session, user: User, kind: str) -> None:
+    n = NOTICES.get(kind)
+    if n is None:
+        raise not_found("Notice")
+    acknowledge(db, user, kind, n["version"], n["text"])
+
+
+def require_policy_acknowledgement(db: Session, user: User, version, acknowledge_now: bool) -> None:
+    """A version with candidate rules (permitted tools, confidentiality, adjustments) can only be started once the
+    candidate has acknowledged that exact version's rules."""
+    text = policy_text(version.policy or {})
+    if not text:
+        return
+    if has_ack(db, user.id, "assessment_policy", str(version.version), version.id):
+        return
+    if not acknowledge_now:
+        raise conflict("acknowledgement_required", "Read and acknowledge the assessment rules before starting")
+    acknowledge(db, user, "assessment_policy", str(version.version), text, version.id)
+
+
+def create_support_request(db: Session, expert, category: str, message: str, context: dict, actor: User) -> SupportRequest:
+    if category not in CATEGORIES:
+        raise DomainError("invalid_category", f"Category must be one of {', '.join(CATEGORIES)}", 422)
+    allowed_ctx = {k: str(v)[:300] for k, v in (context or {}).items() if k in ("route", "project_id", "attempt_id", "requirement_id", "source")}
+    r = SupportRequest(expert_id=expert.id, category=category, message=message.strip()[:4000], context=allowed_ctx, status="open")
+    db.add(r)
+    db.flush()
+    audit.record(db, actor_id=actor.id, entity_type="support_request", entity_id=r.id, expert_id=expert.id,
+                 action="support_requested", meta={"category": category})
+    notify_ops(db, "support_request", f"Support request: {category.replace('_', ' ')}", expert.full_name, "/ops/support")
+    return r
+
+
+def resolve_support_request(db: Session, request_id: uuid.UUID, resolution: str, actor: User) -> SupportRequest:
+    from app.modules.experts.models import ExpertProfile
+
+    r = db.get(SupportRequest, request_id)
+    if r is None:
+        raise not_found("Support request")
+    if r.status == "resolved":
+        raise conflict("already_resolved", "This request is already resolved")
+    r.status, r.resolution, r.resolved_by, r.resolved_at = "resolved", resolution.strip()[:4000], actor.id, clock.now()
+    audit.record(db, actor_id=actor.id, entity_type="support_request", entity_id=r.id, expert_id=r.expert_id,
+                 action="support_resolved")
+    expert = db.get(ExpertProfile, r.expert_id)
+    notify(db, expert.user_id, "support_resolved", "Support replied to your request", r.resolution[:200], "/expert/support")
+    return r
+
+
+def support_out(r: SupportRequest, expert_name: str | None = None) -> dict:
+    return {"id": str(r.id), "category": r.category, "message": r.message, "status": r.status, "context": r.context,
+            "resolution": r.resolution, "created_at": r.created_at.isoformat() if r.created_at else None,
+            "resolved_at": r.resolved_at.isoformat() if r.resolved_at else None,
+            **({"expert_id": str(r.expert_id), "expert_name": expert_name} if expert_name is not None else {})}

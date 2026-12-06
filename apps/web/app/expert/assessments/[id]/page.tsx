@@ -3,12 +3,32 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Clock } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { use, useEffect, useMemo, useState } from "react";
-import { Badge, Button, Card, ErrorBox, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Card, ErrorBox, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 
-type Q = { id: string; type: "mcq" | "multi_select" | "short_text" | "long_text"; prompt: string; points: number; options?: { id: string; text: string }[]; criteria?: string[]; max_words?: number | null };
+function FileAnswer({ attemptId, q, files, onUploaded }: { attemptId: string; q: Q; files: FileRef[]; onUploaded: (f: FileRef) => void }) {
+  const up = useMutation({
+    mutationFn: (file: File) => { const form = new FormData(); form.append("question_id", q.id); form.append("file", file); return api<FileRef>(`/me/attempts/${attemptId}/files`, { method: "POST", form }); },
+    onSuccess: onUploaded,
+  });
+  const mine = files.filter((f) => f.question_id === q.id);
+  return (
+    <div className="space-y-2 text-sm">
+      <input type="file" aria-label={`Upload for ${q.id}`} accept={(q.allowed_types ?? []).map((t) => "." + t).join(",") || undefined}
+        onChange={(e) => e.target.files?.[0] && up.mutate(e.target.files[0])} />
+      <p className="text-xs text-muted">Accepted: {(q.allowed_types?.length ? q.allowed_types : ["pdf", "docx", "xlsx", "pptx", "csv", "txt", "md", "zip", "png", "jpg"]).join(", ")}. Reviewed by a person; never sent to an AI model.</p>
+      {up.isPending && <p className="text-muted">Uploading…</p>}
+      <ErrorBox error={up.error} />
+      {mine.length > 0 && <p>Uploaded: {mine.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/attempt-files/${f.id}/download`}>{f.filename}</a>)} (the latest is submitted)</p>}
+    </div>
+  );
+}
+
+type Q = { id: string; type: "mcq" | "multi_select" | "short_text" | "long_text" | "numeric" | "url" | "file"; prompt: string; points: number; required?: boolean; allowed_types?: string[]; options?: { id: string; text: string }[]; criteria?: string[]; max_words?: number | null };
+type FileRef = { id: string; filename: string; size_bytes: number; question_id?: string };
 type Attempt = {
   id: string; assessment: string; instructions: string; status: string; attempt_no: number; max_attempts: number;
+  deliverables: string[]; reference_files: FileRef[]; files: FileRef[];
   deadline_at: string | null; server_now: string; questions: Q[]; answers: Record<string, string | string[]>;
   final_score: number | null; passing_score: number; feedback: string[];
 };
@@ -67,7 +87,7 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
               {a.feedback.length > 0 && <div className="mt-4 space-y-2">{a.feedback.map((f, i) => <p key={i} className="rounded-lg bg-surface-2 p-3 text-sm">{f}</p>)}</div>}
             </>
           ) : (
-            <p className="text-sm">Submitted. Your written answers are being reviewed; you&apos;ll get a notification with the result.</p>
+            <p className="text-sm">Submitted. A person reviews written and practical answers before any decision; you&apos;ll get a notification with the result.</p>
           )}
           <Button className="mt-5" variant="secondary" onClick={() => router.push("/expert/applications")}>Back to applications</Button>
         </Card>
@@ -81,12 +101,21 @@ export default function TakeAssessment({ params }: { params: Promise<{ id: strin
         actions={left !== null && (
           <Badge tone={left < 120_000 ? "danger" : "info"} className="text-sm"><Clock className="size-4" />{Math.floor(left / 60000)}:{String(Math.floor((left % 60000) / 1000)).padStart(2, "0")} left</Badge>
         )} />
-      {a.instructions && <Card className="mb-4 text-sm">{a.instructions}</Card>}
+      {(a.instructions || a.deliverables.length > 0 || a.reference_files.length > 0) && (
+        <Card className="mb-4 space-y-2 text-sm">
+          {a.instructions && <p className="whitespace-pre-wrap">{a.instructions}</p>}
+          {a.deliverables.length > 0 && <div><p className="font-medium">Deliverables</p><ul className="list-disc pl-5">{a.deliverables.map((d) => <li key={d}>{d}</li>)}</ul></div>}
+          {a.reference_files.length > 0 && <p>Reference files: {a.reference_files.map((f) => <a key={f.id} className="mr-2 text-primary underline" href={`/api/v1/assessment-files/${f.id}/download`}>{f.filename}</a>)}</p>}
+        </Card>
+      )}
       <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); submit.mutate(); }}>
         {a.questions.map((q, i) => (
           <Card key={q.id}>
             <fieldset>
-              <legend className="mb-3 font-medium"><span className="text-muted">{i + 1}.</span> {q.prompt}</legend>
+              <legend className="mb-3 font-medium"><span className="text-muted">{i + 1}.</span> {q.prompt}{q.required && <span className="text-danger"> *</span>}</legend>
+              {q.type === "numeric" && <Input type="number" step="any" aria-label={`Answer to question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
+              {q.type === "url" && <Input type="url" placeholder="https://" aria-label={`Link for question ${i + 1}`} value={(answers[q.id] as string) ?? ""} onChange={(e) => set(q.id, e.target.value)} />}
+              {q.type === "file" && <FileAnswer attemptId={a.id} q={q} files={a.files} onUploaded={(f) => { qc.setQueryData(["attempt", id], { ...a, files: [...a.files, f] }); set(q.id, f.id); }} />}
               {q.type === "mcq" && q.options?.map((o) => (
                 <label key={o.id} className="flex cursor-pointer items-center gap-3 rounded-lg px-2 py-2 hover:bg-surface-2">
                   <input type="radio" name={q.id} value={o.id} checked={answers[q.id] === o.id} onChange={() => set(q.id, o.id)} />

@@ -2,6 +2,20 @@
 
 QUIZ_TYPES = {"mcq", "multi_select"}
 WRITTEN_TYPES = {"short_text", "long_text"}
+NUMERIC_TYPES = {"numeric"}
+# Graded by a person only: linked content is never fetched and uploaded work is never sent to a model.
+MANUAL_TYPES = {"url", "file"}
+DETERMINISTIC_TYPES = QUIZ_TYPES | NUMERIC_TYPES
+
+
+def score_numeric_question(q: dict, answer) -> dict:
+    points = q.get("points", 1)
+    try:
+        value = float(answer)
+        ok = abs(value - float(q["correct_value"])) <= float(q.get("tolerance") or 0)
+    except (TypeError, ValueError):
+        ok = False
+    return {"question_id": q["id"], "type": q["type"], "points": points, "earned": points if ok else 0, "correct": ok}
 
 
 def score_quiz_question(q: dict, answer) -> dict:
@@ -31,6 +45,9 @@ def candidate_questions(questions: list[dict]) -> list[dict]:
     safe = []
     for q in questions:
         item = {k: q[k] for k in ("id", "type", "prompt", "points") if k in q}
+        item["required"] = bool(q.get("required"))
+        if q["type"] == "file":
+            item["allowed_types"] = q.get("allowed_types") or []
         if q["type"] in QUIZ_TYPES:
             item["options"] = q.get("options", [])
         if q["type"] in WRITTEN_TYPES:

@@ -12,7 +12,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
-from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, GradeResult,
+from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, StructuredResult, GradeResult,
                                       embedding_space)
 from app.integrations.ai.prompts import CV_PROMPT_VERSION, CV_SYSTEM, GRADE_SYSTEM, cv_user_message, grade_user_message
 from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
@@ -76,6 +76,11 @@ class BedrockLLM:
                 except ValidationError as exc:
                     raise AIOutputError(f"Structured output failed validation ({exc.error_count()} error(s))", usage) from None
         raise AIOutputError(f"Model did not call {tool_name} (stopReason={resp.get('stopReason')})", usage)
+
+    def structured(self, capability: str, system: str, user: str, tool_name: str, schema: type[BaseModel]) -> StructuredResult:
+        model = self.s.resolved_model(capability)
+        out, usage = self._tool_call(model, system, user, tool_name, schema)
+        return StructuredResult(output=out, source="ai", model_id=model, usage=usage)
 
     def extract_cv(self, text: str) -> ExtractionResult | None:
         model = self.s.resolved_cv_parser_model

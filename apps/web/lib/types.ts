@@ -58,5 +58,6 @@ export type Project = {
 
 export type Assessment = {
   id: string; name: string; description: string; kind: string; skill_tags: string[];
+  versions?: { id: string; version: number; status: string }[];
   latest: { id: string; version: number; question_count: number; passing_score: number; max_attempts: number; validity_days: number; time_limit_minutes: number | null; auto_decide: boolean } | null;
 };

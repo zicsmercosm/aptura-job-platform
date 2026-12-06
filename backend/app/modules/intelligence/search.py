@@ -4,6 +4,8 @@ import uuid
 from sqlalchemy import and_, any_, exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
+from app.core import clock
+
 from app.modules.assessments.models import AssessmentAttempt, AssessmentVersion
 from app.modules.experts.models import ExpertDomain, ExpertProfile, ExpertSkill, IntegritySignal, Skill
 from app.modules.onboarding.service import readiness
@@ -38,7 +40,9 @@ def search(
     if domain:
         stmt = stmt.where(exists().where(and_(ExpertDomain.expert_id == ExpertProfile.id, ExpertDomain.domain.ilike(f"%{domain.strip()}%"))))
     if assessment_id or min_score is not None:
-        cond = [AssessmentAttempt.expert_id == ExpertProfile.id, AssessmentAttempt.status == "passed"]
+        # Only passes that are still valid count: an expired pass can't satisfy a current minimum score.
+        cond = [AssessmentAttempt.expert_id == ExpertProfile.id, AssessmentAttempt.status == "passed",
+                AssessmentAttempt.valid_until > clock.now()]
         if assessment_id:
             cond += [AssessmentAttempt.version_id == AssessmentVersion.id, AssessmentVersion.definition_id == assessment_id]
         if min_score is not None:

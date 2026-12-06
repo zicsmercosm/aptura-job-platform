@@ -27,6 +27,8 @@ class RegisterIn(BaseModel):
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
     full_name: str = Field(min_length=2, max_length=200)
+    # Notices the sign-up form showed (privacy_notice, ai_processing). Recorded as information given, not consent.
+    acknowledged_notices: list[str] = Field(default_factory=list, max_length=5)
 
 
 class LoginIn(BaseModel):
@@ -81,6 +83,12 @@ def register(body: RegisterIn, response: Response, db: Session = Depends(get_db)
     from app.modules.experts.integrity import check_email_signals
 
     check_email_signals(db, profile, email)
+    from app.modules.compliance.notices import NOTICES
+    from app.modules.compliance.service import acknowledge_notice
+
+    for kind in dict.fromkeys(body.acknowledged_notices):
+        if kind in NOTICES:
+            acknowledge_notice(db, user, kind)
     token = create_session(db, user)
     db.commit()
     _set_cookie(response, token)

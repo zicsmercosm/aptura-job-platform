@@ -41,6 +41,9 @@ class FixtureLLM:
     def grade_answer(self, question: str, rubric: list[dict], answer: str) -> GradeResult | None:
         return None
 
+    def structured(self, capability: str, system: str, user: str, tool_name: str, schema) -> None:
+        return None  # no model: each feature uses its own labelled deterministic path
+
 
 class FixtureEmbedder:
     name = "fixture"
