@@ -130,7 +130,9 @@ selected project.
   refused with `409 terms_changed` if the live terms changed since the card loaded (the card reloads), so the saved
   snapshot is always what the expert saw.
 - An offer to an expert whose opportunity closed at the response deadline (the request still open) is linked to it,
-  so the card and the offers list agree. The offer hooks lock and re-read the interest row.
+  so the card and the offers list agree. The offer hooks flush, then lock and re-read the interest row.
+- The expiry sweep locks offers before interests (a withdrawal does the reverse), so it skips an offer whose interest
+  another transaction holds and closes it on its next run, instead of waiting: the two can never deadlock.
 - An offer that expires unanswered or is released isn't an answer: the card returns to what the expert last said
   (interested, declined, withdrawn, or not answered yet), so it never counts as new interest.
 - Withdrawing just after the linked offer's deadline (before the sweep) expires the offer and records the withdrawal.

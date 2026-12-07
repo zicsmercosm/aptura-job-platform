@@ -574,7 +574,9 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
 
 def _for_reservation(db: Session, res: AllocationReservation) -> StaffingInterest | None:
     # Locked and re-read: a concurrent repair (or answer) commits first, so the hooks never write over a status they
-    # didn't see.
+    # didn't see. Flushed first (sessions don't autoflush), so the re-read keeps this transaction's own pending changes
+    # (e.g. a request just marked filled, which is loaded with the interest).
+    db.flush()
     return db.scalar(select(StaffingInterest).where(StaffingInterest.staffing_request_id == res.staffing_request_id,
                                                     StaffingInterest.expert_id == res.expert_id,
                                                     StaffingInterest.week_start == res.week_start)
@@ -586,6 +588,19 @@ def _linked_live(db: Session, i: StaffingInterest) -> bool:
     even if the expiry sweep hasn't marked it yet)."""
     cur = db.get(AllocationReservation, i.reservation_id) if i.reservation_id else None
     return cur is not None and cur.status == "offered" and cur.expires_at > clock.now()
+
+
+def locked_by_another(db: Session, res: AllocationReservation) -> bool:
+    """For the expiry sweep, which locks offers before interests (the reverse of a withdrawal): whether the offer's
+    interest is locked by another transaction right now. The sweep then skips that offer until its next run instead of
+    waiting, so it can never deadlock with an expert's withdrawal."""
+    iid = db.scalar(select(StaffingInterest.id).where(StaffingInterest.staffing_request_id == res.staffing_request_id,
+                                                      StaffingInterest.expert_id == res.expert_id,
+                                                      StaffingInterest.week_start == res.week_start))
+    if iid is None:
+        return False
+    return db.scalar(select(StaffingInterest.id).where(StaffingInterest.id == iid)
+                     .with_for_update(skip_locked=True)) is None
 
 
 def offer_issued(db: Session, res: AllocationReservation) -> None:
@@ -611,11 +626,14 @@ def _before_offer(i: StaffingInterest) -> str:
 def repair_lapsed_links(db: Session) -> int:
     """Interests still showing an offer whose reservation was closed by a writer that didn't update them (e.g. an older
     worker during a rolling deploy): give them the same transition offer_answered would have."""
+    db.flush()  # the sweep's own transitions first, so they aren't picked up again here
     rows = db.scalars(select(StaffingInterest).join(AllocationReservation, AllocationReservation.id == StaffingInterest.reservation_id)
                       .where(StaffingInterest.status == "offer_issued", AllocationReservation.status != "offered")
                       .with_for_update(skip_locked=True, of=StaffingInterest)).all()
     for i in rows:
-        offer_answered(db, db.get(AllocationReservation, i.reservation_id))
+        res = db.get(AllocationReservation, i.reservation_id) if i.reservation_id else None
+        if res is not None:
+            offer_answered(db, res)
     return len(rows)
 
 

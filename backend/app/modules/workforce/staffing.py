@@ -366,11 +366,15 @@ def expire_offers(db: Session, now=None) -> int:
                       .with_for_update(skip_locked=True, of=AllocationReservation)).all()
     from app.modules.workforce import interest
 
+    done = 0
     for res in rows:
+        if interest.locked_by_another(db, res):
+            continue  # an expert is answering this opportunity right now; the next sweep (or their answer) closes it
         res.status = "expired"
         interest.offer_answered(db, res)
+        done += 1
     interest.repair_lapsed_links(db)
-    return len(rows)
+    return done
 
 
 def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
