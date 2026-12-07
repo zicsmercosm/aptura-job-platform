@@ -50,7 +50,11 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
 // Saves anything unsaved; resolves true when the stored answer matches what the expert typed.
 type Flush = () => Promise<boolean>;
 // The form the server stores a typed answer in (trimmed, at most 6000 characters), for "is it saved?" comparisons.
-const stored_form = (t: string) => t.trim().slice(0, 6000);
+// The server trims a typed answer and accepts at most 6000 characters (code points, so an emoji counts once). Longer
+// text is not sent at all: the expert sees the limit instead of a silently shortened answer.
+const MAX_ANSWER_CHARS = 6000;
+const stored_form = (t: string) => t.trim();
+const tooLong = (t: string) => [...t.trim()].length > MAX_ANSWER_CHARS;
 // Slightly under the server's 15-second grace period for saves sent at the deadline.
 const FLUSH_WAIT_MS = 12_000;
 
@@ -92,6 +96,10 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
     onError: (e) => { if (stale(e)) return; if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
   });
   const save = useCallback((quiet: boolean, retries = 2): Promise<void> => {
+    if (tooLong(textRef.current)) {
+      if (!quiet) toast.error(`Answers can be at most ${MAX_ANSWER_CHARS} characters. Shorten this one to save it.`);
+      return Promise.resolve();
+    }
     revision.current += 1;
     const rev = revision.current;
     lastSent.current = rev;
@@ -111,14 +119,17 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
   // Progressive save: a typed answer is saved a moment after typing stops, so a refresh or the deadline loses nothing.
   const saved = a.transcript_source === "typed" ? a.text ?? "" : "";
   useEffect(() => {
-    if (!editable || !text.trim() || stored_form(text) === saved) return;
+    if (!editable || !text.trim() || tooLong(text) || stored_form(text) === saved) return;
     const t = setTimeout(() => void save(true), 1500);
     return () => clearTimeout(t);
   }, [text, editable]); // eslint-disable-line react-hooks/exhaustive-deps
   const formats = s.answer_formats ?? ["text", "audio"];
+  // A recording that failed to upload keeps manual submit blocked until it is uploaded again (or replaced by text).
+  const uploadFailed = useRef(false);
   const upload = useMutation({
     mutationFn: (f: File) => { const fd = new FormData(); fd.append("file", f); return api<S>(`/me/interviews/${s.id}/answers/${q.id}/audio`, { method: "POST", form: fd }); },
-    onSuccess: (v) => { set(v); toast.success("Recording saved"); }, onError: (e) => { if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
+    onSuccess: (v) => { uploadFailed.current = false; set(v); toast.success("Recording saved"); },
+    onError: (e) => { if (timeUp(e)) onTimeUp(); else { uploadFailed.current = true; toast.error((e as Error).message); } },
   });
   const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
   const busy = recording || acquiringMic || inFlight > 0 || saveText.isPending || upload.isPending;
@@ -154,7 +165,9 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
       if (formats.includes("text") && textRef.current.trim() && stored_form(textRef.current) !== saved) await save(true);
       await Promise.all([...pending.current]);
       const stored = qc.getQueryData<S>(["interview", s.id])?.answers[q.id];
-      return !(formats.includes("text") && textRef.current.trim() && (stored?.text ?? "") !== stored_form(textRef.current));
+      const textSaved = !(formats.includes("text") && textRef.current.trim() && (stored?.text ?? "") !== stored_form(textRef.current));
+      const audioSaved = !uploadFailed.current || Boolean(stored?.text);
+      return textSaved && audioSaved;
     });
     return () => registerFlush(q.id, null);
   });
@@ -217,6 +230,7 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
       {editable ? (
         <>
           {formats.includes("text") && <Textarea rows={4} aria-label={`Written answer to question ${i + 1}`} placeholder="Type your answer" value={text} readOnly={locked} onChange={(e) => setText(e.target.value)} />}
+          {formats.includes("text") && tooLong(text) && <p className="text-xs text-danger" role="alert">This answer is over {MAX_ANSWER_CHARS} characters ({[...text.trim()].length}). Shorten it to save.</p>}
           <div className="flex flex-wrap items-center gap-2">
             {formats.includes("text") && <Button size="sm" disabled={!text.trim() || locked} loading={saveText.isPending && !saveText.variables?.quiet} onClick={() => void save(false)}>Save written answer</Button>}
             {formats.includes("audio") && <>
@@ -253,7 +267,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
     try {
       const clean = await Promise.all([...flushes.current.values()].map((f) => f().catch(() => false)));
       if (clean.every(Boolean)) submit.mutate();
-      else toast.error("Some answers couldn't be saved yet. Check your connection and try again.");
+      else toast.error("Some answers aren't saved yet (a save or recording upload failed, or an answer is too long). Fix them and try again.");
     } finally { setFlushing(false); }
   };
   const registerFlush = useCallback((qid: string, f: Flush | null) => { if (f) flushes.current.set(qid, f); else flushes.current.delete(qid); }, []);

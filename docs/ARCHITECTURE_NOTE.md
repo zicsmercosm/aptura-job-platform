@@ -270,6 +270,9 @@ The supported procedure:
      version. Sessions that already existed before the downgrade keep the `version_id` and `attempt_no` they have in
      the restored database (a session started from version 2 also carries the template id), but merge the older
      version's changes to their old-schema fields (status, answers, outcome, decision and timestamps) into them.
+   - Timed sessions the older version started (now `in_progress` with no `deadline_at`): set `deadline_at` to
+     `started_at` plus the version's `duration_minutes` and any recorded extra minutes, then finalise those already
+     past it (plus the 15-second grace period) as the deadline would have.
    - Any session, new or existing, that was passed during the window: set `valid_until` to `decided_at` plus its
      version's `validity_days`, then re-check that expert's pending interview requirements, since the pass may
      satisfy them.

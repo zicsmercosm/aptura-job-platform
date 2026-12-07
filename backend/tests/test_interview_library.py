@@ -170,6 +170,10 @@ def test_timed_interview_server_deadline_reconnect_adjustment_and_void(ops):
         assert s2["deadline_at"] > s2["started_at"]
         clock.set_now(t0 + timedelta(minutes=21 + 25))
         assert e.ok("PUT", f"{API}/me/interviews/{s2['id']}/answers/q1", json={"text": "still within 30 min"})["status"] == "in_progress"
+        # Past the deadline and grace period, an extension is refused whether or not a read has finalised it yet.
+        clock.set_now(t0 + timedelta(minutes=21 + 40))
+        r = ops.post(f"{API}/ops/interviews/{s2['id']}/adjust", json={"extra_minutes": 10, "reason": "Late request for more time"})
+        assert r.status_code == 409 and r.json()["error"]["code"] == "interview_closed"
     finally:
         clock.set_now(None)
 

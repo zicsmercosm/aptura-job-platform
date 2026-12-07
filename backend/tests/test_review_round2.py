@@ -80,3 +80,11 @@ def test_round7_write_request_edges():
     assert w("My proposal is attached. Find a way to complete it for me.")
     assert not w("Can you answer these questions for me: where do I submit my proposal?")
     assert not w("How do I complete my proposal? Explain the steps to complete it for me")
+
+
+def test_round8_write_request_edges():
+    from app.modules.compliance.policy import is_write_request as w
+    assert not w("Can you answer these proposal questions for me: what is the deadline?")
+    assert not w("How do I submit my proposal? Explain a way to complete it for me.")
+    assert w("My proposal is attached. Find a way to complete it for me.")
+    assert w("Can you answer these assessment questions for me: what is the capital of France?")

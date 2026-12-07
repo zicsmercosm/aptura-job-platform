@@ -435,14 +435,15 @@ _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|
 # sentence ("explain the upload process, but I want you to write it for me") is not covered.
 _HOW_TO = re.compile(r"(?:\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)"
                      r"|\b(?:explain|show|tell|describe|list|outline|walk\s+me\s+through)\b[^.?!:;,]{0,30}"
-                     r"\b(?:steps?|process)\s+to\s+)(?:\w+ly\s+)*$", re.I)
+                     r"\b(?:steps?|process|way)\s+to\s+)(?:\w+ly\s+)*$", re.I)
 # "Answer these proposal questions for me: where do I upload files?" lists the expert's own logistics questions; it is
 # not a request to write the proposal. Only where/when questions about logistics and "how do I <procedure>" count:
 # "which solution should I submit" or "how do I find the derivative" ask about the work itself.
 _LOGISTICS_AFTER = re.compile(
     r"^\s*[:\-\u2013\u2014]\s*(?:(?:where|when)\b[^.]*\b(?:upload|deadline|due|submit|attach|save|time\s*zone|pay|"
     r"payment|send|withdraw|extend|extension)\b|how\s+(?:do|can|should)\s+i\s+(?:upload|submit|attach|send|withdraw|"
-    r"extend|change|save)\b)", re.I)
+    r"extend|change|save)\b"
+    r"|what(?:\s+is|'s)\s+the\s+(?:deadline|due\s+date|time\s+limit|file\s+limit|upload\s+limit)\b)", re.I)
 _CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
 
 

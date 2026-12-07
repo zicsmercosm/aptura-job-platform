@@ -350,6 +350,10 @@ def adjust(db: Session, session_id: uuid.UUID, extra_minutes: int, extend_days: 
     s = get_locked(db, InterviewSession, session_id)
     if s is None:
         raise not_found("Interview")
+    # One rule whether or not a read has finalised it yet: a timed attempt past its deadline and grace period is closed,
+    # so it can't be extended (ops void it with a reason and invite again instead).
+    if s.status == "in_progress" and s.deadline_at and clock.now() > s.deadline_at + timedelta(seconds=GRACE_SECONDS):
+        raise conflict("interview_closed", "Time is up on this attempt; void it and invite again to give more time")
     if s.status not in ("invited", "in_progress"):
         raise conflict("interview_closed", "Only an open interview can be adjusted")
     t = dict(s.timing or {})
