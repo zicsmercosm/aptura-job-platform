@@ -113,3 +113,13 @@ def test_daily_errors_never_echo_the_key_or_body_and_delete_is_idempotent():
     _client(lambda r: httpx.Response(404, json={})).delete_room("iv-abc")  # already gone: fine
     with pytest.raises(DailyError):
         _client(lambda r: httpx.Response(200, json={})).create_room("bad name!", 1)
+
+
+def test_director_restore_undoes_a_step_the_candidate_never_heard():
+    clock = Clock()
+    d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
+    d.opening()
+    snap = d.snapshot()
+    assert d.after_answer(LONG).kind == "followup"
+    d.restore(snap)  # interrupted before it was spoken: no follow-up used, still on q1
+    assert d.followups_total == 0 and d.current.id == "q1" and [s.kind for s in d.steps] == ["intro"]

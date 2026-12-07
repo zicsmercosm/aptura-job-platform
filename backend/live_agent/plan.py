@@ -83,12 +83,21 @@ class Director:
         minutes = max(1, round(self.plan.duration_seconds / 60))
         step = Step("intro", qs[0], (
             "Open the interview. In a few short spoken sentences: say you are an AI interviewer for Aptura (not a "
-            f"person); that this is the '{self.plan.title}' interview of about {minutes} minutes with up to {len(qs)} "
+            f"person); that this interview, \"{self.plan.title}\", takes about {minutes} minutes with up to {len(qs)} "
             "main questions and possibly short follow-ups; that a person, not you, reviews the answers and makes any "
             "decision; that they can ask you to repeat a question; and that they can answer in their own time. "
             f"Then ask the first question, keeping its meaning exactly: \"{qs[0].prompt}\""))
         self.steps.append(step)
         return step
+
+    def snapshot(self) -> tuple:
+        return (self.index, self.followups_total, self.followups_on_current, self.closing, len(self.steps))
+
+    def restore(self, snap: tuple) -> None:
+        """Undo a step that was never heard (the candidate kept talking or interrupted it), so a pause or an
+        interruption never uses up a question."""
+        self.index, self.followups_total, self.followups_on_current, self.closing, n = snap
+        del self.steps[n:]
 
     def after_answer(self, answer_text: str) -> Step:
         """Decide the next step after the candidate finished a turn."""

@@ -24,6 +24,7 @@ from pipecat.frames.frames import (
     MetricsFrame,
     TranscriptionFrame,
     TTSSpeakFrame,
+    UserStartedSpeakingFrame,
 )
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
@@ -40,7 +41,7 @@ from pipecat.services.openrouter.llm import OpenRouterLLMService
 from pipecat.transports.daily.transport import DailyParams, DailyTransport
 from pipecat.workers.runner import WorkerRunner
 
-from live_agent.plan import HISTORY_MESSAGES, PROMPT_VERSION, TIMEOUT_TEXT, Director, Step, warning_text
+from live_agent.plan import HISTORY_MESSAGES, PROMPT_VERSION, TIMEOUT_TEXT, Director, Step, _asks_for_repeat, warning_text
 
 LOW_CONFIDENCE = 0.75
 
@@ -109,7 +110,14 @@ class ConfidenceTracker(FrameProcessor):
 
 class InterviewDirector(FrameProcessor):
     """Sits between the user aggregator and the LLM. For every inference it decides the step (Director), records the
-    candidate's answer, and sends the model a fresh, short context: the rules, the step and the last few messages."""
+    candidate's answer, and sends the model a fresh, short context: the rules, the step and the last few messages.
+
+    One answer can arrive in several user turns (the candidate pauses, or talks over the interviewer). Fragments are
+    joined into one answer: a step the candidate never heard in full is undone and decided again with the whole
+    answer, and a very short fragment waits briefly for the rest before the interviewer replies."""
+    HOLD_WORDS = 6
+    HOLD_SECONDS = 3.5
+
     def __init__(self, director: Director, recorder: Recorder, confidence: ConfidenceTracker):
         super().__init__()
         self.d = director
@@ -119,13 +127,38 @@ class InterviewDirector(FrameProcessor):
         self.current_step: Step | None = None
         self.accepting = True
         self.seq = 0
+        self.consumed_user = 0
+        self.answer = ""            # the candidate's answer so far for the current step
+        self.answer_seq: int | None = None
+        self.answer_started: float | None = None
+        self.answer_conf: float | None = None
+        self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
+        self.held = False
+        self.held_frame: LLMContextFrame | None = None
+        self.hold_task: asyncio.Task | None = None
 
     def next_seq(self) -> int:
         self.seq += 1
         return self.seq
 
+    def delivered(self, interrupted: bool):
+        """The interviewer finished speaking a step. An interrupted step stays undone-able."""
+        if not interrupted:
+            self.undelivered = None
+            self.answer, self.answer_seq, self.answer_started, self.answer_conf = "", None, None, None
+
+    def _cancel_hold(self):
+        if self.hold_task:
+            self.hold_task.cancel()
+            self.hold_task = None
+
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
+        if isinstance(frame, UserStartedSpeakingFrame) and self.hold_task and self.held_frame is not None:
+            # They are still answering: the held fragment joins the next one. If no new turn arrives (noise), the
+            # held answer is still answered after a longer wait, so the interviewer never stalls.
+            self._cancel_hold()
+            self.hold_task = asyncio.create_task(self._release(self.held_frame, FrameDirection.DOWNSTREAM, 8.0))
         if not (isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM):
             await self.push_frame(frame, direction)
             return
@@ -133,26 +166,64 @@ class InterviewDirector(FrameProcessor):
             return  # never speculate: every turn goes through the director
         if self.pending is not None:
             step, self.pending = self.pending, None
+            self.consumed_user = _user_count(frame.context)
+            self.undelivered = None
+            await self._send(step, frame.context, direction)
+            return
+        if not self.accepting:
+            return
+        fragment = _new_user_text(frame.context, self.consumed_user)
+        self.consumed_user = _user_count(frame.context)
+        low, started = self.conf.take()
+        continuing = self.undelivered is not None or self.held
+        if self.undelivered is not None:
+            self.d.restore(self.undelivered)
+            self.undelivered = None
+        if continuing and self.answer:
+            self.answer = f"{self.answer} {fragment}".strip()
         else:
-            if not self.accepting:
-                return
-            text = _last_user_text(frame.context)
-            low, started = self.conf.take()
-            q = self.d.current
-            await self.rec.segment({
-                "seq": self.next_seq(), "speaker": "candidate", "kind": "answer",
-                "question_id": q.id if q else None, "text": text,
-                "started_at": started, "ended_at": time.time(),
-                "stt_confidence": low, "uncertain": low is not None and low < LOW_CONFIDENCE,
-            })
-            step = self.d.after_answer(text)
-            if step.kind == "timeout":
-                return
+            self.answer, self.answer_seq, self.answer_started, self.answer_conf = fragment, None, started, None
+        if low is not None:
+            self.answer_conf = low if self.answer_conf is None else min(self.answer_conf, low)
+        self._cancel_hold()
+        words = len(self.answer.split())
+        if not self.held and 0 < words < self.HOLD_WORDS and not _asks_for_repeat(self.answer):
+            self.held, self.held_frame = True, frame
+            self.hold_task = asyncio.create_task(self._release(frame, direction, self.HOLD_SECONDS))
+            return
+        await self._decide(frame, direction)
+
+    async def _release(self, frame: LLMContextFrame, direction: FrameDirection, wait: float):
+        await asyncio.sleep(wait)
+        self.hold_task = None
+        if self.accepting:
+            await self._decide(frame, direction)
+
+    async def _decide(self, frame: LLMContextFrame, direction: FrameDirection):
+        self.held, self.held_frame = False, None
+        q = self.d.current
+        if self.answer_seq is None:
+            self.answer_seq = self.next_seq()
+        await self.rec.segment({
+            "seq": self.answer_seq, "speaker": "candidate", "kind": "answer",
+            "question_id": q.id if q else None, "text": self.answer,
+            "started_at": self.answer_started, "ended_at": time.time(),
+            "stt_confidence": self.answer_conf,
+            "uncertain": self.answer_conf is not None and self.answer_conf < LOW_CONFIDENCE,
+        })
+        snap = self.d.snapshot()
+        step = self.d.after_answer(self.answer)
+        if step.kind == "timeout":
+            return
+        self.undelivered = snap
+        await self._send(step, frame.context, direction)
+
+    async def _send(self, step: Step, context: LLMContext, direction: FrameDirection):
         self.current_step = step
         await self._announce(step)
         ctx = LLMContext()
-        history = [m for m in frame.context.messages if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
-        history = history[-HISTORY_MESSAGES:]
+        history = [m for m in context.messages if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+        history = _merge_roles(history)[-HISTORY_MESSAGES:]
         if history and history[0].get("role") != "user":
             history.insert(0, {"role": "user", "content": "[Earlier part of the interview omitted.]"})
         if not history or history[-1].get("role") != "user":
@@ -169,15 +240,37 @@ class InterviewDirector(FrameProcessor):
         }))
 
 
-def _last_user_text(context: LLMContext) -> str:
-    for m in reversed(context.messages):
-        if isinstance(m, dict) and m.get("role") == "user":
-            c = m.get("content")
-            if isinstance(c, str):
-                return c
-            if isinstance(c, list):
-                return " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+def _text(m: dict) -> str:
+    c = m.get("content")
+    if isinstance(c, str):
+        return c
+    if isinstance(c, list):
+        return " ".join(p.get("text", "") for p in c if isinstance(p, dict))
     return ""
+
+
+def _user_count(context: LLMContext) -> int:
+    return sum(1 for m in context.messages if isinstance(m, dict) and m.get("role") == "user")
+
+
+def _new_user_text(context: LLMContext, consumed: int) -> str:
+    users = [_text(m) for m in context.messages if isinstance(m, dict) and m.get("role") == "user"]
+    new = users[consumed:] or users[-1:]
+    return " ".join(t.strip() for t in new if t.strip())
+
+
+def _merge_roles(history: list[dict]) -> list[dict]:
+    """Join consecutive messages of one role (fragments, interrupted replies) and drop empty ones."""
+    out: list[dict] = []
+    for m in history:
+        t = _text(m).strip()
+        if not t:
+            continue
+        if out and out[-1]["role"] == m["role"]:
+            out[-1] = {"role": m["role"], "content": f"{out[-1]['content']} {t}"}
+        else:
+            out.append({"role": m["role"], "content": t})
+    return out
 
 
 class Telemetry(BaseObserver):
@@ -350,14 +443,16 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
     async def _assistant_done(_agg, message):
         step = directing.current_step
         text = getattr(message, "content", "") or ""
+        interrupted = bool(getattr(message, "interrupted", False))
         if not text.strip():
             return
+        directing.delivered(interrupted)
         await recorder.segment({
             "seq": directing.next_seq(), "speaker": "interviewer", "kind": step.kind if step else "other",
             "question_id": step.question.id if step and step.question else None, "text": text,
             "started_at": None, "ended_at": time.time(), "interrupted": bool(getattr(message, "interrupted", False)),
         })
-        if step and step.kind == "close" and not state["reason"]:
+        if step and step.kind == "close" and not interrupted and not state["reason"]:
             director.closed = True
             await asyncio.sleep(1.5)
             await end("completed")
