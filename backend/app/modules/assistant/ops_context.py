@@ -36,10 +36,19 @@ def _money(rows) -> list[dict]:
     return [{"currency": c, "amount": str(a.quantize(Decimal("0.01")))} for c, a in sorted(out.items())]
 
 
+def _missing(db, p, pp, workspace) -> list[str]:
+    out = [] if pp else ["No project policy is published, so only the platform safeguards apply"]
+    used = set(pp.template_ids or []) if pp else set()
+    out += [f"recommended template not used: {t.title}" for t in workspace.available_templates(db, p)
+            if workspace._recommended(t, p) and t.id not in used]
+    return out
+
+
 def project_context(db: Session, project_id: uuid.UUID) -> dict:
     from app.modules.applications.models import Application
     from app.modules.assessments.models import AssessmentRequirement
     from app.modules.compliance import policy as cp
+    from app.modules.compliance import workspace
     from app.modules.compliance.models import PolicyTemplate, ProjectPolicyDraft, PolicyRequest
     from app.modules.earnings.models import WorkRecord
     from app.modules.hub.models import ProjectResource
@@ -49,6 +58,7 @@ def project_context(db: Session, project_id: uuid.UUID) -> dict:
     from app.modules.workforce.models import StaffingRequest
 
     p = db.get(Project, project_id)
+    workspace.ensure_defaults(db)
     week = calendar.next_week()
     members = db.scalars(select(ProjectMembership).where(ProjectMembership.project_id == project_id)).all()
     by_status = Counter(m.status for m in members)
@@ -101,7 +111,13 @@ def project_context(db: Session, project_id: uuid.UUID) -> dict:
                        "templates": templates,
                        "effective_rules": cp.effective_rules(pp.rules if pp else None),
                        "project_declarations": [d.out() for d in cp.project_declarations(db, project_id)],
-                       "open_drafts": drafts, "custom_requests_pending": pending_requests},
+                       "open_drafts": drafts, "custom_requests_pending": pending_requests,
+                       # Approved options this project may use, and what looks missing. The assistant recommends and
+                       # explains; publishing and approval stay with people.
+                       "available_templates": [{"title": t.title, "summary": t.summary, "applies_to": list(t.applies_to or []),
+                                                "recommended": workspace._recommended(t, p)}
+                                               for t in workspace.available_templates(db, p)],
+                       "missing": _missing(db, p, pp, workspace)},
         "financial_approvals": {"work_records_awaiting_approval": len(submitted),
                                 "amount_awaiting_by_currency": _money(submitted),
                                 "rule": "A work record is approved by someone other than the person who entered it."},

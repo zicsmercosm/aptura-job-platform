@@ -193,13 +193,21 @@ def validate_level(level: str, policy_id: str, version: str, rules: dict | None,
 
 # --- Required declarations -------------------------------------------------------------------------------------------
 
-def current_project_policy(db: Session, project_id: uuid.UUID | None):
+WORKFLOWS = ("proposals", "assessments", "interviews", "onboarding", "staffing")
+
+
+def current_project_policy(db: Session, project_id: uuid.UUID | None, workflow: str | None = None):
+    """The project's current policy version; with a workflow, only if that version applies to it (each version says
+    which of WORKFLOWS it covers). Platform safeguards apply everywhere regardless."""
     from app.modules.compliance.models import ProjectPolicy
 
     if project_id is None:
         return None
-    return db.scalar(select(ProjectPolicy).where(ProjectPolicy.project_id == project_id)
-                     .order_by(ProjectPolicy.version.desc()).limit(1))
+    pp = db.scalar(select(ProjectPolicy).where(ProjectPolicy.project_id == project_id)
+                   .order_by(ProjectPolicy.version.desc()).limit(1))
+    if pp is not None and workflow is not None and pp.applies_to is not None and workflow not in pp.applies_to:
+        return None
+    return pp
 
 
 def _platform_declarations() -> list[Declaration]:
@@ -212,7 +220,7 @@ def _extra(policy_id: str, version: str, items: list[dict] | None) -> list[Decla
 
 def project_declarations(db: Session, project_id: uuid.UUID) -> list[Declaration]:
     """What an expert declares when joining a project (onboarding): confidentiality plus the project's own."""
-    pp = current_project_policy(db, project_id)
+    pp = current_project_policy(db, project_id, "onboarding")
     conf = PLATFORM_BY_ID["platform.confidentiality"]
     out = [Declaration(conf.rule, conf.id, conf.version, conf.declaration)]
     if pp:
@@ -229,7 +237,7 @@ def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] |
     if policy.get("permitted_tools"):
         out.append(Declaration("permitted_tools", pid, pver,
                                "I followed the permitted-tools rules for this assessment: " + str(policy["permitted_tools"])[:300]))
-    pps = [pp for pp in (current_project_policy(db, x) for x in dict.fromkeys(project_ids or [])) if pp]
+    pps = [pp for pp in (current_project_policy(db, x, "assessments") for x in dict.fromkeys(project_ids or [])) if pp]
     if any(effective_rules(pp.rules, policy.get("rules")).get("ai_written_briefs_prohibited") for pp in pps) or \
             effective_rules(None, policy.get("rules")).get("ai_written_briefs_prohibited"):
         out.append(Declaration("no_ai_written_brief", pid, pver, NO_AI_BRIEF))
@@ -240,7 +248,7 @@ def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] |
 
 
 def proposal_declarations(db: Session, form) -> list[Declaration]:
-    pp = current_project_policy(db, form.project_id)
+    pp = current_project_policy(db, form.project_id, "proposals")
     pid, pver = f"proposal_form:{form.id}", str(form.version)
     out = _platform_declarations()
     if effective_rules(pp.rules if pp else None, (form.policy or {}).get("rules")).get("ai_written_briefs_prohibited"):
@@ -364,7 +372,7 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
         from app.modules.assessments.service import attempt_project_ids
 
         pids = attempt_project_ids(db, a)
-        rules = effective_rules(*[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids],
+        rules = effective_rules(*[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid, "assessments")) for pid in pids],
                                 (a.version.policy or {}).get("rules"))
         items.append({"kind": "assessment", "id": a.id, "project_ids": pids, "rules": rules})
     from app.modules.interviews.service import GRACE_SECONDS
@@ -375,9 +383,9 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
             continue  # time is up: the attempt can't take answers any more (it is finalised on its next read or review)
         pids = _interview_project_ids(db, s)
         items.append({"kind": "interview", "id": s.id, "project_ids": pids, "rules": effective_rules(
-            *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids])})
+            *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid, "interviews")) for pid in pids])})
     for p in db.scalars(select(Proposal).where(Proposal.expert_id == expert_id, Proposal.status == "draft")).all():
-        pp = current_project_policy(db, p.project_id)
+        pp = current_project_policy(db, p.project_id, "proposals")
         rules = effective_rules(pp.rules if pp else None, (p.form.policy or {}).get("rules"))
         if rules.get("ai_written_briefs_prohibited"):
             items.append({"kind": "proposal", "id": p.id, "project_ids": [p.project_id], "rules": rules})

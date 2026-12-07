@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from app.core.db import get_db
 from app.core.security import current_user, require_expert
 from app.modules.access import resolve
-from app.modules.access.scope import Scope, ops_scope
+from app.modules.access.scope import Scope, ops_scope, require_permission
 from app.modules.auth.models import User
 from app.modules.compliance import policy as cp
 from app.modules.compliance import service
@@ -120,7 +120,10 @@ def project_policy(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db:
 
 @router.post("/ops/projects/{project_id}/policy", status_code=201)
 def save_project_policy(project_id: uuid.UUID, body: ProjectPolicyIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Advanced editor (free-form rules and declarations): compliance owners only. Project ops build their policy from
+    approved templates in the workspace below; anything else is a custom request."""
     resolve.project(db, scope, project_id, lock=True)
+    scope.require("compliance.manage")
     pp = service.save_project_policy(db, project_id, body.rules, [d.model_dump() for d in body.declarations], body.notes, scope.user)
     db.commit()
     return service.project_policy_out(pp)
@@ -142,3 +145,148 @@ def integrations(_: Scope = Depends(ops_scope)):
     from app.integrations.external import integration_status
 
     return integration_status()
+
+
+# --- Project compliance workspace (tiers: platform, templates, project configuration, custom requests) -------------
+
+Workflow = Literal["proposals", "assessments", "interviews", "onboarding", "staffing"]
+
+
+class TemplateIn(BaseModel):
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]{2,63}$")
+    title: str = Field(min_length=3, max_length=160)
+    summary: str = Field(min_length=10, max_length=400)
+    explanation: str = Field("", max_length=2000)
+    rules: dict[str, Any] = Field(default_factory=dict)
+    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
+    applies_to: list[Workflow] = Field(min_length=1)
+    recommended_for: list[str] = Field(default_factory=list, max_length=20)
+
+
+class TemplateStatusIn(BaseModel):
+    status: Literal["approved", "retired"]
+
+
+class DraftIn(BaseModel):
+    template_ids: list[uuid.UUID] = Field(default_factory=list, max_length=20)
+    applies_to: list[Workflow] = Field(min_length=1)
+    notes: str = Field("", max_length=2000)
+
+
+class PolicyRequestIn(BaseModel):
+    title: str = Field(min_length=3, max_length=160)
+    rationale: str = Field(min_length=10, max_length=4000)
+    rules: dict[str, Any] = Field(default_factory=dict)
+    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
+    applies_to: list[Workflow] = Field(min_length=1)
+    ai_drafted: bool = False  # wording came from the assistant: it is reviewed like any other request
+
+
+class ReviewIn(BaseModel):
+    approve: bool
+    note: str = Field(min_length=3, max_length=2000)
+
+
+@router.get("/ops/projects/{project_id}/compliance")
+def compliance_workspace(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    p = resolve.project(db, scope, project_id)
+    out = workspace.workspace(db, p, scope.has("compliance.manage"))
+    db.commit()  # default templates, inserted once
+    return out
+
+
+@router.put("/ops/projects/{project_id}/compliance/draft")
+def save_draft(project_id: uuid.UUID, body: DraftIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    p = resolve.project(db, scope, project_id)
+    workspace.ensure_defaults(db)
+    d = workspace.save_draft(db, p, scope.user, body.template_ids, list(body.applies_to), body.notes)
+    out = {"id": str(d.id), "preview": workspace.preview(db, p, d)}
+    db.commit()
+    return out
+
+
+@router.post("/ops/projects/{project_id}/compliance/draft/{draft_id}/publish", status_code=201)
+def publish_draft(project_id: uuid.UUID, draft_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    p = resolve.project(db, scope, project_id)
+    pp = workspace.publish(db, p, draft_id, scope.user)
+    db.commit()
+    return service.project_policy_out(pp) | {"applies_to": pp.applies_to}
+
+
+@router.post("/ops/projects/{project_id}/compliance/draft/{draft_id}/discard")
+def discard_draft(project_id: uuid.UUID, draft_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    p = resolve.project(db, scope, project_id)
+    workspace.discard(db, p, draft_id, scope.user)
+    db.commit()
+    return {"status": "discarded"}
+
+
+@router.post("/ops/projects/{project_id}/compliance/requests", status_code=201)
+def request_custom(project_id: uuid.UUID, body: PolicyRequestIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    p = resolve.project(db, scope, project_id)
+    r = workspace.create_request(db, p, scope.user, title=body.title, rationale=body.rationale, rules=body.rules,
+                                 declarations=[d.model_dump() for d in body.declarations],
+                                 applies_to=list(body.applies_to), ai_drafted=body.ai_drafted)
+    db.commit()
+    return workspace.request_out(r)
+
+
+@router.post("/ops/projects/{project_id}/compliance/requests/{request_id}/withdraw")
+def withdraw_custom(project_id: uuid.UUID, request_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    p = resolve.project(db, scope, project_id)
+    r = workspace.withdraw_request(db, p, request_id, scope.user)
+    db.commit()
+    return workspace.request_out(r)
+
+
+@router.get("/ops/compliance/review")
+def review_queue(scope: Scope = Depends(require_permission("compliance.manage")), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    out = workspace.review_queue(db)
+    db.commit()
+    return out
+
+
+@router.post("/ops/compliance/requests/{request_id}/review")
+def review_custom(request_id: uuid.UUID, body: ReviewIn, scope: Scope = Depends(require_permission("compliance.manage")),
+                  db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    r = workspace.review_request(db, request_id, body.approve, body.note, scope.user)
+    db.commit()
+    return workspace.request_out(r)
+
+
+@router.post("/ops/compliance/templates", status_code=201)
+def create_template(body: TemplateIn, scope: Scope = Depends(require_permission("compliance.manage")), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    t = workspace.save_template(db, scope.user, key=body.key, title=body.title, summary=body.summary,
+                                explanation=body.explanation, rules=body.rules,
+                                declarations=[d.model_dump() for d in body.declarations],
+                                applies_to=list(body.applies_to), recommended_for=body.recommended_for)
+    db.commit()
+    return workspace.template_out(t)
+
+
+@router.post("/ops/compliance/templates/{template_id}/status")
+def template_status(template_id: uuid.UUID, body: TemplateStatusIn,
+                    scope: Scope = Depends(require_permission("compliance.manage")), db: Session = Depends(get_db)):
+    from app.modules.compliance import workspace
+
+    t = workspace.set_template_status(db, template_id, body.status, scope.user)
+    db.commit()
+    return workspace.template_out(t)

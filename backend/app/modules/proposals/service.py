@@ -161,7 +161,7 @@ def _deadline_passed(f: ProposalForm) -> bool:
 
 def _permitted_tools(db: Session, f: ProposalForm) -> dict:
     """What the expert may use, from the form guidance and the effective policy rules (higher levels win)."""
-    pp = cp.current_project_policy(db, f.project_id)
+    pp = cp.current_project_policy(db, f.project_id, "proposals")
     rules = cp.effective_rules(pp.rules if pp else None, (f.policy or {}).get("rules"))
     return {"text": (f.guidance or {}).get("permitted_tools") or None,
             "ai_writing_prohibited": bool(rules.get("ai_written_briefs_prohibited")),

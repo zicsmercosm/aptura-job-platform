@@ -134,7 +134,7 @@ def save_project_policy(db: Session, project_id: uuid.UUID, rules: dict, declara
     cp.enforce(cp.validate_level("project", f"project:{project_id}", str(version), rules, declarations),
                message="This project policy can't be saved until the findings are fixed")
     pp = ProjectPolicy(project_id=project_id, version=version, rules=rules, declarations=declarations, notes=notes.strip(),
-                       created_by=actor.id)
+                       created_by=actor.id, published_at=clock.now())
     db.add(pp)
     db.flush()
     audit.record(db, actor_id=actor.id, entity_type="project_policy", entity_id=pp.id, action="project_policy_versioned",

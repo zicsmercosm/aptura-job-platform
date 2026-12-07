@@ -200,9 +200,12 @@ def _project_fixture(pc: dict, q: str) -> str | None:
         return f"{r['how_fit_works']} Presets: {r['presets']}"
     if any(w in q for w in ("polic", "complian", "template", "declaration")):
         c = pc["compliance"]
-        return (f"{name} policy v{c['policy_version'] or 0}, applies to {', '.join(c['applies_to']) or 'all workflows'}; "
+        text = (f"{name} policy v{c['policy_version'] or 0}, applies to {', '.join(c['applies_to']) or 'all workflows'}; "
                 f"templates: {', '.join(c['templates']) or 'none'}; {c['open_drafts']} draft(s), "
                 f"{c['custom_requests_pending']} custom request(s) pending review.")
+        if c["missing"]:
+            text += " Suggestions for review: " + "; ".join(c["missing"][:3]) + "."
+        return text
     return None
 
 
