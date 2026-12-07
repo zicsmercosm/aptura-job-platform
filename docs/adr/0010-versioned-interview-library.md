@@ -1,0 +1,26 @@
+# ADR 0010: A versioned interview library with explicit transitions
+
+- Status: accepted (PR #5, December 2026); extends ADR 0006
+
+## Context
+
+Interviews were one-off templates sent to one expert. Ops need reusable interviews that jobs and projects can require,
+that experts can take without waiting for an invitation, and whose passes keep their meaning when questions change.
+
+## Decision
+
+- An interview **definition** has numbered **versions**. Published versions are immutable; editing creates a draft.
+- A version is either in the expert **catalogue** or **invitation only**. Jobs and projects require specific versions.
+- A pass qualifies for that exact version for its validity period and is reused across jobs and projects.
+- Moving a job or project to a new version is an explicit **transition** with a reason and an audit entry. With
+  `apply_to_open`, open applications go back to their steps; nobody is rejected or removed automatically. Repeating a
+  transition is idempotent.
+- Timed interviews keep their deadline on the server; reconnects resume it; ops can extend or void with a reason.
+- Adaptive follow-ups are generated within the version's competencies, stored with the session and capped per version.
+- AI can draft a version from a brief; off-competency and protected-characteristic questions are dropped and shown,
+  and the draft must be reviewed and published by a person. People decide every outcome.
+
+## Consequences
+
+Qualifications stay comparable over time and reusable across jobs. Editing an interview on an existing project is
+available through the API and the transition flow, not yet as an inline project editor.

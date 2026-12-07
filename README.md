@@ -121,10 +121,12 @@ entered them to approve.
    an IBAN, card number, sort code or labelled ID-document number; this is pattern detection that catches common
    formats, not a guarantee that no such data gets through.
 8. **Proposals (separate from qualification).** Sign in as `grace.mwangi@example.com` → *Proposals* → *Lexicon legal
-   briefs*. The two-step form is prefilled from her profile, drafts save on the server, and she may have at most two open
-   proposals (across all forms). While she has this draft open, *Help* is restricted: because the project prohibits
-   AI-written briefs, it answers nothing and points her to the ops team for any question. *Ops → Proposals* decides
-   a proposal; approval never grants a qualification.
+   briefs*. Each form shows its guidance (purpose, what a strong proposal covers, generic examples, permitted tools,
+   limits and deadline) and a progress bar; file fields upload through the same storage as assessment files. Drafts
+   save on the server, a passed deadline blocks starting and submitting (the draft is kept), and she may have at most two
+   open proposals (across all forms). While the draft is open, *Help* shows the independent-work notice and only explains
+   instructions, deadlines and the platform; requests to write or improve the brief are refused, by rule, before any
+   model call. *Ops → Proposals* decides a proposal; approval never grants a qualification.
 9. **Submission integrity.** *Ops → Integrity review* lists a seeded **similar answers** signal between Maya's and Priya's
    Lexicon proposals. Ops can add notes, suggest follow-up questions (fixture or Haiku 5.5; ops review them before
    sending), share the signal with the expert, and record a decision with a reason. The expert answers under *Reviews of
@@ -137,6 +139,36 @@ entered them to approve.
 
 Other seeded states to show: a written clinical answer waiting for manual grading (*Assessment reviews*), an expert auto-rejected
 after using both quiz attempts, an offer not yet accepted, an ID awaiting verification, an unsigned MSA, an unconfirmed profile.
+
+### Connected expert and operations experience (PR #5)
+
+On a fresh seed (or after `python -m seed --connected` on an existing one, see below):
+
+11. **Application workspace.** As `maya.chen@example.com`, *Applications → Software Engineers*: the next step, a
+    timeline, each assessment and interview step at the version required when she applied, pay shown as **advertised
+    range, not an offer** next to the accepted platform offer, onboarding status and, at the bottom, a referral link
+    (never on invite-only jobs). Evergreen jobs say that acceptance joins the pool and does not promise a project.
+12. **Project Hub.** *Projects → Atlas* has Overview, Onboarding (platform steps done once vs this project's steps),
+    Resources, Qualifications, Earnings and Support tabs. Accepted terms keep their history; nothing promises hours.
+13. **Restricted assistant.** Start any assessment or the Lexicon proposal, then open *Help*: the backend decides the
+    mode and the panel shows "Independent-work mode is active…". Answers, refusals, handoffs and errors look different.
+14. **Interview library.** *Ops → Interview library* lists versioned interviews (Python code review is in the expert
+    catalogue, Clinical safety is invitation-only). Published versions are read-only; a new draft can be generated with
+    AI (off-competency and protected-characteristic questions are dropped and shown) and must be reviewed. Jobs and
+    projects pick required interview versions; switching versions is an explicit, audited transition. Experts start
+    catalogue interviews under *Interviews*; timed ones have a server deadline, autosave and optional adaptive
+    follow-ups.
+15. **Job descriptions.** *Ops → Jobs → New* has a structured description editor with a candidate preview and an
+    optional AI draft; a job built from an AI draft can't be published until someone ticks *I reviewed this*.
+16. **Ops tools.** *Integrity review* filters by project, kind and status and groups by project. *Compliance* has a
+    subject picker and deep links from assessments and proposals; the ops assistant knows which page it was opened from.
+    *Settings* holds profile, appearance (theme, reduced motion) and notification mutes.
+
+**Adding PR #5 demo data to a database that was seeded before it** (additive only, never resets):
+
+```bash
+docker compose run --rm api python -m seed --connected --migrate
+```
 
 ### Demo on a database that has already been used
 
@@ -209,6 +241,10 @@ OPENROUTER_API_KEY=sk-or-...
 Defaults: `anthropic/claude-haiku-5.5` for extraction and grading (strict JSON-schema structured output) and
 `amazon/titan-embed-text-v2` (1024-d) for embeddings, both checked against OpenRouter's model lists on 2026-12-06.
 Calls have bounded timeouts and retries, no fallback to another provider, and record tokens, cost and latency.
+
+**Per-capability models.** Every AI capability has its own model setting (default Claude Haiku 5.5). PR #5 adds
+`ASSISTANT_RESTRICTED_MODEL`, `ASSISTANT_GUARD_MODEL`, `INTERVIEW_FOLLOWUP_MODEL`, `JOB_DESCRIPTION_DRAFT_MODEL` and
+`INTERVIEW_DRAFT_MODEL`; leave them blank to use the default.
 
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
 the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.

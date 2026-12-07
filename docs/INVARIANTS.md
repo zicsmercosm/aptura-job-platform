@@ -14,3 +14,25 @@ These four rules from PR #2 must hold after any change to assessments. `backend/
 
 Also keep: approving a proposal never awards a qualification (ADR 0008), and no integrity signal changes an outcome
 without a person (ADR 0007).
+
+## Interview qualification rules (PR #5)
+
+Tested in `backend/tests/test_interview_library.py` (test names in brackets).
+
+5. **Published interview versions never change**, and a session keeps the version it started on even after a new
+   version is published (`test_versions_are_immutable_and_new_versions_do_not_change_sessions`).
+6. **A pass is a reusable qualification for that exact version.** Publishing a new version changes nothing by itself.
+   Moving a job or project to it is an explicit transition with a reason and an audit entry; with `apply_to_open`, open
+   applications go back to their steps (never rejected), and the older pass stays in history and still counts wherever
+   the older version is required. Repeating a transition adds nothing (`test_qualification_reuse_version_change_and_audited_transition`).
+7. **Every required interview must be passed before assignment**; the 409 names each missing one in `blocked_by`
+   (`test_multiple_required_interviews_block_assignment_until_passed`).
+8. **The deadline is the server's.** Reconnecting does not reset it; extensions and voids are ops actions with a reason
+   and an audit entry (`test_timed_interview_server_deadline_reconnect_adjustment_and_void`).
+9. **Attempts are per expert and version** for catalogue starts and ops invitations alike, and concurrent starts create
+   one session (`test_catalogue_visibility_eligibility_and_concurrent_starts`, `test_ops_invite_names_the_exact_version_and_respects_attempts`).
+10. **Adaptive follow-ups stay inside the version's competencies**, are stored with the session, and never decide an
+    outcome (`test_adaptive_followups_are_constrained_and_persisted`).
+
+Also keep: an AI-drafted job description cannot be published until a person marks it reviewed, and an AI interview
+draft is only ever a draft (`backend/tests/test_ai_drafts.py`).

@@ -6,7 +6,9 @@ as presentation only), [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md)
 [ADR 0003](adr/0003-operational-week-and-capacity-ledger.md) (operational week and capacity ledger),
 [ADR 0004](adr/0004-read-only-support-assistant.md) (read-only support assistant),
 [ADR 0005](adr/0005-earnings-and-mock-task-platform.md) (earnings and the mock task platform) and
-[ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer). Compliance controls:
+[ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer),
+[ADR 0009](adr/0009-restricted-assistant-mode.md) (restricted assistant mode) and
+[ADR 0010](adr/0010-versioned-interview-library.md) (versioned interview library). Compliance controls:
 [COMPLIANCE.md](COMPLIANCE.md).
 
 ## Shape
@@ -145,6 +147,9 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 | `compliance` (policy service) | Platform-mandatory policies, versioned project policies, recorded declarations, dry-run checks, integration status | One hierarchy (platform > project > assessment > proposal); a lower level cannot weaken a protected rule; outcomes allowed / warning / human_review / blocked with structured findings ([ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md)) |
 | `proposals` | Versioned proposal forms (steps, roles, categories, limits, declarations), server-side drafts, profile prefill, ops decisions | At most two open (draft or submitted) proposals per expert across all forms, with the limit taken from the form being started; approving a proposal never awards a qualification ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)) |
 | `integrity` | Submission signals (duplicate files, similar answers, profile inconsistency, detector), reviewer notes, follow-ups, expert responses, decisions | Signals are evidence for a person, never a score; no automatic penalty; detector disabled by default |
+| `interviews` (library, PR #5) | Interview definitions and immutable versions, catalogue, job/project interview requirements, transitions, timed and adaptive sessions, AI drafts | A pass qualifies for that exact version; version changes are explicit audited transitions; server-side deadlines ([ADR 0010](adr/0010-versioned-interview-library.md)) |
+| `assistant` (restricted mode, ops context, PR #5) | Server-decided mode, isolated context, guard check, assistant events; ops page context and subject selector | Rules before any model call, fail closed on guard failure ([ADR 0009](adr/0009-restricted-assistant-mode.md)) |
+| `jobs`, `projects`, `proposals` (workspaces, PR #5) | Structured job descriptions and AI drafts, application and project workspaces, proposal guidance and files, account preferences | An AI-drafted description needs human review before publishing; pay is labelled advertised vs offered vs accepted; proposal deadlines are enforced on the server |
 | `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
 
 The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
@@ -218,6 +223,11 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   `proposal_forms`, `proposals`, `assessment_attempts.draft_saved_at`; widens `payouts.period_key` to 64 characters and
   lets `projects.payment_frequency` be `on_acceptance`. Existing projects have no project policy (platform rules apply) and
   existing attempts have no declarations recorded.
+- `0010` (connected experience, additive and reversible): `jobs.details`, `proposal_forms.guidance`,
+  `users.preferences`, `users.password_changed_at`, `proposal_files`, `assistant_events`, `interview_definitions`,
+  `interview_versions`, `interview_requirements`, `job_interviews`, `project_interviews`, and version, timing and
+  attempt columns on `interview_sessions`. Legacy interview templates become published version 1 of a library definition. Demo data for
+  an existing database: `python -m seed --connected --migrate`.
 
 ## Next steps (ordered backlog, one PR each)
 
