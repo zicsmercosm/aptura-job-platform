@@ -430,10 +430,15 @@ _PROCEDURE_QUESTION = re.compile(r"^\W*(how|where|when)\s+(do|can|should|would|w
 _ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e|no|fig|approx)\.", re.I)
 # "write it for me", "can you draft this for me": a pronoun standing for work named elsewhere in the message.
 _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|answer|fill\s+in|fill\s+out)\s+"
-                       r"(it|this|that|them|these|those)\b.{0,20}\bfor\s+me\b", re.I | re.S)
+                       r"(it|this|that|them|these|those)\b.{0,30}\bfor\s+me\b", re.I | re.S)
 # An explanation that governs the verb directly ("explain how to complete it for me"); a separate request later in the
 # sentence ("explain the upload process, but I want you to write it for me") is not covered.
-_HOW_TO = re.compile(r"\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)$", re.I)
+_HOW_TO = re.compile(r"\b(?:how\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)|(?:steps?|process|way)\s+to\s+)"
+                     r"(?:\w+ly\s+)*$", re.I)
+# "Answer these proposal questions for me: where do I upload files?" lists the expert's own logistics questions; it is
+# not a request to write the proposal.
+_LOGISTICS_AFTER = re.compile(r"^\s*[:\-\u2013\u2014]\s*(where|when|how|what|which|who)\b[^.]*\b(upload|deadline|due|submit|"
+                              r"attach|save|find|time\s*zone|pay|payment|send|withdraw|extend|extension)\b", re.I)
 _CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
 
 
@@ -453,7 +458,8 @@ def is_write_request(message: str) -> bool:
     # A later sentence that points back at the work ("How do I submit my proposal? Please write it for me."). The
     # work must be named outside the request itself (so "answer it for me" doesn't count its own verb), and a request
     # to explain how to do it ("explain how to complete it for me") is not a request to do it.
-    asks = [m for p in rest for m in _WRITE_IT.finditer(p) if not _HOW_TO.search(p[:m.start()])]
+    asks = [m for p in rest for m in _WRITE_IT.finditer(p)
+            if not _HOW_TO.search(p[:m.start()]) and not _LOGISTICS_AFTER.search(p[m.end():])]
     # Only the request verb is removed, so "rewrite those answers for me" still names its work.
     named = _CONTENT_NOUN.search(_WRITE_IT.sub(lambda m: " " + m.group(0)[m.end(1) - m.start():], message))
     return bool(asks and named)

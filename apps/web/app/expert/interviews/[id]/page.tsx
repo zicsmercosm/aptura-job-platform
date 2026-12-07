@@ -47,7 +47,8 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
   );
 }
 
-type Flush = () => Promise<void>;
+// Saves anything unsaved; resolves true when the stored answer matches what the expert typed.
+type Flush = () => Promise<boolean>;
 // Slightly under the server's 15-second grace period for saves sent at the deadline.
 const FLUSH_WAIT_MS = 12_000;
 
@@ -149,7 +150,9 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
       }
       await uploadDone.current;
       if (formats.includes("text") && textRef.current.trim() && textRef.current !== saved) await save(true);
-      else await Promise.all([...pending.current]);
+      await Promise.all([...pending.current]);
+      const stored = qc.getQueryData<S>(["interview", s.id])?.answers[q.id];
+      return !(formats.includes("text") && textRef.current.trim() && (stored?.text ?? "") !== textRef.current);
     });
     return () => registerFlush(q.id, null);
   });
@@ -240,6 +243,17 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const submit = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/submit`), onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); }, onError: (e) => toast.error((e as Error).message) });
   const followup = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/followup`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
   const flushes = useRef(new Map<string, Flush>());
+  // Manual submit can wait: an edit still waiting for its autosave is sent and confirmed first, so the attempt is never
+  // closed on an older answer.
+  const [flushing, setFlushing] = useState(false);
+  const submitNow = async () => {
+    setFlushing(true);
+    try {
+      const clean = await Promise.all([...flushes.current.values()].map((f) => f().catch(() => false)));
+      if (clean.every(Boolean)) submit.mutate();
+      else toast.error("Some answers couldn't be saved yet. Check your connection and try again.");
+    } finally { setFlushing(false); }
+  };
   const registerFlush = useCallback((qid: string, f: Flush | null) => { if (f) flushes.current.set(qid, f); else flushes.current.delete(qid); }, []);
   // After time is up, keep checking until the server has finalised the attempt (an idle page also catches up).
   const [awaitingFinal, setAwaitingFinal] = useState(false);
@@ -303,7 +317,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
             <Button variant="secondary" size="sm" loading={followup.isPending} onClick={() => followup.mutate()}><MessageSquarePlus className="size-4" aria-hidden />Ask me a follow-up question ({s.followups_left} left)</Button>
           )}
           {editable && <div className="flex flex-wrap items-center gap-3">
-            <Button onClick={() => submit.mutate()} loading={submit.isPending} disabled={anyBusy} title={anyBusy ? "Finish recording or saving first" : undefined}>Submit for review</Button>
+            <Button onClick={() => void submitNow()} loading={submit.isPending || flushing} disabled={anyBusy} title={anyBusy ? "Finish recording or saving first" : undefined}>Submit for review</Button>
             {anyBusy && <span className="text-sm text-muted">Finish recording or saving first.</span>}
           </div>}
           {s.status === "submitted" || s.status === "evaluated" ? <Callout tone="info" title="Submitted for review">A person on the ops team reviews your answers and records the decision. You&apos;ll get a notification.</Callout> : null}

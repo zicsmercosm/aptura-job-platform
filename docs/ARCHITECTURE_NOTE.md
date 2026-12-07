@@ -262,9 +262,11 @@ The supported procedure:
    writes again. The audit log is not a complete record of every write, so it can help find changes but is not enough
    to replay them. Rows the older version wrote lack what 0010 adds, and copying them across does not rerun 0010's
    backfill, so reconcile two kinds explicitly before any decisions are made:
-   - Interview sessions on a legacy template: set `version_id` to version 1 of the definition whose
-     `legacy_template_id` is the session's template, renumber `attempt_no`, and for passed decided sessions set
-     `valid_until` to `decided_at` plus 365 days, the same statements as 0010's backfill. Then re-check
+   - Interview sessions the older version inserted (no `version_id`): set `version_id` to version 1 of the definition
+     whose `legacy_template_id` is the session's template, give each the next `attempt_no` for that expert and
+     version, and for passed decided ones set `valid_until` to `decided_at` plus 365 days. Leave every row the restore
+     already has untouched: a session started from version 2 also carries the template id, and its `version_id`,
+     validity and other sessions' attempt numbers must not change. Then re-check
      pending interview requirements for that expert, since such a pass may satisfy them.
    - Applications and memberships created during the window have no interview requirement rows, which looks the same
      as an intentionally grandfathered record. List them by `created_at` after the downgrade, and give each the

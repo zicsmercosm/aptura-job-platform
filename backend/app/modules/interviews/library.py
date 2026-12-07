@@ -510,10 +510,12 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
     if len(reason.strip()) < 10:
         raise DomainError("reason_required", "Give a reason of at least 10 characters", 422)
     v = get_version(db, version_id, published=True)
-    same_def = {x.id for x in v.definition.versions}
     changed, added, kept_assigned = [], 0, []
 
     def swap(owner, make):
+        # Read the definition's versions now, under the owner lock: a version published and adopted after this
+        # transition started is still recognised as the same interview and replaced, not kept alongside.
+        same_def = set(db.scalars(select(InterviewVersion.id).where(InterviewVersion.definition_id == v.definition_id)))
         ids = [link.interview_version_id for link in owner.interviews if link.interview_version_id not in same_def] + [v.id]
         replace_links(db, owner, "interviews", "interview_version_id", ids, make)
 
