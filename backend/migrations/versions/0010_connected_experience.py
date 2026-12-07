@@ -169,10 +169,22 @@ def downgrade() -> None:
     # has taken a backup and opted in; see docs/ARCHITECTURE_NOTE.md (Migrations) for the restore procedure.
     import os
 
-    n = op.get_bind().execute(sa.text("SELECT count(*) FROM interview_sessions WHERE template_id IS NULL")).scalar()
-    if n and os.environ.get("APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE") != "1":
-        raise RuntimeError(f"{n} interview session(s) were created from the interview library and would be deleted by this "
-                           "downgrade. Back up the database, then rerun with APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1.")
+    # Anything written after the upgrade that this downgrade would destroy (0010's own backfill writes none of these
+    # except version 1 of each legacy template): proposal uploads, requirements and library content all need opt-in.
+    checks = {
+        "interview session(s) started from the interview library": "SELECT count(*) FROM interview_sessions WHERE template_id IS NULL",
+        "proposal upload(s)": "SELECT count(*) FROM proposal_files",
+        "interview requirement(s)": "SELECT count(*) FROM interview_requirements",
+        "job interview link(s)": "SELECT count(*) FROM job_interviews",
+        "project interview link(s)": "SELECT count(*) FROM project_interviews",
+        "library interview version(s)": "SELECT count(*) FROM interview_versions v JOIN interview_definitions d "
+                                         "ON d.id = v.definition_id WHERE d.legacy_template_id IS NULL OR v.version > 1",
+    }
+    bind = op.get_bind()
+    found = [f"{n} {label}" for label, q in checks.items() if (n := bind.execute(sa.text(q)).scalar())]
+    if found and os.environ.get("APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE") != "1":
+        raise RuntimeError(f"This downgrade would delete {', '.join(found)}. Back up the database (and the proposal "
+                           "files in object storage), then rerun with APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1.")
     for parent in ("project", "job"):
         op.drop_table(f"{parent}_interviews")
     op.drop_table("interview_requirements")

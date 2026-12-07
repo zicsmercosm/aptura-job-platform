@@ -240,7 +240,9 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
 `0010`'s downgrade drops everything the migration added. Before running it, know what is lost:
 
 - **Library-native interview sessions** (started from a library version, `template_id IS NULL`) and their audio rows are
-  deleted. The downgrade refuses to run while any exist unless `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set.
+  deleted. The downgrade refuses to run while any of these exist, or any proposal upload, interview requirement,
+  job/project interview link or library version beyond 0010's own backfill, unless
+  `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set; the error lists what would be lost.
 - **Sessions started from a migrated template** are not counted by that guard (they have a `template_id`) and are kept,
   but they lose their version link, attempt number, timing, deadline, instructions and rubric snapshot.
 - **Proposal file metadata** (`proposal_files`) is dropped. Proposal answers keep the file ids, but the filename, size
@@ -294,13 +296,13 @@ The supported procedure:
      requirement goes back to its previous status until the expert passes; there is no "held" assigned state, and
      `assigned` alone grants project access, so an ungated assignment is never left in place. Reverting also restores
      `assigned_at` to its value in the restored database (empty if the membership had never been assigned), so
-     earnings no longer count the ungated weeks as engaged. Work records the older version wrote for those weeks are
-     not deleted: list them by membership and week, and leave them for ops to confirm or void like any disputed record;
-     records for weeks the membership was validly assigned before the window are untouched. The app can't void an
-     approved record, so before writes resume, set every ungated-week record the older version approved back to
-     `submitted` (ops then decide it again) and remove it from any payout still `pending` or `approved`. A record
-     already in a `processing` or `paid` payout is not changed in the database: list it for finance to reconcile
-     outside the app (recover or accept the payment), and record that decision in the audit log.
+     earnings no longer count the ungated weeks as engaged.
+   - Earnings written during the window (work records and payouts for ungated weeks) are not corrected by hand in the
+     database: payout preparation stays frozen until finance has reconciled them. The app has no correction path for
+     an approved record or a prepared payout yet (there is no finance role, see Known limits), so that reconciliation
+     (re-approval of a changed payout, recomputed totals, recovered payments and their ledger entries, and the audit
+     trail of each change) is a finance procedure outside this note. Records for weeks that were validly assigned
+     before the window are untouched.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

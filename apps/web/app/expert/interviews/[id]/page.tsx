@@ -96,7 +96,8 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
     mutationFn: (v: { quiet?: boolean; revision: number }) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current, revision: v.revision }),
     // Only the newest save's response updates the page, so a late older response can't show stale text as saved.
     onSuccess: (v, vars) => {
-      if (vars.revision === lastSent.current && v.answers[q.id]?.revision === vars.revision) confirmed.current = snap(v.answers[q.id]);
+      // Acknowledge only what this save wrote (the text revision); the recording part stays as this page last knew it.
+      if (vars.revision === lastSent.current && v.answers[q.id]?.revision === vars.revision) confirmed.current = { ...confirmed.current, revision: vars.revision };
       // A response below the revision this page has already seen (e.g. from another tab via the shared cache) is older.
       if (vars.revision === lastSent.current && vars.revision >= revision.current) set(v);
       if (!vars.quiet) toast.success("Answer saved");
@@ -138,7 +139,7 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
   const markUploadFailed = (v: boolean) => { uploadFailed.current = v; setFailedUpload(v); };
   const upload = useMutation({
     mutationFn: (f: File) => { const fd = new FormData(); fd.append("file", f); return api<S>(`/me/interviews/${s.id}/answers/${q.id}/audio`, { method: "POST", form: fd }); },
-    onSuccess: (v) => { markUploadFailed(false); confirmed.current = snap(v.answers[q.id]); set(v); toast.success("Recording saved"); },
+    onSuccess: (v) => { markUploadFailed(false); confirmed.current = { ...confirmed.current, audio_id: v.answers[q.id]?.audio_id ?? null }; set(v); toast.success("Recording saved"); },
     onError: (e) => { if (timeUp(e)) onTimeUp(); else { markUploadFailed(true); toast.error((e as Error).message); } },
   });
   const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
