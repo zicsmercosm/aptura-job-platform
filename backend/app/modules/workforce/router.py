@@ -75,6 +75,9 @@ class InterestIn(BaseModel):
     # The terms on screen: required with a first answer, which is refused if the live terms changed meanwhile, so the
     # snapshot saved with it is always what the expert saw.
     shown_terms: ShownTermsIn | None = None
+    # The offer the card showed (None: no offer). A withdrawal is refused if another offer is linked now (e.g. a retry
+    # of a withdrawal that already went through, after ops made a replacement offer), so it never declines one unseen.
+    shown_offer_id: uuid.UUID | None = None
 
 
 class OfferIn(BaseModel):
@@ -154,7 +157,8 @@ def respond_opportunity(interest_id: uuid.UUID, body: InterestIn, user: User = D
                         db: Session = Depends(get_db)):
     e = experts.profile_for_user(db, user)
     interest.respond(db, e, interest_id, body.action, body.hours, body.total_hours, user,
-                     shown_terms=body.shown_terms.model_dump() if body.shown_terms else None)
+                     shown_terms=body.shown_terms.model_dump() if body.shown_terms else None,
+                     shown_offer_id=body.shown_offer_id)
     db.commit()
     return interest.my_opportunities(db, e)
 

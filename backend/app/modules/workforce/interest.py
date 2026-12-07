@@ -453,6 +453,7 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
             "deadline": deadline(r).isoformat(), "accepting_responses": accepting_responses(r),
             "can_update": st in ("awaiting_response", "interested", "declined", "withdrawn") and accepting_responses(r),
             "can_withdraw": st in ("interested", "offer_issued") and accepting_responses(r),
+            "offer_id": str(i.reservation_id) if st == "offer_issued" and i.reservation_id else None,
         })
     out = list(weeks.values())
     # Totals per currency only: different currencies are never added together.
@@ -480,7 +481,8 @@ def _shown(comp: dict) -> dict:
 
 
 def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: str, hours: float | None,
-            total_hours: float | None, actor: User, shown_terms: dict | None = None) -> StaffingInterest:
+            total_hours: float | None, actor: User, shown_terms: dict | None = None,
+            shown_offer_id: uuid.UUID | None = None) -> StaffingInterest:
     peek = db.get(StaffingInterest, interest_id)
     if peek is None or peek.expert_id != expert.id:
         raise not_found("Opportunity")
@@ -508,17 +510,30 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
             raise conflict("terms_changed", "The pay for this opportunity changed since the page loaded. Check the new "
                            "terms and answer again", [Blocker("terms_changed", "Pay or task range updated")])
         terms = _terms(live)
+    # Offers an older API made without linking this interest: an accepted one closes the card, an open one must be
+    # answered (a withdrawal declines it below; a decline or new interest can't skip it).
+    unlinked = _unlinked_offers(db, i)
+    taken = next((o for o in unlinked if o.status == "accepted"), None)
+    if taken is not None:
+        if i.status == "offer_issued" and _linked_live(db, i):
+            # A live successor offer is linked: keep that link, so its answer still updates the card. The earlier
+            # acceptance stands either way; the new offer is answered from the offers list.
+            raise conflict("interest_closed", "You already accepted hours for this opportunity. Answer the new offer "
+                           "from your offers list")
+        _set(i, "accepted", None, reservation_id=taken.id)
+        db.commit()  # keep the reconciliation; only this answer is refused
+        raise conflict("interest_closed", "You already accepted an offer for this opportunity, so it can't be "
+                       "changed here. Contact the project team to change it")
+    if action != "withdrawn" and any(o.status == "offered" for o in unlinked):
+        raise conflict("offer_outstanding", "An offer is waiting for you: answer the offer itself, or withdraw")
     if action == "withdrawn":
         if i.status not in ("interested", "offer_issued"):
             raise conflict("nothing_to_withdraw", "There's no interest to withdraw")
-        unlinked = _unlinked_offers(db, i)
-        taken = next((o for o in unlinked if o.status == "accepted"), None)
-        if taken is not None:
-            # Accepted on an offer the interest never heard of (made by an older API): reconcile, keep it, refuse.
-            _set(i, "accepted", None, reservation_id=taken.id)
-            db.commit()
-            raise conflict("interest_closed", "You already accepted an offer for this opportunity, so it can't be "
-                           "withdrawn here. Contact the project team to change it")
+        shown = str(shown_offer_id) if shown_offer_id else None
+        linked = str(i.reservation_id) if i.status == "offer_issued" and i.reservation_id else None
+        if linked != shown:
+            raise conflict("offer_changed", "The offer for this opportunity changed since the page loaded. Check it "
+                           "and withdraw again", [Blocker("offer_changed", "A different offer is linked now")])
         if i.status == "offer_issued" and i.reservation_id:
             # Lock order as in the offer flow: membership, then reservation.
             peek_res = db.get(AllocationReservation, i.reservation_id)

@@ -36,18 +36,26 @@ def request(ops, project, hours=400, **extra):
     return ops.ok("POST", f"{API}/ops/projects/{project['id']}/staffing-requests", 201, json=body)
 
 
-def _shown_terms(e, oid):
+def _card_of(e, oid):
     for w in e.ok("GET", f"{API}/me/staffing-opportunities")["weeks"]:
         for o in w["opportunities"]:
             if o["id"] == str(oid):
-                return {k: o[k] for k in ("rate", "currency", "rate_unit", "rate_basis", "task_minutes")}
+                return o
     return None
 
 
+def _shown_terms(e, oid):
+    o = _card_of(e, oid)
+    return {k: o[k] for k in ("rate", "currency", "rate_unit", "rate_basis", "task_minutes")} if o else None
+
+
 def answer_raw(e, oid, body):
-    """Answer an opportunity as the web card does: with the terms the card currently shows."""
+    """Answer an opportunity as the web card does: with the terms and the offer the card currently shows."""
+    o = _card_of(e, oid)
     if "shown_terms" not in body:
-        body = {**body, "shown_terms": _shown_terms(e, oid)}
+        body = {**body, "shown_terms": {k: o[k] for k in ("rate", "currency", "rate_unit", "rate_basis", "task_minutes")} if o else None}
+    if "shown_offer_id" not in body:
+        body = {**body, "shown_offer_id": o["offer_id"] if o else None}
     return e.post(f"{API}/me/staffing-opportunities/{oid}/respond", json=body)
 
 

@@ -16,7 +16,7 @@ type Opp = {
   potential_earnings: { amount: string | null; amount_max?: string | null; currency: string | null; method: string; note: string;
     expected_tasks?: { min: number; max: number } | null };
   task_minutes?: { min: number; max: number } | null;
-  requirements: { code: string; message: string }[]; deadline: string; accepting_responses: boolean; can_update: boolean; can_withdraw: boolean;
+  requirements: { code: string; message: string }[]; deadline: string; accepting_responses: boolean; can_update: boolean; can_withdraw: boolean; offer_id: string | null;
 };
 type Week = { week_start: string; starts_at: string; capacity: Potential; opportunities: Opp[]; potential_earnings_by_currency: Record<string, string> };
 type Mine = { weeks: Week[]; notice: string; illustrative_weekly_hours: number };
@@ -63,7 +63,9 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
     mutationFn: (action: "interested" | "declined" | "withdrawn") => post(`/me/staffing-opportunities/${o.id}/respond`, {
       action, ...(action === "interested" ? { hours: Number(hours), ...(total ? { total_hours: Number(total) } : {}) } : {}),
       // The terms on screen: a first answer is refused if they changed meanwhile, so what's saved is what was shown.
-      shown_terms: { rate: o.rate, currency: o.currency, rate_unit: o.rate_unit, rate_basis: o.rate_basis, task_minutes: o.task_minutes } }),
+      shown_terms: { rate: o.rate, currency: o.currency, rate_unit: o.rate_unit, rate_basis: o.rate_basis, task_minutes: o.task_minutes },
+      // The offer on screen: a withdrawal is refused if another one is linked now, so it never declines an unseen offer.
+      shown_offer_id: o.offer_id }),
     onSuccess: (_, action) => {
       qc.invalidateQueries({ queryKey: ["my-opportunities"] });
       qc.invalidateQueries({ queryKey: ["availability-next"] });
@@ -71,7 +73,7 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
       toast.success(action === "interested" ? "Interest sent. Nothing is committed until you accept an offer." : action === "declined" ? "Declined" : "Interest withdrawn");
     },
     onError: (e) => {
-      if (e instanceof ApiError && e.code === "terms_changed") void qc.invalidateQueries({ queryKey: ["my-opportunities"] });
+      if (e instanceof ApiError && (e.code === "terms_changed" || e.code === "offer_changed")) void qc.invalidateQueries({ queryKey: ["my-opportunities"] });
       toast.error(e instanceof ApiError && e.blockedBy.length ? `${e.message}: ${e.blockedBy[0]!.message}` : (e as Error).message);
     },
   });
