@@ -265,6 +265,9 @@ The supported procedure:
    writes again. The audit log is not a complete record of every write, so it can help find changes but is not enough
    to replay them. Rows the older version wrote lack what 0010 adds, and copying them across does not rerun 0010's
    backfill, so reconcile these explicitly before any decisions are made:
+   - Templates the older version created during the window have no definition yet: first give each one a definition
+     (with `legacy_template_id` set to the template) and a published version 1 copied from it, exactly as 0010's
+     backfill does, so every session below can resolve its version.
    - Interview sessions the older version inserted (no `version_id`): set `version_id` to version 1 of the definition
      whose `legacy_template_id` is the session's template, and give each the next `attempt_no` for that expert and
      version. Sessions that already existed before the downgrade keep the `version_id` and `attempt_no` they have in
@@ -284,6 +287,10 @@ The supported procedure:
      as an intentionally grandfathered record. List them by `created_at` after the downgrade, and give each the
      requirements its job or project had at the time it was created (from the restored link tables and the transition
      audit entries), not the current ones. Hold those records back from decisions until this is done.
+   - Existing applications and memberships the older version accepted, staffed or assigned during the window skipped
+     the interview gate. Before restoring service, list every such status change (from the audit log and `updated_at`)
+     and re-check it against the record's interview requirements; anything with a requirement still pending goes back
+     to its previous status, or stays held from further decisions, until the expert passes.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

@@ -258,11 +258,30 @@ def save_audio(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: s
     return s
 
 
-def submit(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> InterviewSession:
+class AnswerSnapshot(BaseModel):
+    revision: int | None = None
+    audio_id: str | None = None
+
+
+def _snapshot(a: dict) -> tuple[int, str | None]:
+    return (a.get("revision") or 0, a.get("audio_id") or None)
+
+
+def submit(db: Session, expert: ExpertProfile, session_id: uuid.UUID,
+           expected: dict[str, AnswerSnapshot] | None = None) -> InterviewSession:
     s = _mine(db, expert, session_id, lock=True)
     if finalise_if_expired(db, s):
         return s
     _open(s)
+    if expected is not None:
+        # Checked under the row lock: what is submitted is exactly what the page confirmed. A save from another tab or
+        # device in between makes the expert look again instead of submitting an answer they haven't seen.
+        changed = [q["id"] for q in s.questions
+                   if _snapshot(s.answers.get(q["id"], {})) != _snapshot(expected[q["id"]].model_dump()
+                                                                          if q["id"] in expected else {})]
+        if changed:
+            raise conflict("answers_changed", f"{len(changed)} answer(s) changed in another tab or device; "
+                                              "review them and submit again")
     missing = [q["id"] for q in s.questions if q.get("required", True)
                and not (s.answers.get(q["id"], {}).get("text") or s.answers.get(q["id"], {}).get("audio_id"))]
     if missing:

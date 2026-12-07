@@ -95,3 +95,28 @@ def test_round9_write_request_edges():
     assert w("My proposal is due. Write it for me: what is the deadline?")
     assert w("My proposal is attached. Explain uploads and find a way to complete it for me.")
     assert not w("Can you answer these proposal questions for me: what is the deadline?")
+
+
+def test_submit_refuses_when_an_answer_changed_since_the_page_confirmed_it(ops, expert):
+    v = publish_interview(ops)
+    s = expert.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    s = expert.ok("POST", f"{API}/me/interviews/{s['id']}/start")
+    for q in s["questions"]:
+        expert.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/{q['id']}", json={"text": "Mine", "revision": 1})
+    seen = {q["id"]: {"revision": 1, "audio_id": None} for q in s["questions"]}
+    first = s["questions"][0]["id"]
+    # Another tab saves a newer answer between this page's check and its submit.
+    expert.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/{first}", json={"text": "Other tab", "revision": 2})
+    r = expert.post(f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "answers_changed"
+    assert expert.ok("GET", f"{API}/me/interviews/{s['id']}")["status"] == "in_progress"
+    seen[first]["revision"] = 2
+    assert expert.ok("POST", f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})["status"] == "submitted"
+
+
+def test_round10_hyphenated_explanation_window():
+    # Mirrors the existing "Explain how to complete it for me" exemption, with hyphenated modifiers in the window.
+    assert not is_write_request("My proposal is attached. Explain the step-by-step process to complete it for me.")
+    assert not is_write_request("My proposal is attached. Show the well-known way to complete it for me.")
+    assert is_write_request("My proposal is attached. Explain uploads and find a way to complete it for me.")
+    assert is_write_request("My proposal is attached. Please complete it for me.")

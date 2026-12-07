@@ -70,6 +70,12 @@ class TextIn(BaseModel):
     revision: int | None = Field(None, ge=0)
 
 
+class SubmitIn(BaseModel):
+    # The answers the page confirmed before submitting ({question_id: {"revision", "audio_id"}}). Optional, so older
+    # clients still work; when present, submit refuses if another tab or device has changed an answer since.
+    expected: dict[str, service.AnswerSnapshot] | None = None
+
+
 class DecideIn(BaseModel):
     outcome: Literal["passed", "failed", "follow_up"]
     reason: str = Field(min_length=5, max_length=4000)
@@ -201,8 +207,9 @@ def save_audio(session_id: uuid.UUID, question_id: str, file: UploadFile = File(
 
 
 @router.post("/me/interviews/{session_id}/submit")
-def submit(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    s = service.submit(db, experts.profile_for_user(db, user), session_id)
+def submit(session_id: uuid.UUID, body: SubmitIn | None = None, user: User = Depends(require_expert),
+           db: Session = Depends(get_db)):
+    s = service.submit(db, experts.profile_for_user(db, user), session_id, expected=body.expected if body else None)
     db.commit()
     return service.expert_view(db, s)
 

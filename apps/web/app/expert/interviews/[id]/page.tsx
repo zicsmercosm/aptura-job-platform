@@ -259,7 +259,16 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const onBusy = useCallback((qid: string, b: boolean) => setBusy((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
   const anyBusy = Object.values(busy).some(Boolean);
-  const submit = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/submit`), onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); }, onError: (e) => toast.error((e as Error).message) });
+  // Submit sends the answers this page confirmed; the server refuses (409 answers_changed) if another tab or device saved
+  // since, and the page re-reads so the expert sees the newer answer before submitting again.
+  const submit = useMutation({
+    mutationFn: (expected: Record<string, { revision: number | null; audio_id: string | null }>) => post<S>(`/me/interviews/${id}/submit`, { expected }),
+    onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); },
+    onError: (e) => {
+      toast.error((e as Error).message);
+      if (e instanceof ApiError && e.code === "answers_changed") qc.invalidateQueries({ queryKey: ["interview", id] });
+    },
+  });
   const followup = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/followup`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
   const flushes = useRef(new Map<string, Flush>());
   // Manual submit can wait: an edit still waiting for its autosave is sent and confirmed first, so the attempt is never
@@ -269,7 +278,13 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
     setFlushing(true);
     try {
       const clean = await Promise.all([...flushes.current.values()].map((f) => f().catch(() => false)));
-      if (clean.every(Boolean)) submit.mutate();
+      const cur = qc.getQueryData<S>(["interview", id]);
+      if (clean.every(Boolean) && cur) {
+        submit.mutate(Object.fromEntries(cur.questions.map((qq) => {
+          const a = cur.answers[qq.id] ?? {};
+          return [qq.id, { revision: a.revision ?? null, audio_id: a.audio_id ?? null }];
+        })));
+      }
       else toast.error("Some answers aren't saved yet (a save or recording upload failed, or an answer is too long). Fix them and try again.");
     } finally { setFlushing(false); }
   };

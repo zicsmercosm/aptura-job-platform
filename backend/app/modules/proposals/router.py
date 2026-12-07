@@ -133,13 +133,14 @@ def submit(proposal_id: uuid.UUID, body: SubmitIn, user: User = Depends(require_
 
 
 @router.post("/me/proposals/{proposal_id}/files", status_code=201)
-async def upload_file(proposal_id: uuid.UUID, field_id: str = Form(...), file: UploadFile = File(...),
-                      user: User = Depends(require_expert), db: Session = Depends(get_db)):
+def upload_file(proposal_id: uuid.UUID, field_id: str = Form(...), file: UploadFile = File(...),
+                user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    # Synchronous handler (runs in the threadpool): the DB transaction and storage upload never block the event loop.
     from app.core.config import get_settings
     from app.core.errors import DomainError
 
     limit = get_settings().max_upload_mb * 1024 * 1024
-    data = await file.read(limit + 1)  # never more than the limit plus one byte in memory
+    data = file.file.read(limit + 1)  # never more than the limit plus one byte in memory
     if len(data) > limit:
         raise DomainError("file_too_large", f"Files must be under {get_settings().max_upload_mb} MB", 413)
     f = service.upload_file(db, experts.profile_for_user(db, user), proposal_id, field_id, file.filename or "file", data)

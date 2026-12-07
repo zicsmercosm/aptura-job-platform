@@ -435,7 +435,7 @@ _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|
 # sentence ("explain the upload process, but I want you to write it for me") is not covered.
 _HOW_TO = re.compile(r"(?:\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)"
                      r"|\b(?:explain|show|tell|describe|list|outline|walk\s+me\s+through)"
-                     r"(?:\s+(?!(?:and|but|then|or|so|also|plus|find|make|get|do)\b)\w+){0,4}"
+                     r"(?:\s+(?!(?:and|but|then|or|so|also|plus|find|make|get|do)\b)\w+(?:-\w+)*){0,4}"
                      r"\s+(?:steps?|process|way)\s+to\s+)(?:\w+ly\s+)*$", re.I)
 # "Answer these proposal questions for me: where do I upload files?" lists the expert's own logistics questions; it is
 # not a request to write the proposal. Only where/when questions about logistics and "how do I <procedure>" count:
