@@ -485,6 +485,23 @@ def test_an_unconfirmed_end_stays_technical_when_the_deadline_passes_first(ops, 
     assert ops.ok("GET", f"{API}/ops/interviews/{s['id']}")["timing"]["technical_failure"] is True
 
 
+def test_an_end_pressed_just_before_the_deadline_is_unconfirmed_not_a_deadline_ending(ops, monkeypatch, daily):
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "end-just-before@test.dev")
+    with SessionLocal() as db:
+        deadline = db.get(InterviewSession, s["id"]).deadline_at
+        db.get(LiveInterviewRoom, room_id).lease_until = deadline + timedelta(seconds=5)  # the agent is still renewing
+        db.commit()
+    clock.set_now(deadline - timedelta(seconds=1))
+    try:
+        e.ok("POST", f"{API}/me/interviews/{s['id']}/live/end")
+        assert ops.ok("GET", f"{API}/ops/interviews/{s['id']}")["status"] == "in_progress"  # left to the agent
+        clock.set_now(deadline + timedelta(seconds=16))  # past the deadline grace; the End is only 17 s old
+        got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+        assert got["live"]["room"]["end_reason"] == "end_unconfirmed" and got["timing"]["technical_failure"] is True
+    finally:
+        clock.set_now(None)
+
+
 def test_a_second_finish_never_overwrites_the_committed_telemetry(ops, monkeypatch, daily):
     import asyncio
 

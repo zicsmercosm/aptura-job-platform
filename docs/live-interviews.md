@@ -72,10 +72,12 @@ Ending a call: when the candidate presses End, the API records the request and t
 and finalises within a few seconds. If the agent doesn't confirm within 20 s, the room is closed and the attempt is
 finalised as `end_unconfirmed`, a technical ending ops can review or void, because the answer in progress may be
 missing. That fallback runs in the agent's sweeper and also in the API whenever the candidate's page polls (or the
-session is read after its deadline). If the candidate closes the page and no agent is running, the attempt stays
+session is read after its deadline: a candidate End the agent still hasn't confirmed by then is `end_unconfirmed`
+whatever its age, so an End pressed just before time-up can't pass as an ordinary deadline ending). If the candidate closes the page and no agent is running, the attempt stays
 pending until one of those runs. An answer the agent could not save ends the call as `answer_save_failed`
 (also technical). Candidate speech counts by when it was spoken: a turn that ended before the deadline is saved even
-if transcription finishes after it, as long as the call's room has not ended yet. A transcript that arrives after
+if transcription finishes after it, or the candidate has started speaking again by the time it arrives, as long
+as the call's room has not ended yet. A transcript that arrives after
 the attempt was finalised is not saved and does not reach the evaluated answer. When time runs out, the
 agent re-reads the deadline from the database and commits to the close there, so an ops extension can't arrive after
 the time-up line. A Daily room whose deletion failed is retried by the sweeper.
@@ -143,6 +145,11 @@ captions, finalisation and the ops transcript.
   agent closes the call at Aptura's deadline and deletes the room only while it is running. If the agent has
   stopped, the room closes at its extended Daily expiry, or earlier when a later API read closes it. A provisioning record written before the
   provider call would close both gaps before production.
+- Admission: new joins take one database lock that is held through Daily room creation, token issue and the
+  commit, so slots can't be oversubscribed. A slow Daily call (at most 15 s, the client timeout) delays other
+  candidates' joins in that window, never running calls or rejoins to an existing room. That is acceptable for an
+  experiment with a handful of slots; the same provisioning record (reserve a slot, commit, then call Daily) would
+  remove it before production.
 
 - English only; one interviewer voice; no recordings, avatars or audio analytics (deliberately out of scope).
 - Turn-taking is tuned for a quiet room; heavy background noise or speaker echo without headphones can cut answers.

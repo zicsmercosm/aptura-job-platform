@@ -260,16 +260,19 @@ def request_end(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> di
     return state(db, expert, session_id, locked=s)
 
 
-def end_if_overdue(db: Session, s: InterviewSession, room: LiveInterviewRoom) -> bool:
+def end_if_overdue(db: Session, s: InterviewSession, room: LiveInterviewRoom, past_deadline: bool = False) -> bool:
     """An End (candidate or time limit) that the agent has not confirmed within the grace period, or whose agent lease
     lapsed: close the room and finalise as end_unconfirmed, a technical ending, because the answer that was in
-    progress may not have been saved. Caller holds the session and room locks."""
+    progress may not have been saved. past_deadline: the session's deadline grace has also run out, so a candidate End
+    the agent still hasn't confirmed counts as unconfirmed whatever its age (pressed just before the deadline, it can
+    be younger than the End grace). Caller holds the session and room locks."""
     if room.status == "ended" or not room.end_requested:
         return False
     now = clock.now()
     overdue = room.end_requested_at is None or room.end_requested_at < now - timedelta(seconds=END_REQUEST_GRACE_SECONDS)
     lapsed = room.lease_until is not None and room.lease_until < now - timedelta(seconds=LEASE_SECONDS)
-    if not (overdue or lapsed or room.status == "requested"):
+    stale_candidate_end = past_deadline and room.end_requested == "candidate_ended"
+    if not (overdue or lapsed or stale_candidate_end or room.status == "requested"):
         return False
     _close_room(room)
     finalise(db, s, "end_unconfirmed", room=room)

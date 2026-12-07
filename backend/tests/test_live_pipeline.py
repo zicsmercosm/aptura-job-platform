@@ -126,6 +126,22 @@ def test_speech_finished_before_the_deadline_is_saved_even_if_processed_after_it
     run(go())
 
 
+def test_an_on_time_turn_is_saved_when_new_speech_starts_before_its_transcript(monkeypatch):
+    async def go():
+        c = Call(monkeypatch, deadline_in=0.3)
+        await c.start()
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await c.p.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # spoken before the deadline
+        await asyncio.sleep(0.4)
+        c.p.accepting = False
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # talking again after it
+        c.messages.append({"role": "user", "content": "And the last step is a monthly review."})
+        await c._context()  # the earlier turn's transcript arrives only now
+        [row] = c.rec.candidate("answer")
+        assert row["text"].endswith("monthly review.") and row["ended_at"] <= c.director.deadline
+    run(go())
+
+
 def test_speech_after_the_deadline_is_not_saved(monkeypatch):
     async def go():
         c = Call(monkeypatch, deadline_in=0.1)

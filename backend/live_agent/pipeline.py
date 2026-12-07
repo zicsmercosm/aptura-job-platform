@@ -273,7 +273,9 @@ class InterviewDirector(FrameProcessor):
         fragment = _new_user_text(frame.context, self.consumed_user)
         self.consumed_user = _user_count(frame.context)
         low, started = self.conf.take()
-        spoken = self._spoken_end()
+        # The last voice-activity stop, even while they speak again: after the deadline a new speech start can reach
+        # us before the transcript of the turn that ended before it, and that turn must still count as on time.
+        spoken = self.speech_ended if self.speech_ended is not None else time.time()
         if not fragment.strip() or spoken > self.d.deadline or _asks_for_repeat(fragment):
             return
         self.answer = f"{self.answer} {fragment}".strip() if (self.held or self.undelivered is not None) and self.answer else fragment
