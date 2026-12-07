@@ -386,8 +386,8 @@ def finalise(db: Session, s: InterviewSession, reason: str, room: LiveInterviewR
         if room.status != "ended":
             room.status, room.ended_at = "ended", clock.now()
         room.end_reason = room.end_reason or reason
-        if telemetry:
-            room.telemetry = telemetry
+        if telemetry and not room.telemetry:
+            room.telemetry = telemetry  # the first complete record wins; a later error path never overwrites it
     main = [q["id"] for q in s.questions if q.get("source") != "adaptive"]
     if s.status in ("in_progress", "submitted") and s.mode == "live":
         s.answers = {**{k: v for k, v in (s.answers or {}).items() if v.get("transcript_source") != "live"}, **build_answers(db, s)}

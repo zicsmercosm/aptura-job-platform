@@ -333,7 +333,7 @@ export function LiveInterview({ id, onWritten, decided = false }: { id: string; 
   return (
     <div className="space-y-4" data-testid="live-call">
       <audio ref={audio} autoPlay />
-      {s.room?.ending && <Callout tone="info" title="The interview is ending">The interviewer is closing the call and saving your last answer.</Callout>}
+      {s.room?.ending && <Callout tone="info" role="status" title="The interview is ending">The interviewer is closing the call and saving your last answer.</Callout>}
       <div className={cn("sticky top-16 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm shadow-card backdrop-blur",
         warning ? "border-danger/50 bg-danger-soft/95" : "border-border bg-surface/95")} data-testid="interview-countdown">
         <span className="flex items-center gap-2"><Clock className="size-4" aria-hidden />Time left

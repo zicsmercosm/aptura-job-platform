@@ -222,9 +222,9 @@ Your step now: {step.directive}"""
 _REPEAT = re.compile(
     # A request addressed to the interviewer ("could you repeat that?", "repeat, please", "I didn't catch that"), never
     # a word inside an answer ("I repeat the reconciliation every month", "I cannot understand the variance until...").
-    r"\b((could|can|would|will) you (please )?(repeat|say (that|it) again|rephrase)|please repeat|"
+    r"\b((could|can|would|will) you (please )?(repeat|say (that|it|the question) again|rephrase)|please repeat|"
     r"^\W*(sorry\W*)?repeat\W*(that|it|the question|please|again)?\W*(please)?\W*$|"
-    r"say (that|it) again|again,? please|"
+    r"say (that|it|the question) again|again,? please|"
     r"(didn'?t|did not|couldn'?t|could not|can'?t|cannot) (hear|catch|get|understand) "
     r"(you|that|it|the question|what you said)(\W+(sorry|please|there))?\W*$|"
     r"pardon|come again|you (were |got )?cut (off|out)|missed (it|that|the question)|what was the question|"

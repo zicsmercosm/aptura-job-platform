@@ -166,6 +166,8 @@ def finalise_if_expired(db: Session, s: InterviewSession) -> bool:
         from app.modules.interviews import live
 
         room = live._room(db, s, lock=True)
+        if room is not None and room.end_requested and live.end_if_overdue(db, s, room):
+            return True  # an End the agent never confirmed stays a technical ending, even past the deadline
         if room is not None and room.status != "ended":
             live._close_room(room)
         live.finalise(db, s, "deadline", room=room)

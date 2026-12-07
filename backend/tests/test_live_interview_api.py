@@ -468,3 +468,35 @@ def test_an_unsaved_last_answer_is_a_technical_ending_even_after_candidate_end(o
     asyncio.run(rooms.DbRecorder(room_id, s["id"], "m").finish("answer_save_failed", {}))
     got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
     assert got["live"]["room"]["end_reason"] == "answer_save_failed" and got["timing"]["technical_failure"] is True
+
+
+def test_an_unconfirmed_end_stays_technical_when_the_deadline_passes_first(ops, monkeypatch, daily):
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "end-deadline@test.dev")
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/end")
+    with SessionLocal() as db:
+        deadline = db.get(InterviewSession, s["id"]).deadline_at
+    clock.set_now(deadline + timedelta(minutes=2))  # End never confirmed, and now the deadline has passed too
+    try:
+        got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+        got = e.ok("GET", f"{API}/me/interviews/{s['id']}/live")
+        assert got["room"]["end_reason"] == "end_unconfirmed"
+    finally:
+        clock.set_now(None)
+    assert ops.ok("GET", f"{API}/ops/interviews/{s['id']}")["timing"]["technical_failure"] is True
+
+
+def test_a_second_finish_never_overwrites_the_committed_telemetry(ops, monkeypatch, daily):
+    import asyncio
+
+    from live_agent import rooms
+
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "finish-twice@test.dev")
+    rec = rooms.DbRecorder(room_id, s["id"], "m")
+    monkeypatch.setattr(rooms.ai_usage, "record", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("usage down")))
+    asyncio.run(rec.finish("completed", {"llm_tokens": {"prompt": 1, "completion": 1, "total": 2, "calls": 1}}))
+    asyncio.run(rec.finish("agent_error", {"errors": [{"service": "agent", "fatal": True}]}))  # e.g. a crash handler
+    with SessionLocal() as db:  # and a fresh recorder (another path) can't replace it either
+        live.finalise(db, db.get(InterviewSession, s["id"]), "agent_error", telemetry={"errors": ["late"]})
+        db.commit()
+    got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+    assert got["live"]["room"]["end_reason"] == "completed" and got["live"]["room"]["telemetry"]["llm_tokens"]["total"] == 2

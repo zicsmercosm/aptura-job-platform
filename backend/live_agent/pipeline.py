@@ -263,7 +263,9 @@ class InterviewDirector(FrameProcessor):
         """When the turn was spoken: the last voice-activity stop if it belongs to this turn, else now. Transcription
         lags speech, so processing time would push answers given just before the deadline past it."""
         now = time.time()
-        return self.speech_ended if self.speech_ended is not None and now - self.speech_ended < 10 else now
+        if self.user_speaking or self.speech_ended is None:
+            return now  # they are speaking again: the stop we saw belongs to an earlier turn
+        return self.speech_ended
 
     async def _late_fragment(self, frame: LLMContextFrame):
         """A turn processed after the interviewer stopped accepting answers (deadline or end of call). It is saved if
@@ -281,6 +283,10 @@ class InterviewDirector(FrameProcessor):
         if low is not None:
             self.answer_conf = low if self.answer_conf is None else min(self.answer_conf, low)
         self.held, self.held_frame = False, None
+        if self.undelivered is not None:
+            # It continues the answer to the question before the undelivered step: save it under that question.
+            self.d.restore(self.undelivered)
+            self.undelivered = None
         await self._save_answer()
 
     async def _repeat_request(self, fragment: str, started, low, frame: LLMContextFrame, direction: FrameDirection):

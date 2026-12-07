@@ -71,10 +71,12 @@ LIVE_INTERVIEW_ENABLED=true docker compose --profile live run --rm live-agent \
 Ending a call: when the candidate presses End, the API records the request and the agent saves the answer in progress
 and finalises within a few seconds. If the agent doesn't confirm within 20 s, the room is closed and the attempt is
 finalised as `end_unconfirmed`, a technical ending ops can review or void, because the answer in progress may be
-missing. That fallback runs in the agent's sweeper and also in the API whenever the candidate's page polls, so it
-doesn't depend on any agent surviving. An answer the agent could not save ends the call as `answer_save_failed`
+missing. That fallback runs in the agent's sweeper and also in the API whenever the candidate's page polls (or the
+session is read after its deadline). If the candidate closes the page and no agent is running, the attempt stays
+pending until one of those runs. An answer the agent could not save ends the call as `answer_save_failed`
 (also technical). Candidate speech counts by when it was spoken: a turn that ended before the deadline is saved even
-if transcription finishes after it. When time runs out, the
+if transcription finishes after it, as long as the call's room has not ended yet. A transcript that arrives after
+the attempt was finalised is not saved and does not reach the evaluated answer. When time runs out, the
 agent re-reads the deadline from the database and commits to the close there, so an ops extension can't arrive after
 the time-up line. A Daily room whose deletion failed is retried by the sweeper.
 
@@ -87,7 +89,7 @@ the time-up line. A Daily room whose deletion failed is retried by the sweeper.
    endings, which ops can void so they never count as attempts.
 3. Back up the database before any schema rollback. Migration 0012 only adds room bookkeeping columns; 0011's downgrade refuses to run while live data exists
    unless `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set, because it drops transcripts and rooms.
-4. To turn it back on, opt in again with `LIVE_INTERVIEW_ENABLED=true` and start the agent.
+4. If you downgraded migration 0012, run `alembic upgrade head` first (the API also migrates on start). Then opt in again with `LIVE_INTERVIEW_ENABLED=true` and start the agent.
 
 ## Data, processors and retention
 
@@ -135,7 +137,8 @@ captions, finalisation and the ops transcript.
   record, so if the token or the database commit then fails, a private room can be left without an Aptura owner. No
   token was issued for it and it expires at the session deadline plus 20 s. An extension Daily rejects is refused;
   if Daily accepted it but the reply was lost, the Daily room may stay open longer than Aptura's deadline, but the
-  agent still closes the call at Aptura's deadline and deletes the room. A provisioning record written before the
+  agent closes the call at Aptura's deadline and deletes the room only while it is running. If the agent has
+  stopped, the room closes at its extended Daily expiry, or earlier when a later API read closes it. A provisioning record written before the
   provider call would close both gaps before production.
 
 - English only; one interviewer voice; no recordings, avatars or audio analytics (deliberately out of scope).

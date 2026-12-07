@@ -11,6 +11,8 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+import logging
+
 import app.core.models_registry  # noqa: F401  (every table, so relationships resolve outside the API)
 from app.core import clock
 from app.core.db import SessionLocal
@@ -19,6 +21,7 @@ from app.modules.interviews import live
 from app.modules.interviews.models import InterviewSession, LiveAgentHeartbeat, LiveInterviewRoom
 from live_agent.plan import PROMPT_VERSION, InterviewPlan, PlannedQuestion
 
+logger = logging.getLogger(__name__)  # stdlib: this module also runs with the backend (no loguru there)
 AGENT_ID = f"{socket.gethostname()[:40]}-{os.getpid()}"
 
 
@@ -36,6 +39,7 @@ class DbRecorder:
 
     def __init__(self, room_id: uuid.UUID, session_id: uuid.UUID, model: str):
         self.room_id, self.session_id, self.model = room_id, session_id, model
+        self.finished = False  # set once the final state is committed; a later error path never finalises again
 
     async def segment(self, seg: dict) -> bool:
         return await asyncio.to_thread(self._segment, seg)
@@ -89,6 +93,8 @@ class DbRecorder:
             db.commit()
 
     async def finish(self, reason: str, summary: dict) -> None:
+        if self.finished:
+            return
         await asyncio.to_thread(self._finish, reason, summary)
 
     def _finish(self, reason: str, summary: dict) -> None:
@@ -105,12 +111,19 @@ class DbRecorder:
                        "providers": {"transport": "daily", "stt": "deepgram", "tts": "deepgram", "llm": "openrouter"}}
             live.finalise(db, s, reason, room=room, telemetry=summary)
             db.commit()
+        self.finished = True
         tokens = summary.get("llm_tokens") or {}
         if tokens.get("calls"):
-            ai_usage.record(None, "live_interview", PROMPT_VERSION, self.model,
-                            {"provider": "openrouter", "prompt_tokens": tokens.get("prompt"),
-                             "completion_tokens": tokens.get("completion"), "total_tokens": tokens.get("total")},
-                            subject_type="interview", subject_id=self.session_id)
+            try:
+                self._record_usage(tokens)
+            except Exception as exc:  # noqa: BLE001 - usage reporting never undoes or repeats a completed call
+                logger.warning(f"Recording live interview usage failed: {type(exc).__name__}")
+
+    def _record_usage(self, tokens: dict) -> None:
+        ai_usage.record(None, "live_interview", PROMPT_VERSION, self.model,
+                        {"provider": "openrouter", "prompt_tokens": tokens.get("prompt"),
+                         "completion_tokens": tokens.get("completion"), "total_tokens": tokens.get("total")},
+                        subject_type="interview", subject_id=self.session_id)
 
 
 def claim(n: int) -> list[uuid.UUID]:

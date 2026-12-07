@@ -147,7 +147,8 @@ def test_repeat_requests_are_recognised(text):
 
 
 @pytest.mark.parametrize("text", ["Could you repeat the question?", "Can you please repeat that", "Please repeat.",
-                                  "Repeat, please.", "Sorry, repeat that?", "I didn't catch that, sorry."])
+                                  "Repeat, please.", "Sorry, repeat that?", "I didn't catch that, sorry.",
+                                  "Can you say the question again?"])
 def test_explicit_repeat_requests_are_recognised(text):
     from live_agent.plan import _asks_for_repeat
     assert _asks_for_repeat(text)
