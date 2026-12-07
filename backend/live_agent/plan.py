@@ -14,8 +14,10 @@ PROMPT_VERSION = "live-interviewer-v1"
 
 # Turns whose text is shorter than this are not treated as an answer that deserves a follow-up.
 _MIN_FOLLOWUP_WORDS = 8
-# Close rather than open a new question when less than this remains.
+# Close rather than open a new question when less than this remains (15% of the interview, at most 45 s), so a
+# short interview still runs to its deadline instead of wrapping up early.
 _CLOSE_BEFORE_SECONDS = 45
+_CLOSE_BEFORE_SHARE = 0.15
 # How many recent messages the model sees each turn (the full transcript is never resent).
 HISTORY_MESSAGES = 6
 
@@ -121,7 +123,7 @@ class Director:
         qs = self.plan.asked_questions
         if _asks_for_repeat(answer_text) and self.current is not None:
             return self._add(Step("clarify", self.current, say=f"Of course. Here is the question again. {self.current.prompt}"))
-        if self.remaining() < _CLOSE_BEFORE_SECONDS:
+        if self.remaining() < min(_CLOSE_BEFORE_SECONDS, self.plan.duration_seconds * _CLOSE_BEFORE_SHARE):
             return self._close("We're almost out of time, so I'll stop here.")
         can_follow = (self.plan.adaptive and self.followups_total < self.plan.max_followups
                       and self.followups_on_current < 1 and words >= _MIN_FOLLOWUP_WORDS and self.current is not None)

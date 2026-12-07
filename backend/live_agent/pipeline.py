@@ -115,8 +115,11 @@ class InterviewDirector(FrameProcessor):
     One answer can arrive in several user turns (the candidate pauses, or talks over the interviewer). Fragments are
     joined into one answer: a step the candidate never heard in full is undone and decided again with the whole
     answer, and a very short fragment waits briefly for the rest before the interviewer replies."""
-    HOLD_WORDS = 6
-    HOLD_SECONDS = 3.5
+    # Before moving on, wait for extra silence after the end of the candidate's turn, longer for short answers, so a
+    # thinking pause is not taken as the end of an answer. Any new speech restarts the wait.
+    SHORT_ANSWER_WORDS = 20
+    HOLD_SHORT_SECONDS = 3.0
+    HOLD_SECONDS = 1.2
 
     def __init__(self, director: Director, recorder: Recorder, confidence: ConfidenceTracker):
         super().__init__()
@@ -187,11 +190,12 @@ class InterviewDirector(FrameProcessor):
             self.answer_conf = low if self.answer_conf is None else min(self.answer_conf, low)
         self._cancel_hold()
         words = len(self.answer.split())
-        if not self.held and 0 < words < self.HOLD_WORDS and not _asks_for_repeat(self.answer):
-            self.held, self.held_frame = True, frame
-            self.hold_task = asyncio.create_task(self._release(frame, direction, self.HOLD_SECONDS))
+        if _asks_for_repeat(self.answer) or self.d.closing:
+            await self._decide(frame, direction)
             return
-        await self._decide(frame, direction)
+        wait = self.HOLD_SHORT_SECONDS if words < self.SHORT_ANSWER_WORDS else self.HOLD_SECONDS
+        self.held, self.held_frame = True, frame
+        self.hold_task = asyncio.create_task(self._release(frame, direction, wait))
 
     async def _release(self, frame: LLMContextFrame, direction: FrameDirection, wait: float):
         await asyncio.sleep(wait)
@@ -459,7 +463,8 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
             "question_id": step.question.id if step and step.question else None, "text": text,
             "started_at": None, "ended_at": time.time(), "interrupted": bool(getattr(message, "interrupted", False)),
         })
-        if step and step.kind == "close" and not interrupted and not state["reason"]:
+        if step and step.kind == "close" and not state["reason"]:
+            # Even if the candidate talked over the goodbye, the interview is over: say it once and end.
             director.closed = True
             await asyncio.sleep(1.5)
             await end("completed")
