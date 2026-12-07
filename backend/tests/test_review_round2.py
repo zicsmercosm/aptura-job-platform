@@ -223,5 +223,12 @@ def test_round17_withdraw_a_transition_requirement_after_reverting_the_version(o
     assert got["status"] == "under_review" and [s["version"] for s in got["interview_steps"]] == [1]
     r = ops.post(f"{API}/ops/interview-requirements/{added['requirement_id']}/withdraw", json={"reason": "Withdrawing it twice"})
     assert r.status_code == 409 and r.json()["error"]["code"] == "requirement_withdrawn"
+    # Round 18: replaying the transition to v2 never re-adds the withdrawn step.
+    ops.ok("POST", f"{API}/ops/interview-versions/{v2['id']}/transition", json={
+        "job_ids": [job["id"]], "apply_to_open": True, "reason": "Replaying the v2 transition by mistake"})
+    got = e.ok("GET", f"{API}/me/applications/{app_['id']}")
+    assert got["status"] == "under_review" and [s["version"] for s in got["interview_steps"]] == [1]
+    ops.ok("POST", f"{API}/ops/interview-versions/{v1['id']}/transition", json={
+        "job_ids": [job["id"]], "apply_to_open": False, "reason": "Back to v1 after the replay"})
     ops.ok("POST", f"{API}/ops/applications/{app_['id']}/decision", json={"decision": "accept"})
     assert e.ok("GET", f"{API}/me/interview-catalogue")["completed"][0]["outcome"] == "passed"

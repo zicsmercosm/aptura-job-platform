@@ -174,6 +174,10 @@ def downgrade() -> None:
     checks = {
         "interview session(s) started from the interview library": "SELECT count(*) FROM interview_sessions WHERE template_id IS NULL",
         "proposal upload(s)": "SELECT count(*) FROM proposal_files",
+        "restricted-assistant event record(s)": "SELECT count(*) FROM assistant_events",
+        "structured job description(s)": "SELECT count(*) FROM jobs WHERE details <> '{}'::jsonb",
+        "proposal guidance record(s)": "SELECT count(*) FROM proposal_forms WHERE guidance <> '{}'::jsonb",
+        "account preference record(s)": "SELECT count(*) FROM users WHERE preferences <> '{}'::jsonb",
         "interview requirement(s)": "SELECT count(*) FROM interview_requirements",
         "job interview link(s)": "SELECT count(*) FROM job_interviews",
         "project interview link(s)": "SELECT count(*) FROM project_interviews",

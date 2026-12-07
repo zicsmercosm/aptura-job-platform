@@ -386,7 +386,7 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
 
 def _interview_project_ids(db: Session, s) -> list[uuid.UUID]:
     """Projects whose rules apply to an interview session: its own membership, plus every project or project job whose
-    open requirement on this version the session can satisfy. A standalone catalogue start has none (platform rules)."""
+    open, not withdrawn, requirement on this version the session can satisfy. A standalone catalogue start has none (platform rules)."""
     from app.modules.applications.models import Application
     from app.modules.interviews.models import InterviewRequirement
     from app.modules.jobs.models import Job
@@ -401,10 +401,12 @@ def _interview_project_ids(db: Session, s) -> list[uuid.UUID]:
         pids += db.scalars(select(ProjectMembership.project_id).join(
             InterviewRequirement, InterviewRequirement.membership_id == ProjectMembership.id).where(
             ProjectMembership.expert_id == s.expert_id, InterviewRequirement.version_id == s.version_id,
+            InterviewRequirement.status != "withdrawn",
             ProjectMembership.status.in_(("invited", "requirements_pending", "ready")))).all()
         pids += [p for p in db.scalars(select(Job.project_id).join(Application, Application.job_id == Job.id).join(
             InterviewRequirement, InterviewRequirement.application_id == Application.id).where(
             Application.expert_id == s.expert_id, InterviewRequirement.version_id == s.version_id,
+            InterviewRequirement.status != "withdrawn",
             Application.status.in_(("assessing", "under_review")))).all() if p]
     return list(dict.fromkeys(pids))
 

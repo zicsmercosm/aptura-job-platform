@@ -340,6 +340,13 @@ def build_requirements(db: Session, expert_id: uuid.UUID, version_ids: list[uuid
     return out
 
 
+def _has_requirement(db: Session, version_id: uuid.UUID, *, application_id=None, membership_id=None) -> bool:
+    """Any requirement row for this version on the record, whatever its status (withdrawn included)."""
+    col = InterviewRequirement.application_id if application_id else InterviewRequirement.membership_id
+    return db.scalar(select(InterviewRequirement.id).where(col == (application_id or membership_id),
+                                                           InterviewRequirement.version_id == version_id).limit(1)) is not None
+
+
 def requirements_for(db: Session, *, application_id=None, membership_id=None) -> list[InterviewRequirement]:
     """The requirements in force on an application or membership. A withdrawn one is kept for the record only."""
     col = InterviewRequirement.application_id if application_id else InterviewRequirement.membership_id
@@ -578,8 +585,8 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
                 app_ = _lock_status(db, Application, app_id)
                 if app_ is None or app_.status not in ("assessing", "under_review"):
                     continue
-                if any(r.version_id == v.id for r in requirements_for(db, application_id=app_.id)):
-                    continue
+                if _has_requirement(db, v.id, application_id=app_.id):
+                    continue  # also when withdrawn: replaying a transition never re-adds a withdrawn step
                 n = len(requirements_for(db, application_id=app_.id))
                 r = build_requirements(db, app_.expert_id, [v.id], transition=True, application_id=app_.id)[0]
                 r.position = n
@@ -606,8 +613,8 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
                 if m.status == "assigned":
                     kept_assigned.append(str(m.id))
                     continue
-                if any(r.version_id == v.id for r in requirements_for(db, membership_id=m.id)):
-                    continue
+                if _has_requirement(db, v.id, membership_id=m.id):
+                    continue  # also when withdrawn: replaying a transition never re-adds a withdrawn step
                 n = len(requirements_for(db, membership_id=m.id))
                 r = build_requirements(db, m.expert_id, [v.id], transition=True, membership_id=m.id)[0]
                 r.position = n

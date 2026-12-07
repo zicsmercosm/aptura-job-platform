@@ -26,7 +26,7 @@ export function InterviewStepBadges({ steps, canWithdraw = true, onChanged }: {
           <Badge tone={i.status === "satisfied" ? "success" : i.status === "failed" ? "danger" : "info"}>
             {i.name} v{i.version} {i.status === "satisfied" ? "✓" : i.status.replace("_", " ")}
           </Badge>
-          {canWithdraw && i.added_by_transition && i.status !== "satisfied" && (
+          {canWithdraw && i.added_by_transition && (
             <button type="button" className="text-xs text-primary hover:underline" data-testid="withdraw-interview-step"
               onClick={(ev) => { ev.stopPropagation(); setTarget(i); }}>Withdraw</button>
           )}
