@@ -431,7 +431,9 @@ _ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e|no|fig|a
 # "write it for me", "can you draft this for me": a pronoun standing for work named elsewhere in the message.
 _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|answer|fill\s+in|fill\s+out)\s+"
                        r"(it|this|that|them|these|those)\b.{0,20}\bfor\s+me\b", re.I | re.S)
-_HOW_TO = re.compile(r"\b(how|explain|show me how|tell me how)\b[^.?!]*\b(to|i|do)\s*$", re.I)
+# An explanation that governs the verb directly ("explain how to complete it for me"); a separate request later in the
+# sentence ("explain the upload process, but I want you to write it for me") is not covered.
+_HOW_TO = re.compile(r"\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)$", re.I)
 _CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
 
 
@@ -452,7 +454,8 @@ def is_write_request(message: str) -> bool:
     # work must be named outside the request itself (so "answer it for me" doesn't count its own verb), and a request
     # to explain how to do it ("explain how to complete it for me") is not a request to do it.
     asks = [m for p in rest for m in _WRITE_IT.finditer(p) if not _HOW_TO.search(p[:m.start()])]
-    named = _CONTENT_NOUN.search(_WRITE_IT.sub(" ", message))
+    # Only the request verb is removed, so "rewrite those answers for me" still names its work.
+    named = _CONTENT_NOUN.search(_WRITE_IT.sub(lambda m: " " + m.group(0)[m.end(1) - m.start():], message))
     return bool(asks and named)
 
 

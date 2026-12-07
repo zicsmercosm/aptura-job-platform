@@ -74,12 +74,16 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
   revision.current = Math.max(revision.current, a.revision ?? 0);
   const lastSent = useRef(0);
   const pending = useRef(new Set<Promise<void>>());
+  // Reactive count of saves still running, including a stale-revision recovery (re-read and retry): Submit stays
+  // disabled until the recovered text is stored, not just until the first request returns.
+  const [inFlight, setInFlight] = useState(0);
   const stale = (e: unknown) => e instanceof ApiError && e.code === "stale_revision";
   const saveText = useMutation({
     mutationFn: (v: { quiet?: boolean; revision: number }) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current, revision: v.revision }),
     // Only the newest save's response updates the page, so a late older response can't show stale text as saved.
     onSuccess: (v, vars) => {
-      if (vars.revision === lastSent.current) set(v);
+      // A response below the revision this page has already seen (e.g. from another tab via the shared cache) is older.
+      if (vars.revision === lastSent.current && vars.revision >= revision.current) set(v);
       if (!vars.quiet) toast.success("Answer saved");
     },
     onError: (e) => { if (stale(e)) return; if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
@@ -97,7 +101,8 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
       return rev === lastSent.current && retries > 0 ? save(quiet, retries - 1) : undefined;
     });
     pending.current.add(run);
-    void run.finally(() => pending.current.delete(run));
+    setInFlight(pending.current.size);
+    void run.finally(() => { pending.current.delete(run); setInFlight(pending.current.size); });
     return run;
   }, [saveText]); // eslint-disable-line react-hooks/exhaustive-deps
   // Progressive save: a typed answer is saved a moment after typing stops, so a refresh or the deadline loses nothing.
@@ -113,7 +118,7 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
     onSuccess: (v) => { set(v); toast.success("Recording saved"); }, onError: (e) => { if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
   });
   const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
-  const busy = recording || acquiringMic || saveText.isPending || upload.isPending;
+  const busy = recording || acquiringMic || inFlight > 0 || saveText.isPending || upload.isPending;
   const uploadDone = useRef<Promise<unknown> | null>(null);
   useEffect(() => onBusy(q.id, busy), [q.id, busy, onBusy]);
   const releaseMic = () => {

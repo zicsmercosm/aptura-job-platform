@@ -260,7 +260,16 @@ The supported procedure:
    stop the older API and worker again (a second write freeze), keep the downgraded database intact, reconcile its
    later writes into the restored one table by table, and switch services to the restored database before allowing
    writes again. The audit log is not a complete record of every write, so it can help find changes but is not enough
-   to replay them.
+   to replay them. Rows the older version wrote lack what 0010 adds, and copying them across does not rerun 0010's
+   backfill, so reconcile two kinds explicitly before any decisions are made:
+   - Interview sessions on a legacy template: set `version_id` to version 1 of the definition whose
+     `legacy_template_id` is the session's template, renumber `attempt_no`, and for passed decided sessions set
+     `valid_until` to `decided_at` plus 365 days, the same statements as 0010's backfill. Then re-check
+     pending interview requirements for that expert, since such a pass may satisfy them.
+   - Applications and memberships created during the window have no interview requirement rows, which looks the same
+     as an intentionally grandfathered record. List them by `created_at` after the downgrade, and give each the
+     requirements its job or project had at the time it was created (from the restored link tables and the transition
+     audit entries), not the current ones. Hold those records back from decisions until this is done.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

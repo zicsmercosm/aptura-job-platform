@@ -52,3 +52,13 @@ def test_a_typo_correction_keeps_the_original_term(ops):
     assert terms["corrections"] == {"lawer": "lawyer"}
     assert "lawer" in terms["groups"][0] and "lawyer" in terms["groups"][0]
     assert "Contract lawyer reviews" in [x["title"] for x in ops.ok("GET", f"{API}/jobs", params={"q": "lawer"})]
+
+
+def test_round5_write_request_edges():
+    from app.modules.compliance.policy import is_write_request as w
+    assert w("Please rewrite those answers for me.")
+    assert not w("Can you answer it for me?")
+    assert not w("Can you answer this for me: where do I change my time zone?")
+    assert not w("How do I submit my proposal? Can you explain how to complete it for me?")
+    assert w("How do I submit my proposal? Explain the upload process, but I want you to write it for me.")
+    assert w("How can I\n  complete my proposal? Please write it for me.")

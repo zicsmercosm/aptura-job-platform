@@ -526,6 +526,17 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
         get_locked(db, Job, jid)
     for pid in sorted(project_ids):
         get_locked(db, Project, pid)
+    if apply_to_open:
+        # Then every affected expert, in one id order across the whole batch: two transitions on different jobs that
+        # share applicants take the expert locks in the same order, so they can't deadlock. The per-row locks below
+        # are then re-entrant.
+        experts = set(db.scalars(select(Application.expert_id).where(
+            Application.job_id.in_(job_ids), Application.status.in_(("assessing", "under_review")))))
+        experts |= set(db.scalars(select(ProjectMembership.expert_id).where(
+            ProjectMembership.project_id.in_(project_ids),
+            ProjectMembership.status.in_(("invited", "requirements_pending", "ready", "assigned")))))
+        for eid in sorted(experts):
+            lock_expert(db, eid)
 
     for jid in job_ids:
         job = get_locked(db, Job, jid)  # same lock as apply, so a concurrent application can't skip the new step
