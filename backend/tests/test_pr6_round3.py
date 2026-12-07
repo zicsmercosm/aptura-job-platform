@@ -10,7 +10,7 @@ from app.core import clock
 from app.core.db import SessionLocal
 from tests.test_pr6_round2 import _two_projects_sharing_an_interview
 from tests.test_project_scope import assign_ops, login, world  # noqa: F401  (fixture)
-from tests.test_staffing_interest import _publish_policy, card, member, request
+from tests.test_staffing_interest import answer, answer_raw, _publish_policy, card, member, request
 from tests.test_staffing_interest import ops  # noqa: F401  (fixture)
 from tests.test_workforce import NEXT, WED
 
@@ -143,10 +143,10 @@ def test_declining_first_fixes_the_terms_the_expert_was_shown(ops):  # noqa: F81
     e, req, o, change_rate = _opportunity(ops, "decline-first@test.dev")
     change_rate(70)  # before any answer the card shows the live terms
     assert card(e)["opportunities"][0]["rate"] == "70.00"
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "declined"})
+    answer(e, o['id'], {"action": "declined"})
     change_rate(99)
     assert card(e)["opportunities"][0]["rate"] == "70.00"  # the declined card still shows what they declined
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     theirs = ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]
     assert theirs["rate"] == card(e)["opportunities"][0]["rate"] == "70.00"
 
@@ -172,7 +172,7 @@ def test_the_first_answer_snapshots_terms_even_after_an_unanswered_offer_lapsed(
         next(t for t in reversed(m.terms) if t.accepted_at is not None).rate = 80  # new engagement terms
         db.commit()
     assert card(e)["opportunities"][0]["rate"] == "80.00"  # not answered yet: the live terms
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     theirs = ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]
     assert theirs["rate"] == card(e)["opportunities"][0]["rate"] == "80.00"
 
@@ -213,11 +213,11 @@ def test_withdrawing_after_the_offer_deadline_before_the_sweep_records_the_withd
     req = request(ops, p, hours=10)
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
                    json={"expert_id": eid, "hours": 5, "expires_in_hours": 1})
     clock.set_now(WED + timedelta(hours=2))  # past the deadline; the sweep hasn't run
-    r = e.post(f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "withdrawn"})
+    r = answer_raw(e, o['id'], {"action": "withdrawn"})
     assert r.status_code == 200, r.text
     assert card(e)["opportunities"][0]["status"] == "withdrawn"
     assert next(x for x in e.ok("GET", f"{API}/me/staffing-offers") if x["id"] == offer["id"])["status"] == "expired"

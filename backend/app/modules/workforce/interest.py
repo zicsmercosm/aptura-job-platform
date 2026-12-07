@@ -502,7 +502,9 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
     if i.responded_at is None:
         live = compensation(db, r, expert.id)
         # The card the expert answered from may predate a rate change: refuse rather than save terms they didn't see.
-        if shown_terms is not None and shown_terms != _shown(live):
+        if shown_terms is None:
+            raise DomainError("shown_terms_required", "Send the terms shown with your first answer", 422)
+        if shown_terms != _shown(live):
             raise conflict("terms_changed", "The pay for this opportunity changed since the page loaded. Check the new "
                            "terms and answer again", [Blocker("terms_changed", "Pay or task range updated")])
         terms = _terms(live)
@@ -571,9 +573,12 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
 # --- Hooks from the offer flow ----------------------------------------------------------------------------------
 
 def _for_reservation(db: Session, res: AllocationReservation) -> StaffingInterest | None:
+    # Locked and re-read: a concurrent repair (or answer) commits first, so the hooks never write over a status they
+    # didn't see.
     return db.scalar(select(StaffingInterest).where(StaffingInterest.staffing_request_id == res.staffing_request_id,
                                                     StaffingInterest.expert_id == res.expert_id,
-                                                    StaffingInterest.week_start == res.week_start))
+                                                    StaffingInterest.week_start == res.week_start)
+                     .with_for_update(of=StaffingInterest).execution_options(populate_existing=True))
 
 
 def _linked_live(db: Session, i: StaffingInterest) -> bool:
@@ -589,14 +594,16 @@ def offer_issued(db: Session, res: AllocationReservation) -> None:
         return
     # A replacement offer after the expert declined (or withdrew) is linked too, and so is one issued after the linked
     # offer's deadline but before the sweep marked it expired: the newest live offer is the one its answer updates.
-    if i.status in ("awaiting_response", "interested", "declined", "withdrawn") or (
+    # An interest closed only by the response deadline is linked too (offers stay possible on an open request), so the
+    # opportunity card and the offers list never disagree.
+    if i.status in ("awaiting_response", "interested", "declined", "withdrawn", "expired") or (
             i.status == "offer_issued" and i.reservation_id != res.id and not _linked_live(db, i)):
         _set(i, "offer_issued", res.offered_by, reservation_id=res.id)
 
 
 def _before_offer(i: StaffingInterest) -> str:
     for h in reversed(i.history or []):
-        if h.get("status") in ("awaiting_response", "interested", "declined", "withdrawn"):
+        if h.get("status") in ("awaiting_response", "interested", "declined", "withdrawn", "expired"):
             return h["status"]
     return "interested"
 

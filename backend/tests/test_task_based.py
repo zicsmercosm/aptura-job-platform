@@ -7,6 +7,8 @@ from app.core import clock
 from tests.conftest import accept_invitation
 from tests.test_workforce import NEXT, WED, login_ops, ready_expert
 
+from tests.test_staffing_interest import answer, answer_raw  # noqa: F401
+
 API = "/api/v1"
 TASK = {"pay_basis": "task", "min_minutes_per_task": 10, "max_minutes_per_task": 15, "default_rate": 4.5}
 
@@ -80,7 +82,7 @@ def test_expert_sees_a_range_of_tasks_and_earnings_and_ops_see_the_same(ops):
     o = e.ok("GET", f"{API}/me/staffing-opportunities")["weeks"][0]["opportunities"][0]
     assert o["rate_unit"] == "task" and o["task_minutes"] == {"min": 10, "max": 15}
     assert o["potential_earnings"]["method"] == "per_task_estimate" and o["potential_earnings"]["amount"] is None
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 6})
+    answer(e, o['id'], {"action": "interested", "hours": 6})
     w = e.ok("GET", f"{API}/me/staffing-opportunities")["weeks"][0]
     pe = w["opportunities"][0]["potential_earnings"]
     # 6h = 360 min: 24-36 tasks x USD 4.50 = USD 108.00-162.00, labelled as an estimate paid per accepted task.
@@ -99,7 +101,7 @@ def test_the_range_is_snapshotted_with_the_answer(ops):
     e, eid = ready_expert(ops, "t3@test.dev", "Task Three")
     ops.ok("POST", f"{API}/ops/staffing-requests/{r['id']}/interest", json={"expert_ids": [eid]})
     oid = e.ok("GET", f"{API}/me/staffing-opportunities")["weeks"][0]["opportunities"][0]["id"]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{oid}/respond", json={"action": "interested", "hours": 5})
+    answer(e, oid, {"action": "interested", "hours": 5})
     # Ops later change the range: the expert's recorded answer keeps the estimate it was given.
     full = ops.ok("GET", f"{API}/ops/projects/{p['id']}")
     body = {k: full[k] for k in ("name", "description", "capacity", "mandatory_skills", "preferred_skills", "domains",

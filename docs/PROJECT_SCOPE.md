@@ -126,8 +126,11 @@ selected project.
 - Compensation is fixed by the expert's first answer (interested, declined or withdrawn; `responded_at` marks it):
   any later answer keeps the rate, basis and task range saved then. Before a first answer the card shows live terms,
   even if an unanswered offer was made and lapsed meanwhile.
-- The card sends the terms it showed; a first answer is refused with `409 terms_changed` if the live terms changed
-  since the card loaded (the card reloads), so the saved snapshot is always what the expert saw.
+- The card sends the terms it showed. A first answer must carry them (`422 shown_terms_required` otherwise) and is
+  refused with `409 terms_changed` if the live terms changed since the card loaded (the card reloads), so the saved
+  snapshot is always what the expert saw.
+- An offer to an expert whose opportunity closed at the response deadline (the request still open) is linked to it,
+  so the card and the offers list agree. The offer hooks lock and re-read the interest row.
 - An offer that expires unanswered or is released isn't an answer: the card returns to what the expert last said
   (interested, declined, withdrawn, or not answered yet), so it never counts as new interest.
 - Withdrawing just after the linked offer's deadline (before the sweep) expires the offer and records the withdrawal.

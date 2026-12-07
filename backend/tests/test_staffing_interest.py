@@ -36,6 +36,27 @@ def request(ops, project, hours=400, **extra):
     return ops.ok("POST", f"{API}/ops/projects/{project['id']}/staffing-requests", 201, json=body)
 
 
+def _shown_terms(e, oid):
+    for w in e.ok("GET", f"{API}/me/staffing-opportunities")["weeks"]:
+        for o in w["opportunities"]:
+            if o["id"] == str(oid):
+                return {k: o[k] for k in ("rate", "currency", "rate_unit", "rate_basis", "task_minutes")}
+    return None
+
+
+def answer_raw(e, oid, body):
+    """Answer an opportunity as the web card does: with the terms the card currently shows."""
+    if "shown_terms" not in body:
+        body = {**body, "shown_terms": _shown_terms(e, oid)}
+    return e.post(f"{API}/me/staffing-opportunities/{oid}/respond", json=body)
+
+
+def answer(e, oid, body):
+    r = answer_raw(e, oid, body)
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def card(e, request_title=None):
     weeks = e.ok("GET", f"{API}/me/staffing-opportunities")["weeks"]
     assert len(weeks) == 1 and weeks[0]["week_start"] == NEXT
@@ -59,7 +80,7 @@ def test_unknown_availability_expert_gets_a_relevant_request_without_project_det
     assert o["rate"] == "50.00" and o["rate_indicative"] and o["rate_basis"] == "advertised"
     assert {x["code"] for x in o["requirements"]} >= {"project_invitation"}
     # Saying "interested" records interest only; availability stays unconfirmed.
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 10})
+    answer(e, o['id'], {"action": "interested", "hours": 10})
     assert e.ok("GET", f"{API}/me/availability/{NEXT}")["total_minutes"] is None
     resp = ops.ok("GET", f"{API}/ops/staffing-requests/{r['id']}/interest")
     assert resp[0]["status"] == "interested" and resp[0]["next_step"] == "invite_to_project"
@@ -74,9 +95,9 @@ def test_member_with_20_committed_confirms_40_and_offers_20(ops):
     ops.ok("POST", f"{API}/ops/staffing-requests/{r['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
     assert o["is_member"] and o["title"] == "Atlas" and o["rate_basis"] == "engagement_terms"
-    bad = e.post(f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 21, "total_hours": 40})
+    bad = answer_raw(e, o['id'], {"action": "interested", "hours": 21, "total_hours": 40})
     assert bad.status_code == 409 and bad.json()["error"]["code"] == "exceeds_spare"
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 20, "total_hours": 40})
+    answer(e, o['id'], {"action": "interested", "hours": 20, "total_hours": 40})
     w = card(e)
     assert w["capacity"]["confirmed"] and w["capacity"]["declared_minutes"] == 2400
     assert w["capacity"]["committed_minutes"] == 1200 and w["capacity"]["confirmed_spare_minutes"] == 1200
@@ -102,16 +123,16 @@ def test_one_expert_several_requests_one_notification_and_separate_currencies(op
     w = card(e)
     assert sorted(o["title"] for o in w["opportunities"]) == ["Opportunity A", "Opportunity B"]
     a, b = sorted(w["opportunities"], key=lambda o: o["title"])
-    e.ok("POST", f"{API}/me/staffing-opportunities/{a['id']}/respond", json={"action": "interested", "hours": 10})
-    e.ok("POST", f"{API}/me/staffing-opportunities/{b['id']}/respond", json={"action": "interested", "hours": 10})
+    answer(e, a['id'], {"action": "interested", "hours": 10})
+    answer(e, b['id'], {"action": "interested", "hours": 10})
     # Never combined across currencies.
     assert card(e)["potential_earnings_by_currency"] == {"EUR": "400.00", "USD": "500.00"}
     # Interest isn't a reservation: both fit in 30h spare, and capacity is unchanged.
     assert card(e)["capacity"]["confirmed_spare_minutes"] == 1800
     # Update, withdraw and decline before acceptance.
-    e.ok("POST", f"{API}/me/staffing-opportunities/{a['id']}/respond", json={"action": "interested", "hours": 12})
-    e.ok("POST", f"{API}/me/staffing-opportunities/{a['id']}/respond", json={"action": "withdrawn"})
-    e.ok("POST", f"{API}/me/staffing-opportunities/{b['id']}/respond", json={"action": "declined"})
+    answer(e, a['id'], {"action": "interested", "hours": 12})
+    answer(e, a['id'], {"action": "withdrawn"})
+    answer(e, b['id'], {"action": "declined"})
     statuses = {o["title"]: o["status"] for o in card(e)["opportunities"]}
     assert statuses == {"Opportunity A": "withdrawn", "Opportunity B": "declined"}
 
@@ -124,14 +145,14 @@ def test_offers_never_exceed_global_capacity_and_acceptance_reduces_demand(ops):
     ra = request(ops, pa, hours=30)
     ops.ok("POST", f"{API}/ops/staffing-requests/{ra['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 15})
+    answer(e, o['id'], {"action": "interested", "hours": 15})
     offer = ops.ok("POST", f"{API}/ops/staffing-requests/{ra['id']}/offers", 201, json={"expert_id": eid, "hours": 15})
     assert ops.ok("GET", f"{API}/ops/staffing-requests/{ra['id']}/interest")[0]["status"] == "offer_issued"
     # The pending offer holds 15h: 40 - 20 committed - 15 reserved = 5h left for anything else.
     rb = request(ops, pb, hours=10, opportunity_title="Other")
     ops.ok("POST", f"{API}/ops/staffing-requests/{rb['id']}/interest", json={"expert_ids": [eid]})
     other = next(x for x in card(e)["opportunities"] if x["title"] == "Other")
-    r = e.post(f"{API}/me/staffing-opportunities/{other['id']}/respond", json={"action": "interested", "hours": 6})
+    r = answer_raw(e, other['id'], {"action": "interested", "hours": 6})
     assert r.status_code == 409 and r.json()["error"]["code"] == "exceeds_spare"
     over = ops.post(f"{API}/ops/staffing-requests/{ra['id']}/offers", json={"expert_id": eid, "hours": 6})
     assert over.status_code == 409
@@ -151,7 +172,7 @@ def test_closed_requests_stop_taking_responses(ops):
     ops.ok("POST", f"{API}/ops/staffing-requests/{r['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
     ops.ok("POST", f"{API}/ops/staffing-requests/{r['id']}/status", json={"status": "closed"})
-    res = e.post(f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    res = answer_raw(e, o['id'], {"action": "interested", "hours": 5})
     assert res.status_code == 409 and res.json()["error"]["code"] == "request_closed"
     assert card(e)["opportunities"][0]["status"] == "expired"
     t = ops.post(f"{API}/ops/staffing-requests/{r['id']}/interest", json={"expert_ids": [eid]})
@@ -164,7 +185,7 @@ def test_per_task_and_fixed_rates_show_compensation_without_an_estimate(ops):
     r = request(ops, p, advertised_rate=3, advertised_currency="GBP", rate_unit="task")
     ops.ok("POST", f"{API}/ops/staffing-requests/{r['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 8})
+    answer(e, o['id'], {"action": "interested", "hours": 8})
     pe = card(e)["opportunities"][0]["potential_earnings"]
     assert pe["amount"] is None and pe["method"] == "per_task" and pe["currency"] == "GBP"
     assert card(e)["potential_earnings_by_currency"] == {}
@@ -225,7 +246,7 @@ def test_answering_an_expired_offer_returns_the_interest_to_interested(ops):
     req = request(ops, p, hours=10)
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
                    json={"expert_id": eid, "hours": 5, "expires_in_hours": 1})
     clock.set_now(WED + timedelta(hours=2))
@@ -241,7 +262,7 @@ def test_interest_rounding_to_zero_minutes_is_rejected(ops):
     req = request(ops, p, hours=10)
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    r = e.post(f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 0.001})
+    r = answer_raw(e, o['id'], {"action": "interested", "hours": 0.001})
     assert r.status_code == 422 and card(e)["opportunities"][0]["status"] == "awaiting_response"
 
 
@@ -252,7 +273,7 @@ def test_the_expert_sees_the_rate_they_answered_with(ops):
     req = request(ops, p, hours=10, advertised_rate=50)
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 10})
+    answer(e, o['id'], {"action": "interested", "hours": 10})
     import uuid as _uuid
 
     from app.modules.workforce.models import StaffingRequest
@@ -274,7 +295,7 @@ def test_a_replacement_offer_after_a_decline_updates_the_interest(ops):
     req = request(ops, p, hours=20)
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     a = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
     e.ok("POST", f"{API}/me/staffing-offers/{a['id']}/respond", json={"accept": False})
     assert ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]["status"] == "declined"

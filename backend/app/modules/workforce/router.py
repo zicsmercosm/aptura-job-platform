@@ -72,8 +72,8 @@ class InterestIn(BaseModel):
     hours: float | None = Field(default=None, gt=0, le=80)
     # Optional: the expert also confirms their total availability for the week (goes through the validated service).
     total_hours: float | None = Field(default=None, ge=0, le=80)
-    # The terms on screen: a first answer is refused if the live terms changed meanwhile, so the snapshot saved with it
-    # is always what the expert saw. The web client always sends them.
+    # The terms on screen: required with a first answer, which is refused if the live terms changed meanwhile, so the
+    # snapshot saved with it is always what the expert saw.
     shown_terms: ShownTermsIn | None = None
 
 

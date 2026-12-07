@@ -7,7 +7,7 @@ from sqlalchemy import select
 
 from app.core import clock
 from app.core.db import SessionLocal
-from tests.test_staffing_interest import card, member, request
+from tests.test_staffing_interest import answer, answer_raw, card, member, request
 from tests.test_staffing_interest import ops  # noqa: F401  (fixture)
 from tests.test_workforce import NEXT, WED
 
@@ -39,26 +39,23 @@ def _set_member_rate(eid, rate):
 def test_a_first_answer_is_refused_when_the_terms_changed_after_the_card_loaded(ops):  # noqa: F811
     _p, e, eid, req, o = _targeted(ops, "shown-terms@test.dev")
     _set_member_rate(eid, 75)  # changes after the card was loaded
-    r = e.post(f"{API}/me/staffing-opportunities/{o['id']}/respond",
-               json={"action": "interested", "hours": 5, "shown_terms": _shown(o)})
+    r = answer_raw(e, o['id'], {"action": "interested", "hours": 5, "shown_terms": _shown(o)})
     assert r.status_code == 409 and r.json()["error"]["code"] == "terms_changed"
     fresh = card(e)["opportunities"][0]
     assert fresh["status"] == "awaiting_response" and fresh["rate"] == "75.00"
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond",
-         json={"action": "interested", "hours": 5, "shown_terms": _shown(fresh)})
+    answer(e, o['id'], {"action": "interested", "hours": 5, "shown_terms": _shown(fresh)})
     assert ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]["rate"] == "75.00"
     # Later answers keep the snapshot, so stale shown terms don't matter any more.
     _set_member_rate(eid, 90)
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond",
-         json={"action": "interested", "hours": 6, "shown_terms": _shown(fresh)})
+    answer(e, o['id'], {"action": "interested", "hours": 6, "shown_terms": _shown(fresh)})
 
 
 def test_a_lapsed_offer_does_not_turn_a_withdrawal_back_into_interest(ops):  # noqa: F811
     from app.modules.workforce import staffing
 
     _p, e, eid, req, o = _targeted(ops, "lapsed-withdrawn@test.dev")
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "withdrawn"})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "withdrawn"})
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5, "expires_in_hours": 1})
     clock.set_now(WED + timedelta(hours=2))
     with SessionLocal() as db:
@@ -89,7 +86,7 @@ def test_the_sweep_repairs_an_interest_whose_offer_another_writer_expired(ops): 
     from app.modules.workforce.models import AllocationReservation
 
     _p, e, eid, req, o = _targeted(ops, "repair@test.dev")
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
     with SessionLocal() as db:  # an older worker expires the reservation without touching the interest
         db.get(AllocationReservation, uuid.UUID(offer["id"])).status = "expired"
@@ -107,7 +104,7 @@ def test_withdrawing_with_an_offer_locks_the_membership_before_the_offer(ops, mo
     from app.modules.workforce.models import AllocationReservation
 
     _p, e, eid, req, o = _targeted(ops, "lock-order@test.dev")
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
     order = []
     real = interest.get_locked
@@ -117,6 +114,6 @@ def test_withdrawing_with_an_offer_locks_the_membership_before_the_offer(ops, mo
         return real(db, model, key)
 
     monkeypatch.setattr(interest, "get_locked", spy)
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "withdrawn"})
+    answer(e, o['id'], {"action": "withdrawn"})
     assert ProjectMembership.__name__ in order
     assert order.index(ProjectMembership.__name__) < order.index(AllocationReservation.__name__)

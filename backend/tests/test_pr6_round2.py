@@ -10,7 +10,7 @@ from app.core.db import SessionLocal
 from app.modules.compliance.models import SubmissionDeclaration
 from tests.test_interview_library import publish_interview
 from tests.test_project_scope import assign_ops, login, world  # noqa: F401  (fixture)
-from tests.test_staffing_interest import _publish_policy, card, member, request
+from tests.test_staffing_interest import answer, answer_raw, _publish_policy, card, member, request
 from tests.test_staffing_interest import ops  # noqa: F401  (fixture)
 from tests.test_workforce import NEXT, WED
 
@@ -159,11 +159,11 @@ def test_an_hours_update_keeps_the_rate_the_expert_answered_with(ops):  # noqa: 
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
     first = o["rate"]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 10})
+    answer(e, o['id'], {"action": "interested", "hours": 10})
     with SessionLocal() as db:  # terms change after the answer (here: the advertised rate)
         db.get(StaffingRequest, uuid.UUID(req["id"])).advertised_rate = 99
         db.commit()
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 8})
+    answer(e, o['id'], {"action": "interested", "hours": 8})
     theirs = ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]
     mine = card(e)["opportunities"][0]
     assert first == "50.00" and theirs["rate"] == mine["rate"] == first and theirs["rate_basis"] == mine["rate_basis"]
@@ -180,7 +180,7 @@ def test_a_replacement_offer_after_a_lapsed_deadline_takes_over_the_interest(ops
     req = request(ops, p, hours=10)
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
     o = card(e)["opportunities"][0]
-    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    answer(e, o['id'], {"action": "interested", "hours": 5})
     ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5, "expires_in_hours": 1})
     clock.set_now(WED + timedelta(hours=2))  # the first offer's deadline passed; the sweep hasn't run
     second = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
