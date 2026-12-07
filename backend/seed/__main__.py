@@ -36,6 +36,7 @@ from app.modules.projects.models import ProjectMembership
 from app.modules.workforce import calendar
 from app.workers.main import run_db_once
 from seed.connected import connected_demo
+from seed.scoped import scoped_demo
 from seed.personas import BY_KEY, SKILLS, profile_body
 
 ROOT = Path(__file__).resolve().parent
@@ -244,6 +245,9 @@ def final_product_demo(ops: "Client", pools: dict, *, swe, atlas, meridian, atla
     """Data for the final-product features: availability, staffing, sourcing, Project Hub, earnings, interviews.
     Everything here is fictional; task-platform numbers come from the labelled MockTaskPlatformProvider."""
     print("Seeding workforce, sourcing, hub, earnings and interview demo data…")
+    # Project-scoped access (PR #6): the second approver needs explicit assignments to the projects he approves for.
+    from seed.scoped import ensure_access
+    ensure_access(OPS_EMAIL, FINANCE_EMAIL, PASSWORD)
     finance = Client()
     finance.post("/auth/login", {"email": FINANCE_EMAIL, "password": PASSWORD})
 
@@ -536,6 +540,7 @@ def seed() -> None:
     final_product_demo(ops, pools, swe=swe, atlas=atlas, meridian=meridian, atlas_job=atlas_job, daniel=daniel, priya=priya,
                        maya=maya, lucas_email=BY_KEY["lucas"]["email"], tom=tom, daniel_m=daniel_m, priya_m=priya_m)
     connected_demo(ops)
+    scoped_demo(ops, admin_email=OPS_EMAIL, finance_email=FINANCE_EMAIL, password=PASSWORD)
     settle()  # the final-product demo queues work too (e.g. the new project's embedding); finish it before marking done
     mark_complete()
     print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
@@ -661,6 +666,17 @@ def main() -> None:
     with engine.connect() as lock_conn:
         lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": LOCK_ID})
         try:
+            if "--scoped" in sys.argv:
+                if "--migrate" in sys.argv:
+                    migrate()
+                # Additive only: PR #6 team access and staffing-interest demo data on an existing demo database.
+                if seed_state() != "complete":
+                    raise SystemExit("--scoped needs a completed demo seed; run the normal seed first.")
+                ops = Client()
+                ops.post("/auth/login", {"email": OPS_EMAIL, "password": PASSWORD})
+                scoped_demo(ops, admin_email=OPS_EMAIL, finance_email=FINANCE_EMAIL, password=PASSWORD)
+                settle()
+                return
             if "--connected" in sys.argv:
                 if "--migrate" in sys.argv:
                     migrate()
