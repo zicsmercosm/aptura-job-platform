@@ -134,3 +134,16 @@ def test_a_save_without_a_revision_still_changes_the_submit_snapshot(ops, expert
     assert out["answers"][first]["revision"] == 6
     r = expert.post(f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})
     assert r.status_code == 409 and r.json()["error"]["code"] == "answers_changed"
+
+
+def test_submit_refuses_when_the_question_set_changed(ops, expert):
+    v = publish_interview(ops)
+    s = expert.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    s = expert.ok("POST", f"{API}/me/interviews/{s['id']}/start")
+    for q in s["questions"]:
+        expert.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/{q['id']}", json={"text": "Mine", "revision": 1})
+    seen = {q["id"]: {"revision": 1, "audio_id": None} for q in s["questions"][:-1]}  # a view missing one question
+    r = expert.post(f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "answers_changed"
+    seen[s["questions"][-1]["id"]] = {"revision": 1, "audio_id": None}
+    assert expert.ok("POST", f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})["status"] == "submitted"

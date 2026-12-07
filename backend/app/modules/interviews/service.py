@@ -277,6 +277,10 @@ def submit(db: Session, expert: ExpertProfile, session_id: uuid.UUID,
     if expected is not None:
         # Checked under the row lock: what is submitted is exactly what the page confirmed. A save from another tab or
         # device in between makes the expert look again instead of submitting an answer they haven't seen.
+        # The question set is bound too: a follow-up added after this view loaded makes it a different interview.
+        if set(expected) != {q["id"] for q in s.questions}:
+            raise conflict("answers_changed", "The questions changed since this page loaded (a follow-up was added); "
+                                              "review them and submit again")
         changed = [q["id"] for q in s.questions
                    if _snapshot(s.answers.get(q["id"], {})) != _snapshot(expected[q["id"]].model_dump()
                                                                           if q["id"] in expected else {})]

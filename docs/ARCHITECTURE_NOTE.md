@@ -292,7 +292,11 @@ The supported procedure:
      and re-check it against the record's interview requirements as they stand now, treating every requirement that
      isn't currently satisfied (pending, or a pass that expired during the window) as unmet. Anything with an unmet
      requirement goes back to its previous status until the expert passes; there is no "held" assigned state, and
-     `assigned` alone grants project access, so an ungated assignment is never left in place.
+     `assigned` alone grants project access, so an ungated assignment is never left in place. Reverting also restores
+     `assigned_at` to its value in the restored database (empty if the membership had never been assigned), so
+     earnings no longer count the ungated weeks as engaged. Work records the older version wrote for those weeks are
+     not deleted: list them by membership and week, and leave them for ops to confirm or void like any disputed record;
+     records for weeks the membership was validly assigned before the window are untouched.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused
