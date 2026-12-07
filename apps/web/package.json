@@ -10,6 +10,8 @@
     "gen:api": "openapi-typescript ${API_URL:-http://localhost:8000}/openapi.json -o lib/api-types.ts"
   },
   "dependencies": {
+    "@pipecat-ai/client-js": "1.18.0",
+    "@pipecat-ai/daily-transport": "1.7.4",
     "@tanstack/react-query": "5.108.5",
     "clsx": "2.1.1",
     "geist": "1.9.2",

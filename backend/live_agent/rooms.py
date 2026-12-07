@@ -71,6 +71,8 @@ class DbRecorder:
             if reason == "candidate_never_joined":
                 reason = "abandoned"
             live._close_room(room)
+            summary = {**summary, "model": self.model, "prompt_version": PROMPT_VERSION,
+                       "providers": {"transport": "daily", "stt": "deepgram", "tts": "deepgram", "llm": "openrouter"}}
             live.finalise(db, s, reason, room=room, telemetry=summary)
             db.commit()
         tokens = summary.get("llm_tokens") or {}

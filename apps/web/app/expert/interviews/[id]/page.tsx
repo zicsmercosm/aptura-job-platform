@@ -6,6 +6,7 @@ import { use, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Callout, Card, ErrorBox, PageHeader, PageSkeleton, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, put } from "@/lib/api";
+import { LiveInterview } from "@/components/live-interview";
 
 type Answer = { text?: string; transcript_source?: "typed" | "simulated"; audio_id?: string; revision?: number };
 type S = { id: string; name: string; description: string; status: string; due_at: string | null;
@@ -13,7 +14,8 @@ type S = { id: string; name: string; description: string; status: string; due_at
   answers: Record<string, Answer>; outcome: string | null; feedback: string | null;
   version?: number | null; instructions?: string | null; answer_formats?: string[]; adaptive?: boolean; followups_left?: number;
   started_at?: string | null; deadline_at?: string | null; server_now?: string; duration_minutes?: number | null; attempt_no?: number;
-  timing?: { finalised_by?: string; unanswered?: string[]; extra_minutes?: number }; valid_until?: string | null; voided_reason?: string | null; note?: string };
+  timing?: { finalised_by?: string; unanswered?: string[]; extra_minutes?: number; technical_failure?: boolean }; valid_until?: string | null; voided_reason?: string | null; note?: string;
+  format?: "async" | "live"; mode?: "live" | "written" | null };
 
 /** Server-anchored countdown. Lives in its own component so the one-second tick never re-renders the answer editors. */
 function Countdown({ deadline, serverNow, onExpire }: { deadline: string; serverNow: string; onExpire: () => void }) {
@@ -278,6 +280,8 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const s = q.data;
   const editable = s.status === "in_progress";
   const timed = !!(s.deadline_at && s.server_now);
+  // Live format: the live call (or its outcome) replaces the question list, unless the expert chose the written format.
+  const liveFlow = s.format === "live" && s.mode !== "written" && s.status !== "voided" && s.status !== "decided";
   const answered = s.questions.filter((x) => s.answers[x.id]?.text || s.answers[x.id]?.audio_id).length;
   return (
     <>
@@ -285,16 +289,17 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
       <Card className="mb-4 space-y-2 text-sm">
         {s.description && <p>{s.description}</p>}
         {s.instructions && <p className="whitespace-pre-line">{s.instructions}</p>}
-        <p className="flex flex-wrap gap-1.5">
+        {!liveFlow && <p className="flex flex-wrap gap-1.5">
           <Badge>{s.duration_minutes ? `${s.duration_minutes} minutes once started` : "Untimed"}</Badge>
           <Badge>{(s.answer_formats ?? ["text", "audio"]).map((f) => (f === "text" ? "written" : "recorded")).join(" or ")} answers</Badge>
           {s.adaptive && <Badge tone="info">May include follow-up questions</Badge>}
-        </p>
-        <p className="flex items-start gap-2 text-muted"><UserCheck className="mt-0.5 size-4 shrink-0" aria-hidden />A person reviews every interview and makes the decision. Written answers may be summarised by an AI model to help the reviewer. Recordings are listened to by people only: we don&apos;t analyse your voice, accent or tone. Speech-to-text isn&apos;t enabled here, so if you record, also type your answer if you want it considered in writing.</p>
+        </p>}
+        {liveFlow ? <p className="flex items-start gap-2 text-muted"><UserCheck className="mt-0.5 size-4 shrink-0" aria-hidden />A spoken interview with an AI interviewer{s.duration_minutes ? `, ${s.duration_minutes} minutes once started` : ""}. A person reviews the transcript and makes the decision.</p> : <p className="flex items-start gap-2 text-muted"><UserCheck className="mt-0.5 size-4 shrink-0" aria-hidden />A person reviews every interview and makes the decision. Written answers may be summarised by an AI model to help the reviewer. Recordings are listened to by people only: we don&apos;t analyse your voice, accent or tone. Speech-to-text isn&apos;t enabled here, so if you record, also type your answer if you want it considered in writing.</p>}
         <a className="text-primary hover:underline" href="/expert/support?category=assessment_adjustment">Need an adjustment?</a>
       </Card>
+      {liveFlow && <LiveInterview id={id} onWritten={() => void q.refetch()} />}
       {s.status === "voided" && <Callout tone="neutral" title="This attempt was cancelled by the ops team">{s.voided_reason} It doesn&apos;t count against you.</Callout>}
-      {s.status === "invited" ? (
+      {liveFlow ? null : s.status === "invited" ? (
         <div className="space-y-2">
           {s.duration_minutes && <p className="text-sm text-muted">The {s.duration_minutes}-minute timer starts when you press Start and keeps running if you leave the page. Answers save as you go.</p>}
           <Button onClick={() => start.mutate()} loading={start.isPending}>Start interview</Button>

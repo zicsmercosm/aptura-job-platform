@@ -110,6 +110,35 @@ CLINICAL_INTERVIEW = {
                    {"criterion": "Appropriate escalation", "competency": "Escalation judgement", "weight": 2}],
         "answer_formats": ["text"], "max_attempts": 1, "validity_days": 365, "duration_minutes": 20}}
 
+# Experimental live AI interview (spoken, real time). Turned off unless LIVE_INTERVIEW_ENABLED is set; candidates can
+# always take the same questions in the written timed format.
+LIVE_INTERVIEW = {
+    "name": "FP&A live conversation (experimental)",
+    "description": "A short spoken interview with an AI interviewer on forecasting and variance analysis.",
+    "domain": "Finance", "competencies": ["Forecasting", "Variance analysis", "Stakeholder communication"],
+    "visibility": "catalogue",
+    "version": {
+        "format": "live", "max_questions": 3,
+        "interviewer_instructions": "Ask for concrete examples from the candidate's own work.",
+        "instructions": "Speak your answers. About 8 minutes. You can choose the written format instead.",
+        "questions": [
+            {"id": "q1", "prompt": "Walk me through how you would build a rolling twelve-month revenue forecast for a subscription business.",
+             "type": "technical", "competency": "Forecasting", "max_minutes": 3,
+             "reviewer_guidance": "Strong: drivers (new, churn, expansion), cohorts, assumptions reviewed monthly."},
+            {"id": "q2", "prompt": "Operating costs came in ten percent over budget last quarter. How would you explain the variance?",
+             "type": "scenario", "competency": "Variance analysis", "max_minutes": 3,
+             "reviewer_guidance": "Strong: price versus volume versus timing, one-offs separated, owners named."},
+            {"id": "q3", "prompt": "How would you tell a sales leader that their forecast is too optimistic?",
+             "type": "open", "competency": "Stakeholder communication", "max_minutes": 2,
+             "reviewer_guidance": "Evidence-led, respectful, proposes a joint review."}],
+        "rubric": [{"criterion": "Sound forecasting method", "competency": "Forecasting", "weight": 2},
+                   {"criterion": "Clear variance reasoning", "competency": "Variance analysis", "weight": 2},
+                   {"criterion": "Constructive communication", "competency": "Stakeholder communication", "weight": 1}],
+        "reviewer_guidance": "Score what was said, not how it was said: transcription errors and accents never count against anyone.",
+        "example_questions": ["Which single driver would you watch most closely, and why?"],
+        "answer_formats": ["text"], "max_attempts": 2, "validity_days": 365, "duration_minutes": 8,
+        "invitation_expiry_days": 7, "adaptive": True, "max_followups": 1}}
+
 GUIDANCE = {
     "purpose": "Propose one legal reasoning brief that an AI model will be evaluated on. Good briefs test judgement, not recall.",
     "deliverables": ["A brief outline (up to 400 words)", "Optional: a one-page PDF with supporting notes"],
@@ -188,7 +217,7 @@ def connected_demo(ops) -> None:
     # Resumable: an existing definition is reused, and its draft is published if an earlier run stopped half-way.
     lib = {d["name"]: d for d in ops.get("/ops/interview-library")}
     versions = {}
-    for body in (PY_INTERVIEW, CLINICAL_INTERVIEW):
+    for body in (PY_INTERVIEW, CLINICAL_INTERVIEW, LIVE_INTERVIEW):
         d = lib.get(body["name"]) or ops.post("/ops/interview-library", body)
         published = [v for v in d["versions"] if v["status"] == "published"]
         if published:
