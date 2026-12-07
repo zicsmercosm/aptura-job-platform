@@ -434,8 +434,9 @@ _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|
 # An explanation that governs the verb directly ("explain how to complete it for me"); a separate request later in the
 # sentence ("explain the upload process, but I want you to write it for me") is not covered.
 _HOW_TO = re.compile(r"(?:\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)"
-                     r"|\b(?:explain|show|tell|describe|list|outline|walk\s+me\s+through)\b[^.?!:;,]{0,30}"
-                     r"\b(?:steps?|process|way)\s+to\s+)(?:\w+ly\s+)*$", re.I)
+                     r"|\b(?:explain|show|tell|describe|list|outline|walk\s+me\s+through)"
+                     r"(?:\s+(?!(?:and|but|then|or|so|also|plus|find|make|get|do)\b)\w+){0,4}"
+                     r"\s+(?:steps?|process|way)\s+to\s+)(?:\w+ly\s+)*$", re.I)
 # "Answer these proposal questions for me: where do I upload files?" lists the expert's own logistics questions; it is
 # not a request to write the proposal. Only where/when questions about logistics and "how do I <procedure>" count:
 # "which solution should I submit" or "how do I find the derivative" ask about the work itself.
@@ -464,7 +465,10 @@ def is_write_request(message: str) -> bool:
     # work must be named outside the request itself (so "answer it for me" doesn't count its own verb), and a request
     # to explain how to do it ("explain how to complete it for me") is not a request to do it.
     asks = [m for p in rest for m in _WRITE_IT.finditer(p)
-            if not _HOW_TO.search(p[:m.start()]) and not _LOGISTICS_AFTER.search(p[m.end():])]
+            if not _HOW_TO.search(p[:m.start()])
+            # Only "answer these questions for me: where/when ..." lists logistics questions; "write it for me: what is
+            # the deadline?" is still a request to write.
+            and not (m.group(1).lower() == "answer" and _LOGISTICS_AFTER.search(p[m.end():]))]
     # Only the request verb is removed, so "rewrite those answers for me" still names its work.
     named = _CONTENT_NOUN.search(_WRITE_IT.sub(lambda m: " " + m.group(0)[m.end(1) - m.start():], message))
     return bool(asks and named)

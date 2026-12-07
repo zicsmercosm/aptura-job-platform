@@ -126,10 +126,12 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
   const formats = s.answer_formats ?? ["text", "audio"];
   // A recording that failed to upload keeps manual submit blocked until it is uploaded again (or replaced by text).
   const uploadFailed = useRef(false);
+  const [failedUpload, setFailedUpload] = useState(false);  // shown, with a way to discard it
+  const markUploadFailed = (v: boolean) => { uploadFailed.current = v; setFailedUpload(v); };
   const upload = useMutation({
     mutationFn: (f: File) => { const fd = new FormData(); fd.append("file", f); return api<S>(`/me/interviews/${s.id}/answers/${q.id}/audio`, { method: "POST", form: fd }); },
-    onSuccess: (v) => { uploadFailed.current = false; set(v); toast.success("Recording saved"); },
-    onError: (e) => { if (timeUp(e)) onTimeUp(); else { uploadFailed.current = true; toast.error((e as Error).message); } },
+    onSuccess: (v) => { markUploadFailed(false); set(v); toast.success("Recording saved"); },
+    onError: (e) => { if (timeUp(e)) onTimeUp(); else { markUploadFailed(true); toast.error((e as Error).message); } },
   });
   const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
   const busy = recording || acquiringMic || inFlight > 0 || saveText.isPending || upload.isPending;
@@ -236,6 +238,7 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
             {formats.includes("audio") && <>
               <Button size="sm" variant="secondary" disabled={locked} onClick={toggle} loading={upload.isPending}>{recording ? <><Square className="size-4" /> Stop</> : <><Mic className="size-4" /> Record</>}</Button>
               <Button size="sm" variant="ghost" disabled={locked} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Upload recording</Button>
+              {failedUpload && <Button size="sm" variant="ghost" disabled={locked} onClick={() => markUploadFailed(false)}>Discard failed recording</Button>}
               <input ref={fileRef} type="file" hidden accept=".webm,.wav,.mp3,.m4a,.ogg" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} />
             </>}
             {formats.includes("text") && <span className="text-xs text-muted" aria-live="polite">{saveText.isPending ? "Saving…" : text.trim() && stored_form(text) === saved ? "Saved" : ""}</span>}

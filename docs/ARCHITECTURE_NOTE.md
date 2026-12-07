@@ -270,15 +270,14 @@ The supported procedure:
      version. Sessions that already existed before the downgrade keep the `version_id` and `attempt_no` they have in
      the restored database (a session started from version 2 also carries the template id), but merge the older
      version's changes to their old-schema fields (status, answers, outcome, decision and timestamps) into them.
-   - Timed sessions the older version started (now `in_progress` with no `deadline_at`): set `deadline_at` to
-     `started_at` plus the version's `duration_minutes` and any recorded extra minutes, then finalise those already
-     past it (plus the 15-second grace period) as the deadline would have.
-   - Timed sessions that were in progress at the backup and that the older version kept open past their deadline (it
-     checks only `due_at`): find them where `submitted_at` or an answer's save time is after `deadline_at` plus the
-     grace period. Quarantine them before merging: keep the restored (pre-deadline) answers, finalise as
-     `finalised_by: deadline`, and do not merge a decision made on the late answers; ops review them again or void
-     the attempt with a reason.
-   - Any session, new or existing, that was passed during the window: set `valid_until` to `decided_at` plus its
+   - Timed sessions are not reconciled field by field: the older version does not enforce the duration (it checks
+     only `due_at`), may move an invited session to `in_progress` without `started_at`, and does not record when each
+     answer was saved, so late work can't be told apart from on-time work. Every timed session the older version
+     started, saved answers to, submitted or decided during the window is quarantined instead: copy it across with
+     status `voided` and `voided_reason` "rollback window: timing not enforced", keeping its answers for reference, so
+     it satisfies no requirement and reaches no decision. Ops then invite the expert again (a voided attempt doesn't
+     count against the attempt limit).
+   - Any untimed session, new or existing, that was passed during the window: set `valid_until` to `decided_at` plus its
      version's `validity_days`, then re-check that expert's pending interview requirements, since the pass may
      satisfy them.
    - Applications and memberships created during the window have no interview requirement rows, which looks the same
