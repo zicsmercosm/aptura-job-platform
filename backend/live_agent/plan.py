@@ -157,6 +157,10 @@ class Director:
         self.closing = True
         return self._add(Step("timeout", None))
 
+    def reask(self, q: PlannedQuestion) -> Step:
+        """The candidate did not hear a question in full (they or a noise interrupted it): ask it again, word for word."""
+        return self._add(Step("clarify", q, say=f"Sorry, let me read the question again. {q.prompt}"))
+
     def resume(self) -> Step:
         q = self.current
         return self._add(Step("resume", q, say=(
@@ -198,7 +202,10 @@ Follow-ups used: {self.followups_total} of {p.max_followups if p.adaptive else 0
 Your step now: {step.directive}"""
 
 
-_REPEAT = re.compile(r"\b(repeat|say (that|it) again|again please|didn'?t (hear|catch)|pardon|come again|rephrase)\b", re.I)
+_REPEAT = re.compile(
+    r"\b(repeat|say (that|it) again|again please|(didn'?t|did not|couldn'?t|could not|can'?t|cannot) (hear|catch|get|understand)|"
+    r"pardon|come again|rephrase|cut (off|out)|missed (it|that|the question)|what was the question|what'?s the question|"
+    r"you broke up|breaking up|one more time)\b", re.I)
 
 
 def _asks_for_repeat(text: str) -> bool:

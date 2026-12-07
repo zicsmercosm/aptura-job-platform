@@ -33,6 +33,7 @@ from pipecat.pipeline.pipeline import Pipeline
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
 from pipecat.processors.aggregators.llm_context import LLMContext
 from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
+from pipecat.turns.user_mute.mute_until_first_bot_complete_user_mute_strategy import MuteUntilFirstBotCompleteUserMuteStrategy
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
 from pipecat.processors.frameworks.rtvi.frames import RTVIServerMessageFrame
 from pipecat.services.deepgram.stt import DeepgramSTTService
@@ -118,7 +119,7 @@ class InterviewDirector(FrameProcessor):
     # Before moving on, wait for extra silence after the end of the candidate's turn, longer for short answers, so a
     # thinking pause is not taken as the end of an answer. Any new speech restarts the wait.
     SHORT_ANSWER_WORDS = 20
-    HOLD_SHORT_SECONDS = 3.0
+    HOLD_SHORT_SECONDS = 2.0
     HOLD_SECONDS = 1.2
 
     def __init__(self, director: Director, recorder: Recorder, confidence: ConfidenceTracker):
@@ -138,6 +139,7 @@ class InterviewDirector(FrameProcessor):
         self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
         self.held = False
         self.held_frame: LLMContextFrame | None = None
+        self.interrupted_question = None
         self.hold_task: asyncio.Task | None = None
 
     def next_seq(self) -> int:
@@ -145,7 +147,11 @@ class InterviewDirector(FrameProcessor):
         return self.seq
 
     def delivered(self, interrupted: bool):
-        """The interviewer finished speaking a step. An interrupted step stays undone-able."""
+        """The interviewer finished speaking a step. An interrupted step stays undone-able, and an interrupted
+        question is remembered so it can be asked again if the candidate did not hear it."""
+        step = self.current_step
+        self.interrupted_question = (step.question if interrupted and step and step.question
+                                     and step.kind in ("intro", "question", "clarify", "resume") else None)
         if not interrupted:
             self.undelivered = None
             self.answer, self.answer_seq, self.answer_started, self.answer_conf = "", None, None, None
@@ -178,6 +184,25 @@ class InterviewDirector(FrameProcessor):
         fragment = _new_user_text(frame.context, self.consumed_user)
         self.consumed_user = _user_count(frame.context)
         low, started = self.conf.take()
+        missed = self.interrupted_question
+        if missed is not None and not self.held:
+            self.interrupted_question = None
+            # They talked over a question. A short remark ("sorry, you cut off") means they did not hear it: ask it
+            # again. A long turn means they were still answering the previous question: handled below.
+            if len(fragment.split()) < self.SHORT_ANSWER_WORDS or _asks_for_repeat(fragment) or self.undelivered is None:
+                if self.undelivered is not None:
+                    self.d.restore(self.undelivered)
+                    self.undelivered = None
+                    self.d.index = next(i for i, q in enumerate(self.d.plan.asked_questions) if q.id == missed.id)
+                    self.d.followups_on_current = 0
+                await self.rec.segment({"seq": self.next_seq(), "speaker": "candidate", "kind": "remark",
+                                        "question_id": missed.id, "text": fragment, "started_at": started,
+                                        "ended_at": time.time(), "stt_confidence": low,
+                                        "uncertain": low is not None and low < LOW_CONFIDENCE})
+                self.answer, self.answer_seq, self.answer_started, self.answer_conf = "", None, None, None
+                self._cancel_hold()
+                await self._send(self.d.reask(missed), frame.context, direction)
+                return
         continuing = self.undelivered is not None or self.held
         if self.undelivered is not None:
             self.d.restore(self.undelivered)
@@ -350,7 +375,10 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
 
     context = LLMContext()
     user_agg, assistant_agg = LLMContextAggregatorPair(
-        context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
+        context, user_params=LLMUserAggregatorParams(
+            vad_analyzer=SileroVADAnalyzer(),
+            # The AI disclosure and the first question cannot be talked over (or cut by background noise).
+            user_mute_strategies=[MuteUntilFirstBotCompleteUserMuteStrategy()]))
     confidence = ConfidenceTracker()
     directing = InterviewDirector(director, recorder, confidence)
     telemetry = Telemetry(recorder)

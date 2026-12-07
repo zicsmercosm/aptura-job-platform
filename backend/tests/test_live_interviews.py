@@ -137,3 +137,17 @@ def test_director_restore_undoes_a_step_the_candidate_never_heard():
     assert d.after_answer(LONG).kind == "followup"
     d.restore(snap)  # interrupted before it was spoken: no follow-up used, still on q1
     assert d.followups_total == 0 and d.current.id == "q1" and [s.kind for s in d.steps] == ["intro"]
+
+
+@pytest.mark.parametrize("text", ["Sorry, you cut off.", "I couldn't hear the question", "Can you say that again?",
+                                  "what was the question", "you broke up there"])
+def test_repeat_requests_are_recognised(text):
+    from live_agent.plan import _asks_for_repeat
+    assert _asks_for_repeat(text)
+
+
+def test_reask_speaks_the_question_word_for_word():
+    clock = Clock()
+    d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
+    q = d.opening().question
+    assert d.reask(q).say.endswith(q.prompt)
