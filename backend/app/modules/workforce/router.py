@@ -238,7 +238,7 @@ def list_requests(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: 
     resolve.project(db, scope, project_id)
     rows = db.scalars(select(StaffingRequest).where(StaffingRequest.project_id == project_id)
                       .order_by(StaffingRequest.week_start.desc(), StaffingRequest.created_at.desc())).all()
-    return [staffing.summary(db, r) for r in rows]
+    return [staffing.summary(db, r) | interest.counts(db, r) for r in rows]
 
 
 @router.get("/ops/staffing-requests")

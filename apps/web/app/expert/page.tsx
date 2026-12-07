@@ -1,6 +1,7 @@
 "use client";
 import { ArrowRight, Award, CheckCircle2, FileText, FolderKanban, ListChecks } from "lucide-react";
 import Link from "next/link";
+import { AdditionalWork } from "@/components/additional-work";
 import { AvailabilityCard, ProfileRefreshCard, StaffingOffers } from "@/components/availability";
 import { EarningsCard } from "@/components/earnings-card";
 import { AnimatedProgress, StaggerGroup, StaggerItem } from "@/components/motion";
@@ -83,7 +84,11 @@ export default function ExpertHome() {
       {p.profile_confirmed_at && (
         <StaggerItem className="space-y-4">
           <StaffingOffers />
-          <AvailabilityCard />
+          {/* Side by side on desktop, stacked on mobile; requests show even before availability is submitted. */}
+          <div className="grid items-start gap-4 lg:grid-cols-2 [&>*]:min-w-0">
+            <AvailabilityCard />
+            <AdditionalWork />
+          </div>
           <ProfileRefreshCard />
           <Invitations />
         </StaggerItem>

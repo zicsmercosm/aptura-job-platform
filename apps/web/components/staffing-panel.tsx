@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
 import { Breakdown, hrs, SourceBadge, type Capacity } from "@/components/availability";
+import { InterestPanel } from "@/components/staffing-interest";
 import { Badge, Button, Card, Empty, Field, Input, SectionHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, type Finding } from "@/lib/api";
 
@@ -10,6 +11,8 @@ type Req = {
   id: string; week_start: string; mode: "incremental" | "target"; required_minutes: number; project_allocated_minutes: number;
   accepted_minutes: number; pending_minutes: number; remaining_minutes: number; skills: string[]; urgency: string; role: string | null;
   notes: string; status: string;
+  interest?: { asked: number; interested: number; interested_minutes: number; declined: number; awaiting: number };
+  opportunity_title?: string | null;
 };
 type Cand = { expert_id: string; name: string; membership_id?: string; capacity: Capacity; matched_skills: string[]; offerable?: boolean };
 type Detail = Req & { team: Cand[]; pool: Cand[]; offers: { id: string; name: string; minutes: number; status: string; expires_at: string }[] };
@@ -29,9 +32,14 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
   const list = useQuery({ queryKey: ["staffing", projectId], queryFn: () => api<Req[]>(`/ops/projects/${projectId}/staffing-requests`) });
   const [open, setOpen] = useState<string | null>(null);
   const [form, setForm] = useState({ week_start: nextSaturday(), mode: "incremental", hours: "8", skills: "", urgency: "normal", role: "", notes: "" });
+  // What experts outside the project are told (never the project or client), and an indicative rate for them.
+  const [opp, setOpp] = useState({ title: "", summary: "", rate: "", currency: "USD", unit: "hour", deadline: "" });
   const create = useMutation({
     mutationFn: () => post<Req>(`/ops/projects/${projectId}/staffing-requests`, {
       ...form, hours: Number(form.hours), role: form.role || null, skills: form.skills.split(",").map((s) => s.trim()).filter(Boolean),
+      opportunity_title: opp.title || null, opportunity_summary: opp.summary || null,
+      ...(opp.rate ? { advertised_rate: Number(opp.rate), advertised_currency: opp.currency, rate_unit: opp.unit } : {}),
+      ...(opp.deadline ? { response_deadline: new Date(opp.deadline).toISOString() } : {}),
     }),
     onSuccess: (r) => { qc.invalidateQueries({ queryKey: ["staffing", projectId] }); setOpen(r.id); toast.success("Staffing request created"); },
     onError: err,
@@ -49,6 +57,19 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
         <Field label="Urgency" htmlFor="su"><Select id="su" value={form.urgency} onChange={(e) => setForm({ ...form, urgency: e.target.value })}><option value="normal">Normal</option><option value="urgent">Urgent</option></Select></Field>
         <Field label="Role (optional)" htmlFor="sr"><Input id="sr" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} /></Field>
         <Field label="Notes" htmlFor="sn"><Textarea id="sn" rows={2} value={form.notes} onChange={(e) => setForm({ ...form, notes: e.target.value })} /></Field>
+        <details className="text-sm">
+          <summary className="cursor-pointer text-primary">Opportunity for experts outside the project</summary>
+          <div className="mt-2 space-y-2">
+            <Field label="Opportunity title" htmlFor="ot" hint="Shown instead of the project name"><Input id="ot" value={opp.title} onChange={(e) => setOpp({ ...opp, title: e.target.value })} placeholder="Python evaluation work" /></Field>
+            <Field label="Summary" htmlFor="os"><Textarea id="os" rows={2} value={opp.summary} onChange={(e) => setOpp({ ...opp, summary: e.target.value })} /></Field>
+            <div className="grid grid-cols-3 gap-2">
+              <Field label="Indicative rate" htmlFor="or"><Input id="or" type="number" min={0} value={opp.rate} onChange={(e) => setOpp({ ...opp, rate: e.target.value })} /></Field>
+              <Field label="Currency" htmlFor="oc"><Input id="oc" maxLength={3} value={opp.currency} onChange={(e) => setOpp({ ...opp, currency: e.target.value.toUpperCase() })} /></Field>
+              <Field label="Per" htmlFor="ou"><Select id="ou" value={opp.unit} onChange={(e) => setOpp({ ...opp, unit: e.target.value })}><option value="hour">hour</option><option value="task">task</option><option value="fixed">fixed</option></Select></Field>
+            </div>
+            <Field label="Respond by" htmlFor="od" hint="Before the week starts; default is the week start"><Input id="od" type="datetime-local" value={opp.deadline} onChange={(e) => setOpp({ ...opp, deadline: e.target.value })} /></Field>
+          </div>
+        </details>
         <Button className="w-full" loading={create.isPending} onClick={() => create.mutate()} data-testid="staffing-create">Create request</Button>
       </Card>
       <div className="space-y-3">
@@ -60,6 +81,7 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
                 <Badge>{r.mode === "incremental" ? `+${hrs(r.required_minutes)}` : `target ${hrs(r.required_minutes)}`}</Badge>
                 {r.urgency === "urgent" && <Badge tone="danger">Urgent</Badge>}
                 <StatusBadge status={r.status} />
+                {r.interest && r.interest.asked > 0 && <Badge tone="info">{r.interest.interested} interested · {hrs(r.interest.interested_minutes)}</Badge>}
                 <span className="tnum ml-auto text-xs text-muted">allocated <span className="font-medium text-foreground">{hrs(r.project_allocated_minutes)}</span> · pending {hrs(r.pending_minutes)} · remaining <span className={r.remaining_minutes ? "font-medium text-warning" : ""}>{hrs(r.remaining_minutes)}</span></span>
               </button>
               {open === r.id && <RequestDetail id={r.id} projectId={projectId} />}
@@ -137,6 +159,8 @@ function RequestDetail({ id, projectId }: { id: string; projectId: string }) {
         )}
         <p className="mt-1 text-xs text-muted">New engagements go through Ranked matches and an invitation, so vetting and contract checks still apply.</p>
       </div>
+      <InterestPanel requestId={id} projectId={projectId} open={isOpen}
+        onOffer={(expertId, h) => offer.mutate({ expert_id: expertId, hours: h })} />
       {isOpen && <div className="flex gap-2"><Button size="sm" variant="secondary" onClick={() => close.mutate("closed")}>Close request</Button><Button size="sm" variant="ghost" onClick={() => close.mutate("cancelled")}>Cancel</Button></div>}
     </div>
   );
