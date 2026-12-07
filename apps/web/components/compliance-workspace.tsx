@@ -265,7 +265,8 @@ export function ComplianceWorkspace({ projectId, prefill }: { projectId: string;
         {ws.platform.map((p) => (
           <div key={p.id} className="flex gap-2 rounded-lg border border-border p-3 text-sm">
             <Lock className="mt-0.5 size-4 shrink-0 text-muted" aria-hidden />
-            <div><p className="font-medium">{p.title} <Badge>v{p.version}</Badge></p><p className="mt-0.5">{p.text}</p></div>
+            <div><p className="font-medium">{p.title} <Badge>{p.id} v{p.version}</Badge></p><p className="mt-0.5">{p.text}</p>
+              {p.declaration && <p className="mt-1 text-xs text-muted">Declaration at submission: “{p.declaration}”</p>}</div>
           </div>
         ))}
       </Card>

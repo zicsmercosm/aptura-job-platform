@@ -19,6 +19,16 @@ type Answer = { provider: string; model: string | null; answer: string; cited_po
 const SUBJECTS = [["", "No specific item"], ["project", "Project"], ["assessment_version", "Assessment version"], ["proposal_form", "Proposal form"],
   ["attempt", "Assessment attempt"], ["proposal", "Proposal"]] as const;
 
+function PlatformPolicy({ p }: { p: Platform }) {
+  return (
+    <div className="rounded-lg border border-border p-3 text-sm">
+      <p className="font-medium">{p.title} <Badge>{p.id} v{p.version}</Badge></p>
+      <p className="mt-1">{p.text}</p>
+      {p.declaration && <p className="mt-1 text-xs text-muted">Declaration at submission: “{p.declaration}”</p>}
+    </div>
+  );
+}
+
 export default function CompliancePage() {
   return <Suspense><Compliance /></Suspense>;
 }
@@ -29,7 +39,7 @@ function Compliance() {
   const pre = params.get("subject_type") && params.get("subject_id") ? { type: params.get("subject_type")!, id: params.get("subject_id")!, label: params.get("label") ?? "Selected item" } : null;
   const pol = useQuery({ queryKey: ["policies"], queryFn: () => api<Policies>("/compliance/policies") });
   const integ = useQuery({ queryKey: ["integrations"], queryFn: () => api<Integration[]>("/ops/integrations") });
-  const { has, projectName } = useProjectScope();
+  const { has, projectId, projectName } = useProjectScope();
   const [prefill, setPrefill] = useState<RequestPrefill>(null);
   const [message, setMessage] = useState("");
   const [subjectType, setSubjectType] = useState(pre?.type ?? "");
@@ -45,8 +55,15 @@ function Compliance() {
         <div className="space-y-4">
           <NeedsProject what="its compliance workspace">{(projectId) => <ComplianceWorkspace projectId={projectId} prefill={prefill} />}</NeedsProject>
           {has("compliance.manage") && <ReviewQueue />}
-          {!pol.data && pol.isLoading && <Spinner />}
-          <ErrorBox error={pol.error} />
+          {!projectId && (
+            // Without a selected project, still show the locked platform safeguards that apply to every project.
+            <Card className="space-y-2" data-testid="platform-safeguards">
+              <SectionHeader title="Platform safeguards" description="Mandatory on every project. Locked: no project setting can switch these off." />
+              {!pol.data && pol.isLoading && <Spinner />}
+              <ErrorBox error={pol.error} />
+              {pol.data?.platform.map((p) => <PlatformPolicy key={p.id} p={p} />)}
+            </Card>
+          )}
           <p className="text-xs text-muted">Outcomes: allowed, warning, human review required, blocked. Not legal advice; the platform is not certified or claimed to be GDPR compliant.</p>
           <Card className="space-y-2">
             <SectionHeader title="External systems" description="Integrations that are disabled or simulated in this build." />
