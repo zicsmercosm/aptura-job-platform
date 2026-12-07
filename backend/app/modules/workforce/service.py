@@ -260,7 +260,11 @@ def release_membership(db: Session, membership: ProjectMembership, reason: str |
         r.status = "released"
         from app.modules.workforce import interest
 
-        interest.offer_answered(db, r)  # the opportunity card stops showing an offer that can't be answered
+        # The opportunity card stops showing an offer that can't be answered. Membership end holds the membership row,
+        # and a withdrawal holds the interest and then waits for the membership: so never wait for the interest here.
+        # If it's held, that withdrawal reconciles the released offer itself (or the expiry sweep's repair does).
+        if not interest.locked_by_another(db, r):
+            interest.offer_answered(db, r)
 
 
 # --- Profile refresh ------------------------------------------------------------------------------------------

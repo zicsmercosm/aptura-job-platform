@@ -160,7 +160,8 @@ selected project.
   withdrawal after a later answer is refused (409 `offer_changed`) instead of undoing it.
 - Member-only details on an opportunity card (the client project's name, the request's notes) follow current
   membership; the membership saved when the expert was targeted is history only. Ending a membership releases its
-  open offers and updates their cards in the same transaction.
+  open offers and updates their cards in the same transaction, unless an expert's withdrawal holds that card right
+  now: it never waits for it (that could deadlock), and the withdrawal or the next expiry sweep reconciles it.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
