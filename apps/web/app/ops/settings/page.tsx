@@ -22,13 +22,15 @@ const ZONES = typeof Intl !== "undefined" && "supportedValuesOf" in Intl ? (Intl
 
 export default function Settings() {
   const qc = useQueryClient();
-  const { setTheme } = useTheme();
+  const { theme, setTheme } = useTheme();
   const q = useQuery({ queryKey: ["account"], queryFn: () => api<Account>("/auth/account") });
   const [a, setA] = useState<Account | null>(null);
   useEffect(() => {
     if (q.data && !a) {
-      setA(q.data);
-      setTheme(q.data.theme);
+      // Opening Settings never changes how the app looks: the form shows the theme in use now (the header toggle may
+      // have changed it since the account was saved), and only Save applies the form's choice.
+      const current = theme === "light" || theme === "dark" || theme === "system" ? theme : q.data.theme;
+      setA({ ...q.data, theme: current });
       setMotionPreference(q.data.reduced_motion);
       setDisplayTimeZone(q.data.timezone);
     }
