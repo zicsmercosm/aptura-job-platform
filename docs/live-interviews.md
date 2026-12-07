@@ -1,0 +1,116 @@
+# Live AI interviews (experimental)
+
+A real-time spoken interview with an AI interviewer, offered as an optional **format** of an existing library
+interview. It reuses everything the asynchronous interview already has: immutable versions, catalogue and invitation
+visibility, attempts, server deadlines, extensions and voids, evaluation, human decision and reusable qualifications.
+The written timed format remains available to every candidate before the call starts.
+
+Status: **experimental, off by default.** Verified end to end on a developer PC with real providers (see *Live test
+report*). Not approved for production use with real candidates.
+
+## How it works
+
+```
+Browser (Next.js)                     FastAPI (owns the rules)                  Live agent (separate process/container)
+ device check, consent  ── join ──▶  eligibility, attempt, deadline             claims requested rooms (SKIP LOCKED lease)
+ Pipecat client + Daily ◀─ token ──  1 private Daily room per attempt   ◀──────  heartbeat (capacity), renew every 3 s
+        │                            short-lived room-scoped token               Pipecat pipeline:
+        │  WebRTC audio only          transcript segments, finalise, audit        Daily in → Deepgram STT → Director →
+        └──────────────▶ Daily room ◀──────────────────────────────────────────  Haiku 5.5 (OpenRouter) → Deepgram TTS → Daily out
+```
+
+- **FastAPI** decides who may join, creates the room (`privacy: private`, two participants, no recording, expiry =
+  deadline + 20 s with ejection) and issues a meeting token for that candidate only (`is_owner: false`,
+  `canAdmin: false`, no screenshare or recording). Rejoining issues a fresh token and never moves the deadline. Only
+  the API holds the Daily key; Deepgram and OpenRouter keys live only in the agent. The browser never sees a provider key.
+- **The agent** (`backend/live_agent/`, image `backend/Dockerfile.live`, compose profile `live`) runs Pipecat 1.18.
+  A server-side **Director** chooses every step: the disclosure and every approved question are fixed templates spoken
+  word for word; only an optional follow-up is written by the model, inside the version's competencies. The model
+  cannot end the interview, award anything or change time. Each turn sends a system prompt plus the last 6 messages,
+  not the whole transcript.
+- **Time**: the agent re-reads the server deadline every 0.5 s (ops extensions apply live), warns at one minute
+  (spoken and on screen), starts closing at min(45 s, 15 % of the duration) left, stops accepting speech at the
+  deadline, and leaves. The API finalises at the deadline even if the agent is gone, and a sweeper closes rooms whose
+  agent lease lapsed.
+- **Transcript**: saved progressively, segment by segment, with speaker, question, timing, STT confidence and an
+  *uncertain* flag. At the end it becomes the answers for the existing evaluation service (speaker-attributed, with
+  candidate-only evidence quotes) and the attempt goes to a person.
+- **Technical failures** (`provider_failure`, `agent_lost`, `agent_error`, `room_error`, `agent_shutdown`,
+  `hard_stop`) are flagged for ops and never count as a fail; ops can void the attempt with a reason.
+
+## Configuration
+
+| Variable | Where | Default | Notes |
+|---|---|---|---|
+| `LIVE_INTERVIEW_ENABLED` | API, agent | `false` | Off in the repo and in hosted test environments. |
+| `LIVE_INTERVIEW_TRANSPORT` | API | `daily` | `fixture` = scripted, labelled transcript with no call and no providers (automated and hosted tests). |
+| `DAILY_API_KEY` | API, agent | — | Daily REST key (64 hex characters). Not the Pipecat Cloud `pk_` key. |
+| `DEEPGRAM_API_KEY` | agent only | — | STT and TTS. |
+| `OPENROUTER_API_KEY` | agent | — | Existing OpenRouter config; routing restrictions and usage reporting apply. |
+| `LIVE_INTERVIEW_MODEL` | agent | Haiku 5.5 | Per-capability model setting (`live_interview`). No silent fallback. |
+| `LIVE_INTERVIEW_STT_MODEL` / `_STT_LANGUAGE` / `_TTS_VOICE` | agent | `nova-3-general` / `en` / `aura-2-helena-en` | |
+| `LIVE_INTERVIEW_MAX_CONCURRENT` | agent | 2 | Calls per agent; the API refuses new calls when no agent has a free slot. |
+| `LIVE_INTERVIEW_MAX_MINUTES` | API | 45 | Longest publishable live duration. |
+
+Missing keys disable the feature (the page explains it and offers the written format); startup never fails.
+
+Run locally with real providers (keys in your local `.env`, never committed):
+
+```bash
+LIVE_INTERVIEW_ENABLED=true docker compose --profile live up -d --build
+```
+
+Smoke test without the app: `python -m live_agent.poc --minutes 5 --join-wait 900` prints a Daily link to join.
+
+## Data, processors and retention
+
+| Processor | Receives | Purpose |
+|---|---|---|
+| Daily (WebRTC) | Candidate audio stream (not stored: recording disabled), participant display name | Real-time call |
+| Deepgram | Candidate audio for transcription; interviewer text for speech | STT and TTS. `mip_opt_out=true` (no use for model improvement). |
+| OpenRouter → Anthropic (Haiku 5.5) | System prompt, interview questions, last 6 transcript messages | Running the conversation |
+| OpenRouter → model for evaluation | Speaker-attributed transcript | The existing evaluation service (assists a human) |
+
+- **Not collected**: audio or video recordings, camera frames (the camera preview is local to the browser and never
+  joins the call), emotion, voice or appearance analysis.
+- **Stored** in Postgres: transcript segments, timing, end reason, joins, telemetry (model, providers, token counts,
+  latency, errors). Retention follows the interview record. A retention period and deletion job for transcripts must be
+  agreed before production.
+- **Access**: the candidate sees their own transcript; ops reviewers see transcript and telemetry. Every join,
+  rejoin, end, extension and void is audited.
+
+Before production: data-processing agreements and regions with Daily, Deepgram and OpenRouter/Anthropic; a DPIA
+covering automated interviewing; a retention period; legal review of the disclosure; accessibility review; a load and
+cost test. This build does **not** claim full compliance with any regulation.
+
+## Live test report (developer PC, 2026-12-07)
+
+Synthetic FP&A interview (three questions), 5-minute limit, one candidate on a laptop microphone.
+
+| Run | Result | Fixed after |
+|---|---|---|
+| 1 | Worked end to end. Pauses split one answer into several, so the questions ran out early. | Fragments joined into one answer. |
+| 2 | "Works nicely." An interruption at the start of Q2 let the model write its own question. | Every step except follow-ups is a fixed template. |
+| 3 | Short pauses moved on too early; closed 40 s early; goodbye said twice. | Hold before deciding; close threshold min(45 s, 15 %); one close. |
+| 4 | Warning exactly at T-60; no speech saved after the deadline; agent left 12 s after it. Opening not heard (audio started before the browser could play it). | Agent waits for the browser's ready signal + 1 s; the first sentence can't be interrupted; an interrupted question is re-asked. **Needs a re-run.** |
+
+Latency (run 1, p50): Haiku first token 0.36–0.53 s, Deepgram TTS first audio ~0.20 s, STT ~0.38 s; end of candidate
+speech to interviewer speech ~1.3–2.3 s (most of it is the deliberate hold that stops the interviewer cutting in).
+
+Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`), and a Playwright test
+with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, countdown, refresh and rejoin,
+captions, finalisation and the ops transcript.
+
+## Limitations
+
+- English only; one interviewer voice; no recordings, avatars or audio analytics (deliberately out of scope).
+- Turn-taking is tuned for a quiet room; heavy background noise or speaker echo without headphones can cut answers.
+- A long silent pause (over ~2 s) may still be taken as the end of a short answer; the candidate can keep talking and
+  it is joined to the same answer unless the next question has started.
+- One agent process handles `LIVE_INTERVIEW_MAX_CONCURRENT` calls; scaling beyond a few concurrent calls is untested.
+- Provider outages end the call as a technical failure (no automatic switch to another provider, by design).
+
+## Demo suitability
+
+Suitable for a supervised demo with synthetic data, on a machine that can reach Daily, Deepgram and OpenRouter, using
+headphones. Not suitable for real candidates until the production approvals above are done.

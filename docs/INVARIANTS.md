@@ -34,5 +34,27 @@ Tested in `backend/tests/test_interview_library.py` (test names in brackets).
 10. **Adaptive follow-ups stay inside the version's competencies**, are stored with the session, and never decide an
     outcome (`test_adaptive_followups_are_constrained_and_persisted`).
 
+## Live AI interviews (experimental)
+
+Tested in `backend/tests/test_live_interview_api.py` and `backend/tests/test_live_interviews.py`.
+
+11. **Live is a format of the same interview**, not a separate qualification: same immutable version, attempts, pass
+    reuse and human decision; the written timed format is always available before the call starts
+    (`test_transcript_becomes_answers_evaluation_sees_it_and_a_person_decides_a_reusable_pass`,
+    `test_written_alternative_uses_the_same_version_and_blocks_the_live_call`).
+12. **One private room per attempt, joinable only by its expert**, with a short-lived, room-scoped, non-owner token;
+    rejoining never moves the deadline (`test_room_and_tokens_are_private_rejoin_keeps_the_deadline_and_other_accounts_are_refused`).
+13. **The server deadline ends the call**: speech after it is not saved, the room closes and the attempt is finalised
+    for review (`test_server_deadline_finalises_closes_the_room_and_refuses_rejoin`).
+14. **A technical failure is never a fail**: it is flagged for ops, who can void it with a reason
+    (`test_technical_failure_is_flagged_never_failed_and_ops_can_void_it`).
+15. **Only what was said is scored**: the evaluation gets a speaker-attributed transcript and must not score voice,
+    accent, appearance, eye contact, personality or emotion; no camera frame reaches the agent
+    (`test_live_evaluation_payload_is_speaker_attributed_and_forbids_non_content_scoring`).
+16. **The interviewer model cannot award, decide or move deadlines**: the server-side Director picks every step and only
+    follow-up wording comes from the model (`test_live_interviews.py`).
+17. **Off unless configured**: disabled by default, and missing keys disable it without breaking startup
+    (`test_live_format_is_off_by_default_and_missing_keys_only_disable_it`).
+
 Also keep: an AI-drafted job description cannot be published until a person marks it reviewed, and an AI interview
 draft is only ever a draft (`backend/tests/test_ai_drafts.py`).
