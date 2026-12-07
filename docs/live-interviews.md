@@ -144,7 +144,10 @@ captions, finalisation and the ops transcript.
   if Daily accepted it but the reply was lost, the Daily room may stay open longer than Aptura's deadline, but the
   agent closes the call at Aptura's deadline and deletes the room only while it is running. If the agent has
   stopped, the room closes at its extended Daily expiry, or earlier when a later API read closes it. A provisioning record written before the
-  provider call would close both gaps before production.
+  provider call would close both gaps before production. The reverse case has the same cause: ending or voiding a
+  call deletes the Daily room before Aptura commits, so if that commit fails the attempt still shows as open and a
+  rejoin points at a room Daily has already removed. The candidate sees the call fail to connect, and the attempt is
+  finalised at its deadline or by the next End. Recording the close intent first would fix this too.
 - Admission: new joins take one database lock that is held through Daily room creation, token issue and the
   commit, so slots can't be oversubscribed. A slow Daily call (at most 15 s, the client timeout) delays other
   candidates' joins in that window, never running calls or rejoins to an existing room. That is acceptable for an

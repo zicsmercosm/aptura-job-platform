@@ -142,6 +142,22 @@ def test_an_on_time_turn_is_saved_when_new_speech_starts_before_its_transcript(m
     run(go())
 
 
+def test_a_late_turn_whose_transcript_precedes_its_stop_is_not_saved_with_an_earlier_stop(monkeypatch):
+    async def go():
+        c = Call(monkeypatch, deadline_in=0.3)
+        await c.start()
+        await c.say(LONG)  # an on-time answer: its stop and transcript are paired
+        await asyncio.sleep(0.4)
+        c.p.accepting = False
+        before = [r["text"] for r in c.rec.candidate()]
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # a new turn, after time-up
+        c.messages.append({"role": "user", "content": "One more thing I wanted to add after the time ran out."})
+        await c._context()  # its transcript arrives before its own stop
+        await c.p.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        assert [r["text"] for r in c.rec.candidate()] == before
+    run(go())
+
+
 def test_speech_after_the_deadline_is_not_saved(monkeypatch):
     async def go():
         c = Call(monkeypatch, deadline_in=0.1)
