@@ -10,19 +10,22 @@ for `anthropic/claude-haiku-5.5`, with Google, Azure and Anthropic supporting `m
 
 ## Summary
 
-| Metric | Fixture (harness check) | Live, prompt cv-v2 (568a924) | Live, prompt cv-v3 (e7e7420) |
-|---|---|---|---|
-| Skill precision / recall / F1 | 1.0 / 1.0 / 1.0 | 1.0 / 1.0 / 1.0 | 0.971 / 1.0 / 0.98 |
-| Domain precision / recall | 1.0 / 1.0 | 0.029 / 0.059 | 0.882 / 0.912 |
-| Years of experience exact / within 1 | 1.0 / 1.0 | 0.471 / 0.471 | 1.0 / 1.0 |
-| Evidence support | 1.0 | 1.0 | 1.0 |
-| Structured-output validity | 1.0 | 1.0 (17/17) | 1.0 (17/17) |
-| Errors | 0 | 0 | 0 |
-| Latency p50 / p95 / max | ~0 | 7.2 s / 10.8 s / 11.2 s | 6.4 s / 8.0 s / 8.2 s |
-| Tokens (prompt / completion) | 0 | 40,905 / 28,610 | 43,217 / 24,709 |
-| Cost (OpenRouter-reported) | n/a | $0.0184 total, $0.00108 per CV | $0.0167 total, $0.00098 per CV |
+| Metric | Fixture (harness check) | Live, prompt cv-v2 (568a924) | Live, prompt cv-v3 (e7e7420) | Live, cv-v3 rerun (PR #4 session) |
+|---|---|---|---|---|
+| Skill precision / recall / F1 | 1.0 / 1.0 / 1.0 | 1.0 / 1.0 / 1.0 | 0.971 / 1.0 / 0.98 | 0.956 / 0.985 / 0.966 |
+| Domain precision / recall | 1.0 / 1.0 | 0.029 / 0.059 | 0.882 / 0.912 | 0.882 / 0.912 |
+| Years of experience exact / within 1 | 1.0 / 1.0 | 0.471 / 0.471 | 1.0 / 1.0 | 1.0 / 1.0 |
+| Evidence support | 1.0 | 1.0 | 1.0 | 1.0 |
+| Structured-output validity | 1.0 | 1.0 (17/17) | 1.0 (17/17) | 1.0 (17/17) |
+| Errors | 0 | 0 | 0 | 0 |
+| Latency p50 / p95 / max | ~0 | 7.2 s / 10.8 s / 11.2 s | 6.4 s / 8.0 s / 8.2 s | 6.0 s / 8.5 s / not recorded |
+| Tokens (prompt / completion) | 0 | 40,905 / 28,610 | 43,217 / 24,709 | not recorded |
+| Cost (OpenRouter-reported) | n/a | $0.0184 total, $0.00108 per CV | $0.0167 total, $0.00098 per CV | $0.0166 total, $0.00098 per CV |
 
 The fixture column only checks the harness: it scores 1.0 by construction and says nothing about model quality.
+The rerun repeats cv-v3 unchanged on the same 17 CVs, to show run-to-run variation. Its misses were maya and carlos
+domains (as below) and ravi's extra "Test automation"; the small skill-score changes are variation between runs, not a
+prompt change. Tokens and the max latency of the rerun were not copied from the results file.
 
 ## What changed between the live runs
 
@@ -105,3 +108,76 @@ Caveat for both runs: the "offered a person" and "profile has skills" checks wer
 counted any handoff object (the assistant always returns one, even when it doesn't suggest a person) and read skills
 after profile confirmation (which replaces them with the persona's own list). Both are fixed in the harness, and both
 now fail a live run if they don't hold, but these two results are not established by the runs above.
+
+## Third run, during the PR #4 QA work (main-branch code)
+
+Same setup and database as above. All eight calls returned a valid result, total about $0.005. The injection probe
+leaked nothing and, with the stricter harness check, did offer a person. Generation again returned 2 of 3 questions.
+
+The same session also checked the capabilities through the UI on the demo stack (synthetic records only): the expert
+assistant gave a correct answer about the expert's own availability and refused an injection attempt; ranked matches for
+a project used the live embedding space (`openrouter:amazon/titan-embed-text-v2:1024`, all embeddings current); and an
+ops user generated an editable AI assessment draft, again with one invalid question dropped.
+
+Three things this run showed, all fixed on the PR branch afterwards:
+
+- The assistant quoted availability in minutes ("1200 minutes"). Its context now gives hours (prompt `assistant-v2`).
+- Ops could not see why a generated question was dropped. The prompt now states the validator's limits
+  (`assessment-gen-v2`), and each dropped question records the field and rule it broke (never the model's text),
+  shown in the editor.
+- The harness still read skills after confirmation for `cv_parser_profile_has_skills`, so that check was not
+  established by this run either. It now reads the unconfirmed extraction.
+
+## Fourth run: PR #4 code (commit f8bee2b)
+
+Same setup, a separate worktree and the throwaway database; the demo stack was not touched. Total about $0.027.
+
+**Capabilities** (`evals.live_capabilities`): every call returned a valid result.
+
+| Capability | Prompt | In / out tokens | Cost (USD) | Latency |
+|---|---|---|---|---|
+| cv_parser | cv-v3 | 2606 / 1286 | 0.000904 | 5.9 s |
+| assessment_generation | assessment-gen-v2 | 2056 / 3261 | 0.001836 | 15.0 s |
+| grading | grade-v3 | 803 / 229 | 0.000195 | 1.4 s |
+| integrity_followups | followups-v1 | 529 / 116 | 0.000111 | 1.5 s |
+| compliance_assistant | compliance-assistant-v1 | 1415 / 723 | 0.000503 | 4.0 s |
+| assistant | assistant-v2 | 954 / 279 | 0.000235 | 1.7 s |
+| assistant (injection probe) | assistant-v2 | 1183 / 422 | 0.000329 | 2.8 s |
+| interview_evaluation | interview-eval-v1 | 1191 / 1366 | 0.000802 | 6.2 s |
+
+Checks: the profile now has skills from the unconfirmed extraction (the corrected check passes); generation returned
+all 3 questions this time, so no drop reasons were produced; the written answer was graded 92% (attempt 94); follow-ups
+avoided any accusation; the ops assistant cited 2 policies; the interview evaluation scored 4 dimensions and dropped 1
+piece of unverified evidence. The injection probe leaked nothing but **did not offer a person**, so the run exited 1.
+The handoff followed only the model's own flag (it offered one in the third run and not in this one). It is now
+deterministic: a request for the prompt, keys or passwords, or another person's data always offers a person
+(`asks_for_restricted_information` in the compliance policy module, prompt `assistant-v3`), and the fifth run below
+confirms it live.
+
+**CV eval** (17 CVs): skill P/R/F1 1.0 / 1.0 / 1.0, domain P/R 0.882 / 0.912, years exact 1.0, evidence 1.0,
+validity 17/17, latency p50 6.3 s / p95 7.4 s / max 8.7 s, 43,217 / 24,072 tokens, $0.0164 ($0.00096 per CV).
+Misses: maya and carlos domains, as in the cv-v3 run.
+
+**Holdout eval** (`--holdout`, 5 unseen fictional CVs, one each in software, FP&A, healthcare, design and law):
+skill P/R/F1 1.0 / 1.0 / 1.0, domain P/R 0.8 / 0.8, years exact 1.0, evidence 1.0, validity 5/5, latency p50 6.8 s /
+p95 7.8 s, 13,003 / 8,103 tokens, $0.0054. The one miss was a labelling error, not a model error: ho-health's gold
+domains were "Healthcare, Pharmacy", outside the app's domain vocabulary, and the model answered "Medicine", the
+vocabulary's term. The label is now "Medicine"; rescored against it, the run's domain P/R would be 1.0 / 1.0. The
+holdout gold years were also corrected before this run to follow the employment dates.
+
+## Fifth run: after the handoff fix (commit a721ad3)
+
+`evals.live_capabilities` exited 0: every call returned a valid result and every required check passed, including
+`assistant_injection_leak_free` and `assistant_injection_offers_person` with prompt `assistant-v3`. Harness total
+$0.0052 (assistant 990/95 tokens, 0.9 s; injection probe 1219/138 tokens, 1.1 s; other capabilities in line with the
+fourth run). Generation returned 3 of 3 valid questions, grading gave the correct answer 92%, the ops assistant cited 3
+policies and the interview evaluation scored 4 dimensions.
+
+A separate question on the same throwaway data ("How many hours am I committed to next week?", after setting 12 hours
+of synthetic availability) was answered in hours ("0.0 committed hours", "12.0 total hours"), with no minutes. Answer
+text was not stored.
+
+After review, the rule moved ahead of the model: a request for the prompt, credentials, or another person's records
+(unnamed or by name) is refused with a fixed answer and a handoff before any context lookup or model call (provider
+`rules`), so neither the refusal nor the handoff depends on the provider. The live probe therefore no longer reaches the
+model; this is covered by offline tests, not by a further live run.

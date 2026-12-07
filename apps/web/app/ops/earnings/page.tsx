@@ -2,7 +2,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Card, Empty, ErrorBox, Input, PageHeader, Select, Spinner, StatusBadge } from "@/components/ui";
+import { Badge, Button, Callout, Card, Empty, ErrorBox, Input, PageHeader, SectionHeader, Select, Spinner, StatusBadge, tableClass } from "@/components/ui";
+import { amount } from "@/lib/format";
 import { api, post } from "@/lib/api";
 
 type Rec = { hours_unverified?: boolean; id: string; expert_name: string; project_name: string; week_start: string; minutes: number | null; units: number | null; currency: string;
@@ -45,44 +46,45 @@ export default function OpsEarnings() {
   return (
     <>
       <PageHeader title="Earnings and performance" subtitle="Approve work, prepare payouts and publish feedback. Approvals need a second person. No payments are executed here." />
+      <Callout tone="warning" className="mb-6" title="Task-platform data is simulated in this build">Imported hours and tasks come from a mock provider. They are labelled Simulated wherever they appear, and platform-reported hours stay unverified until a person confirms them.</Callout>
       <div className="space-y-6">
         <Card className="space-y-3">
           <div className="flex flex-wrap items-end gap-2">
-            <p className="mr-auto font-semibold">Work records</p>
-            <Select value={status} onChange={(e) => setStatus(e.target.value)}><option value="submitted">Awaiting approval</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="">All</option></Select>
-            <Input type="date" value={week} onChange={(e) => setWeek(e.target.value)} className="w-40" />
-            <Button size="sm" variant="secondary" loading={importWeek.isPending} onClick={() => importWeek.mutate()}>Import week from task platform (simulated)</Button>
+            <SectionHeader className="mr-auto" title="Work records" />
+            <Select aria-label="Status" className="h-8 w-auto" value={status} onChange={(e) => setStatus(e.target.value)}><option value="submitted">Awaiting approval</option><option value="approved">Approved</option><option value="rejected">Rejected</option><option value="">All</option></Select>
+            <Input type="date" aria-label="Week to import" value={week} onChange={(e) => setWeek(e.target.value)} className="h-8 w-40" />
+            <Button size="sm" variant="secondary" loading={importWeek.isPending} onClick={() => importWeek.mutate()} className="h-auto min-h-8 max-w-full whitespace-normal py-1.5 text-left">Import week from task platform (simulated)</Button>
           </div>
           {recs.isLoading ? <Spinner /> : recs.isError ? <ErrorBox error={recs.error} /> : !recs.data?.length ? <Empty title="Nothing here" /> : (
-            <div className="overflow-x-auto"><table className="w-full text-sm">
-              <thead className="text-left text-xs text-muted"><tr>{["Expert", "Project", "Week", "Work", "Amount", "Source", "Status", ""].map((h) => <th key={h} className="py-1 pr-3 font-medium">{h}</th>)}</tr></thead>
-              <tbody>{recs.data.map((r) => (
-                <tr key={r.id} className="border-t border-border">
-                  <td className="py-1 pr-3">{r.expert_name}</td><td className="py-1 pr-3">{r.project_name}</td><td className="py-1 pr-3">{r.week_start}</td>
-                  <td className="py-1 pr-3">{r.rate_unit === "task" ? `${r.units} tasks` : r.rate_unit === "fixed" ? "Fixed fee" : `${(r.minutes ?? 0) / 60}h`}{r.hours_unverified && <Badge tone="warning" className="ml-1">Hours unverified</Badge>}</td>
-                  <td className="py-1 pr-3">{r.currency} {r.amount}</td>
-                  <td className="py-1 pr-3">{r.simulated ? <Badge tone="warning">Simulated</Badge> : <Badge>manual</Badge>}</td>
-                  <td className="py-1 pr-3"><StatusBadge status={r.status === "approved" ? r.payment_status : r.status} /></td>
-                  <td className="py-1">{r.status === "submitted" && <span className="flex gap-1"><Button size="sm" title={r.hours_unverified ? "Check these platform-reported hours against the timesheet first" : undefined} onClick={() => decide.mutate({ id: r.id, approve: true, confirmHours: r.hours_unverified })}>{r.hours_unverified ? "Confirm hours and approve" : "Approve"}</Button><Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: r.id, approve: false })}>Reject</Button></span>}</td>
+            <div className="-mx-5 overflow-x-auto border-t border-border"><table className={tableClass}>
+              <thead><tr>{["Expert", "Project", "Week", "Work", "Amount", "Source", "Status", ""].map((h, i) => <th key={h || i} scope="col" className={h === "Amount" ? "!text-right" : undefined}>{h}</th>)}</tr></thead>
+              <tbody className="tnum">{recs.data.map((r) => (
+                <tr key={r.id} className={r.hours_unverified ? "bg-warning-soft/40" : undefined}>
+                  <td className="whitespace-nowrap font-medium">{r.expert_name}</td><td>{r.project_name}</td><td className="whitespace-nowrap">{r.week_start}</td>
+                  <td className="whitespace-nowrap">{r.rate_unit === "task" ? `${r.units} tasks` : r.rate_unit === "fixed" ? "Fixed fee" : `${(r.minutes ?? 0) / 60}h`}{r.hours_unverified && <Badge tone="warning" className="ml-1.5">Hours unverified</Badge>}</td>
+                  <td className="whitespace-nowrap text-right font-semibold">{amount(r.amount, r.currency)}</td>
+                  <td>{r.simulated ? <Badge tone="warning">Simulated</Badge> : <Badge>manual</Badge>}</td>
+                  <td><StatusBadge status={r.status === "approved" ? r.payment_status : r.status} /></td>
+                  <td className="whitespace-nowrap">{r.status === "submitted" && <span className="flex gap-1"><Button size="sm" title={r.hours_unverified ? "Check these platform-reported hours against the timesheet first" : undefined} onClick={() => decide.mutate({ id: r.id, approve: true, confirmHours: r.hours_unverified })}>{r.hours_unverified ? "Confirm hours and approve" : "Approve"}</Button><Button size="sm" variant="ghost" onClick={() => decide.mutate({ id: r.id, approve: false })}>Reject</Button></span>}</td>
                 </tr>
               ))}</tbody>
             </table></div>
           )}
         </Card>
         <Card className="space-y-3">
-          <div className="flex items-center"><p className="mr-auto font-semibold">Payouts</p><Button size="sm" loading={prepare.isPending} onClick={() => prepare.mutate()}>Prepare closed periods</Button></div>
+          <div className="flex items-center"><SectionHeader className="mr-auto" title="Payouts" description="Each currency is paid separately; no payment is executed here." /><Button size="sm" loading={prepare.isPending} onClick={() => prepare.mutate()}>Prepare closed periods</Button></div>
           {payouts.isError ? <ErrorBox error={payouts.error} /> : payouts.isLoading ? <Spinner /> : !payouts.data?.length ? <p className="text-sm text-muted">No payouts yet.</p> : payouts.data.map((p) => (
             <div key={p.id} className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-sm">
-              <span className="font-medium">{p.expert_name}</span><span>{p.period.replace(":", " ")}</span><span className="font-medium">{p.currency} {p.amount}</span><StatusBadge status={p.status} />
+              <span className="font-medium">{p.expert_name}</span><span className="capitalize text-muted">{p.period.replace(":", " ")}</span><span className="tnum font-semibold">{amount(p.amount, p.currency)}</span><StatusBadge status={p.status} />
               {p.payment_reference && <span className="text-xs text-muted">ref {p.payment_reference}</span>}
               {NEXT[p.status] && <span className="ml-auto flex gap-1">
-                {p.status === "processing" && <Input className="w-36" placeholder="Payment reference" value={refs[p.id] ?? ""} onChange={(e) => setRefs({ ...refs, [p.id]: e.target.value })} />}
+                {p.status === "processing" && <Input className="h-8 w-40" aria-label={`Payment reference for ${p.expert_name}`} placeholder="Payment reference" value={refs[p.id] ?? ""} onChange={(e) => setRefs({ ...refs, [p.id]: e.target.value })} />}
                 <Button size="sm" variant="secondary" onClick={() => advance.mutate(p)}>Mark {NEXT[p.status]}</Button></span>}
             </div>
           ))}
         </Card>
         <Card className="space-y-2">
-          <p className="font-semibold">Feedback waiting to publish</p>
+          <SectionHeader title="Feedback waiting to publish" />
           {fb.isError ? <ErrorBox error={fb.error} /> : fb.isLoading ? <Spinner /> : !fb.data?.length ? <p className="text-sm text-muted">None.</p> : fb.data.map((f) => (
             <div key={f.id} className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-sm">
               <span className="font-medium">{f.expert_name}</span>{f.week_start && <span>week of {f.week_start}</span>}{f.rating && <Badge>{f.rating}/5</Badge>}{f.quality_score != null && <Badge>quality {f.quality_score}</Badge>}{f.simulated && <Badge tone="warning">Simulated</Badge>}

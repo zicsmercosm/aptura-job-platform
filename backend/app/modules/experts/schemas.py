@@ -1,10 +1,18 @@
 import uuid
 from datetime import datetime
 from decimal import Decimal
+from functools import cache
+from zoneinfo import available_timezones
 
-from pydantic import BaseModel, Field, HttpUrl
+from pydantic import BaseModel, Field, HttpUrl, field_validator
 
 from app.integrations.ai.schemas import Education, Employment
+
+
+@cache
+def _time_zones() -> dict[str, str]:
+    """Lower-case name -> canonical IANA name, so 'europe/london' is stored as 'Europe/London' (as the form does)."""
+    return {z.lower(): z for z in available_timezones()}
 
 
 class EvidencedIn(BaseModel):
@@ -23,12 +31,23 @@ class ProfileIn(BaseModel):
     headline: str | None = Field(None, max_length=200)
     summary: str | None = Field(None, max_length=3000)
     years_experience: int | None = Field(None, ge=0, le=70)
-    hourly_rate_expectation: Decimal | None = Field(None, ge=0, le=10000)
+    hourly_rate_expectation: Decimal | None = Field(None, ge=0, le=10000, decimal_places=2)
     weekly_availability_hours: int | None = Field(None, ge=0, le=80)
     skills: list[EvidencedIn] = Field(default_factory=list, max_length=60)
     domains: list[EvidencedIn] = Field(default_factory=list, max_length=20)
     education: list[Education] = Field(default_factory=list, max_length=20)
     employment: list[Employment] = Field(default_factory=list, max_length=40)
+
+    @field_validator("timezone")
+    @classmethod
+    def _known_time_zone(cls, v: str | None) -> str | None:
+        # The same rule the web form applies, so neither side accepts a profile the other refuses.
+        v = (v or "").strip() or None
+        if v is None:
+            return None
+        if (canonical := _time_zones().get(v.lower())) is None:
+            raise ValueError("use a time zone name such as Europe/London or America/New_York")
+        return canonical
 
 
 class EvidencedOut(BaseModel):

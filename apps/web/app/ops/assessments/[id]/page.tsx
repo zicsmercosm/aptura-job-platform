@@ -1,9 +1,10 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, Upload } from "lucide-react";
+import { AiOriginBadge } from "@/components/ai";
 import { use, useEffect, useState } from "react";
 import { normaliseQ, QuestionEditor, toPayload, type EditQ } from "@/components/question-editor";
-import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, ErrorBox, Field, Input, PageHeader, PageSkeleton, SectionHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
 
 type Pilot = { id: string; expert_name: string; status: string; clarity_rating: number | null; difficulty_rating: number | null; feedback: string | null };
@@ -11,7 +12,7 @@ type Version = {
   id: string; version: number; status: string; question_count: number; passing_score: number; max_attempts: number; validity_days: number;
   time_limit_minutes: number | null; auto_decide: boolean; instructions: string; deliverables: string[];
   policy: { permitted_tools?: string; confidentiality?: string; adjustments?: string }; questions: EditQ[];
-  generation: { source: string; model?: string; prompt_version?: string; dropped_questions?: number } | null;
+  generation: { source: string; model?: string; prompt_version?: string; dropped_questions?: number; dropped_reasons?: string[] } | null;
   reference_files: { id: string; filename: string; size_bytes: number }[]; pilot_reviews: Pilot[];
 };
 type Detail = { id: string; name: string; description: string; kind: string; skill_tags: string[]; versions_full: Version[] };
@@ -45,6 +46,7 @@ function DraftEditor({ v, onSaved, onDirtyChange }: { v: Version; onSaved: () =>
   return (
     <div className="space-y-4">
       <Card className="space-y-3">
+        <SectionHeader as="h2" title="Instructions and rules" description="Everything here is editable until you publish." />
         <Field label="Instructions"><Textarea rows={5} value={form.instructions} onChange={(e) => setForm({ ...form, instructions: e.target.value })} /></Field>
         <Field label="Expected deliverables" hint="One per line"><Textarea rows={3} value={form.deliverables} onChange={(e) => setForm({ ...form, deliverables: e.target.value })} /></Field>
         <div className="grid gap-3 md:grid-cols-4">
@@ -53,15 +55,22 @@ function DraftEditor({ v, onSaved, onDirtyChange }: { v: Version; onSaved: () =>
           <Field label="Valid for (days)"><Input type="number" value={form.validity_days} onChange={(e) => setForm({ ...form, validity_days: Number(e.target.value) })} /></Field>
           <Field label="Time limit (min)"><Input type="number" value={form.time_limit_minutes} onChange={(e) => setForm({ ...form, time_limit_minutes: e.target.value })} /></Field>
         </div>
-        <p className="text-sm font-medium">Candidate rules (acknowledged before starting)</p>
+        <p className="border-t border-border pt-3 text-sm font-medium">Candidate rules (acknowledged before starting)</p>
         <Field label="Permitted tools"><Textarea rows={2} value={form.permitted_tools} onChange={(e) => setForm({ ...form, permitted_tools: e.target.value })} /></Field>
         <Field label="Confidentiality, ownership and permitted use of submitted work"><Textarea rows={2} value={form.confidentiality} onChange={(e) => setForm({ ...form, confidentiality: e.target.value })} /></Field>
         <Field label="Adjustments and support"><Textarea rows={2} value={form.adjustments} onChange={(e) => setForm({ ...form, adjustments: e.target.value })} /></Field>
       </Card>
       <QuestionEditor qs={qs} onChange={setQs} />
       <ErrorBox error={save.error} />
-      <Button loading={save.isPending} onClick={() => save.mutate(snapshot)}>Save draft</Button>
-      {save.isSuccess && <span className="ml-3 text-sm text-success">Saved</span>}
+      <div className="sticky bottom-0 z-10 -mx-1 flex flex-wrap items-center gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
+        <Button loading={save.isPending} onClick={() => save.mutate(snapshot)}>Save draft</Button>
+        <span className="text-sm" role="status" aria-live="polite">
+          {save.isPending ? <span className="text-muted">Saving…</span>
+            : dirty ? <span className="text-warning">Unsaved changes</span>
+            : save.isSuccess ? <span className="inline-flex items-center gap-1 text-success"><CheckCircle2 className="size-4" aria-hidden />Saved</span>
+            : <span className="text-muted">No changes</span>}
+        </span>
+      </div>
     </div>
   );
 }
@@ -89,7 +98,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
     }),
     onSuccess: () => { setVIdx(null); refresh(); },
   });
-  if (isLoading) return <Spinner />;
+  if (isLoading) return <PageSkeleton label="Loading assessment" rows={2} />;
   if (!data || !v) return <ErrorBox error={error} />;
   const draft = v.status === "draft";
   return (
@@ -103,12 +112,21 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
             : !data.versions_full.some((x) => x.status === "draft") && <Button variant="secondary" loading={newDraft.isPending} onClick={() => newDraft.mutate()}>New draft version</Button>}
         </div>} />
       <ErrorBox error={publish.error ?? newDraft.error} />
-      <div className="mb-4 flex flex-wrap gap-2">
+      <div className="mb-4 flex flex-wrap items-center gap-2">
         <StatusBadge status={v.status} />
-        {v.generation && <Badge tone={v.generation.source === "ai" ? "info" : "warning"}>{v.generation.source === "ai" ? `AI draft · ${v.generation.model} · ${v.generation.prompt_version}` : "Template draft (no AI configured)"}</Badge>}
+        {v.generation && <AiOriginBadge origin={v.generation.source} model={v.generation.model} promptVersion={v.generation.prompt_version}
+          label={v.generation.source === "ai" ? "AI draft" : "Template draft (no AI configured)"} />}
         {!!v.generation?.dropped_questions && <Badge tone="warning">{v.generation.dropped_questions} invalid AI question(s) dropped</Badge>}
         {data.skill_tags.map((t) => <Badge key={t}>{t}</Badge>)}
       </div>
+      {draft && v.generation && (
+        <Callout tone={v.generation.source === "ai" ? "info" : "warning"} className="mb-4" title={v.generation.source === "ai" ? "AI-generated draft: review before publishing" : "Template draft: no AI provider was configured"}>
+          {v.generation.source === "ai"
+            ? <>Check every question, answer key and rubric below and edit anything that is wrong. Nothing is shown to candidates until you approve and publish.{v.generation.dropped_questions ? ` ${v.generation.dropped_questions} generated question(s) failed validation and were dropped; add replacements if you need them.` : ""}
+              {!!v.generation.dropped_reasons?.length && <span className="mt-1 block text-xs">Why: {v.generation.dropped_reasons.join("; ")}</span>}</>
+            : <>This draft was filled from a template so the flow can be demonstrated offline. Replace the questions before publishing.</>}
+        </Callout>
+      )}
       {draft ? <DraftEditor key={v.id} v={v} onSaved={refresh} onDirtyChange={setEditorDirty} /> : (
         <Card className="space-y-3 text-sm">
           <p className="whitespace-pre-wrap">{v.instructions}</p>
@@ -119,7 +137,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
       )}
       <div className="mt-6 grid gap-4 md:grid-cols-2">
         <Card className="space-y-2">
-          <h2 className="font-semibold">Reference documents</h2>
+          <SectionHeader as="h2" title="Reference documents" />
           {v.reference_files.length === 0 ? <p className="text-sm text-muted">None.</p> : (
             <ul className="text-sm">{v.reference_files.map((f) => <li key={f.id}><a className="text-primary underline" href={`/api/v1/assessment-files/${f.id}/download`}>{f.filename}</a> <span className="text-muted">({Math.round(f.size_bytes / 1024)} KB)</span></li>)}</ul>
           )}
@@ -127,7 +145,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
           <ErrorBox error={upload.error} />
         </Card>
         <Card className="space-y-2">
-          <h2 className="font-semibold">Pilot feedback</h2>
+          <SectionHeader as="h2" title="Pilot feedback" />
           <p className="text-xs text-muted">Selected domain experts review this draft (including answer keys) and can&apos;t take this version afterwards.</p>
           {v.pilot_reviews.map((p) => (
             <div key={p.id} className="rounded-lg border border-border p-2 text-sm">

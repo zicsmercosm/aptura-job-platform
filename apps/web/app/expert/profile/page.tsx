@@ -4,8 +4,9 @@ import { FileUp, Plus, RefreshCw, Sparkles, Trash2 } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
-import { api, post, put } from "@/lib/api";
+import Link from "next/link";
+import { Badge, Button, Callout, Card, ErrorBox, Field, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { api, ApiError, post, put } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 import { useProfile } from "@/lib/expert-queries";
 import type { Evidenced, Profile } from "@/lib/types";
@@ -27,6 +28,76 @@ function fromProfile(p: Profile, useExtraction: boolean): Form {
     skills: useExtraction && x.skills?.length ? x.skills : p.skills, domains: useExtraction && x.domains?.length ? x.domains : p.domains,
     employment: useExtraction && x.employment?.length ? x.employment : p.employment, education: useExtraction && x.education?.length ? x.education : p.education,
   };
+}
+
+type FieldKey = "full_name" | "phone" | "country" | "timezone" | "linkedin_url" | "headline" | "summary" | "years_experience" | "hourly_rate_expectation" | "weekly_availability_hours";
+type Errors = Partial<Record<FieldKey, string>>;
+// Input ids, in the order they appear on the page, so the first error gets focus.
+const FIELD_IDS: [FieldKey, string][] = [
+  ["full_name", "full_name"], ["phone", "phone"], ["country", "country"], ["timezone", "tz"], ["linkedin_url", "li"],
+  ["hourly_rate_expectation", "rate"], ["weekly_availability_hours", "hours"], ["headline", "headline"], ["years_experience", "years"], ["summary", "summary"],
+];
+const FIELD_LABELS: Record<FieldKey, string> = {
+  full_name: "Full name", phone: "Phone", country: "Country", timezone: "Time zone", linkedin_url: "LinkedIn URL", headline: "Headline",
+  summary: "Summary", years_experience: "Years of experience", hourly_rate_expectation: "Hourly rate", weekly_availability_hours: "Hours / week",
+};
+
+function validTimeZone(tz: string) {
+  try { new Intl.DateTimeFormat("en-GB", { timeZone: tz }); return true; } catch { return false; }
+}
+
+/** The same limits the API enforces (ProfileIn), checked before sending so every problem is shown next to its field. */
+function validateProfile(f: Form): Errors {
+  const e: Errors = {};
+  const whole = (v: string, max: number, label: string) => {
+    if (!v.trim()) return undefined;
+    const n = Number(v);
+    if (!Number.isFinite(n)) return `Enter ${label} as a number.`;
+    if (!Number.isInteger(n)) return `Enter ${label} as a whole number.`;
+    if (n < 0 || n > max) return `Enter ${label} between 0 and ${max}.`;
+    return undefined;
+  };
+  if (f.full_name.trim().length < 2) e.full_name = "Enter your full name (at least 2 characters).";
+  if (f.phone.length > 40) e.phone = "Use at most 40 characters.";
+  if (f.country.length > 80) e.country = "Use at most 80 characters.";
+  if (f.timezone.trim() && !validTimeZone(f.timezone.trim())) e.timezone = "Use a time zone name such as Europe/London or America/New_York.";
+  if (f.linkedin_url.trim() && !/^https?:\/\/[^\s.]+\.[^\s]+$/i.test(f.linkedin_url.trim())) e.linkedin_url = "Enter a full link starting with https://";
+  if (f.headline.length > 200) e.headline = "Use at most 200 characters.";
+  if (f.summary.length > 3000) e.summary = "Use at most 3,000 characters.";
+  const years = whole(f.years_experience, 70, "years"); if (years) e.years_experience = years;
+  const hours = whole(f.weekly_availability_hours, 80, "hours"); if (hours) e.weekly_availability_hours = hours;
+  if (f.hourly_rate_expectation.trim()) {
+    // The parsed amount is checked (any number syntax the input accepts, e.g. 1e2), against the API's cents rule.
+    const n = Number(f.hourly_rate_expectation.trim());
+    if (!Number.isFinite(n) || n < 0 || Math.abs(n * 100 - Math.round(n * 100)) > 1e-6)
+      e.hourly_rate_expectation = "Enter an amount such as 45 or 45.50 (up to 2 decimal places).";
+    else if (n > 10000) e.hourly_rate_expectation = "Enter a rate of 10,000 or less.";
+  }
+  return e;
+}
+
+const NUMBER_FIELDS: [FieldKey, string, string][] = [
+  ["hourly_rate_expectation", "rate", "Enter an amount such as 45 or 45.50."],
+  ["weekly_availability_hours", "hours", "Enter hours as a whole number."],
+  ["years_experience", "years", "Enter years as a whole number."],
+];
+
+/** Number inputs whose text the browser could not parse (validity.badInput): their value reads as empty. */
+function unparsedNumbers(): Errors {
+  const e: Errors = {};
+  for (const [k, id, msg] of NUMBER_FIELDS) {
+    const el = document.getElementById(id) as HTMLInputElement | null;
+    if (el?.validity.badInput) e[k] = msg;
+  }
+  return e;
+}
+
+/** Maps the API's "field: message" validation error to the field it names, when it is one of the form's fields. */
+function serverFieldError(error: unknown): Errors {
+  if (!(error instanceof ApiError) || error.code !== "validation_error") return {};
+  const m = /^([a-z_]+)(?:\.[^:]*)?: (.+)$/.exec(error.message);
+  if (!m || !(m[1] in FIELD_LABELS)) return {};
+  return { [m[1] as FieldKey]: m[2] };
 }
 
 function EvidenceList({ label, items, onChange, placeholder }: { label: string; items: Evidenced[]; onChange: (v: Evidenced[]) => void; placeholder: string }) {
@@ -54,13 +125,17 @@ function ProfileEditor() {
   const next = useSearchParams().get("next");
   const [form, setForm] = useState<Form | null>(null);
   const [loadedExtraction, setLoadedExtraction] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Errors>({});
+  const [justConfirmed, setJustConfirmed] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Bumped on every change to the form, so a save that finishes after further edits does not claim they are confirmed.
+  const revision = useRef(0);
 
   useEffect(() => {
     if (!p) return;
     const ex = p.extraction?.created_at ?? null;
     if (!form) { setForm(fromProfile(p, !p.profile_confirmed_at)); setLoadedExtraction(ex); }
-    else if (!p.profile_confirmed_at && ex && ex !== loadedExtraction) { setForm(fromProfile(p, true)); setLoadedExtraction(ex); toast.success("We've pre-filled your profile from your CV. Please check it."); }
+    else if (!p.profile_confirmed_at && ex && ex !== loadedExtraction) { revision.current += 1; setForm(fromProfile(p, true)); setLoadedExtraction(ex); toast.success("We've pre-filled your profile from your CV. Please check it."); }
   }, [p]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const upload = useMutation({
@@ -69,7 +144,7 @@ function ProfileEditor() {
   });
   const retry = useMutation({ mutationFn: (id: string) => post(`/me/documents/${id}/retry`), onSuccess: () => qc.invalidateQueries({ queryKey: ["profile"] }) });
   const save = useMutation({
-    mutationFn: (f: Form) => put<Profile>("/me/profile", {
+    mutationFn: ({ f }: { f: Form; rev: number }) => put<Profile>("/me/profile", {
       ...f,
       linkedin_url: f.linkedin_url || null, phone: f.phone || null, country: f.country || null, timezone: f.timezone || null,
       headline: f.headline || null, summary: f.summary || null,
@@ -79,15 +154,49 @@ function ProfileEditor() {
       skills: f.skills.filter((s) => s.name.trim()).map((s) => ({ name: s.name, evidence: s.evidence || null })),
       domains: f.domains.filter((s) => s.name.trim()).map((s) => ({ name: s.name, evidence: s.evidence || null })),
     }),
-    onSuccess: () => {
+    onSuccess: (saved, { rev }) => {
+      // Show the confirmed state from the API's own answer, then refresh everything that depends on the profile.
+      qc.setQueryData(["profile"], saved);
       qc.invalidateQueries();
-      toast.success("Profile saved and confirmed");
+      setErrors({});
+      // Only when the form still holds what was sent: later edits are not confirmed yet.
+      const unchanged = rev === revision.current;
+      setJustConfirmed(unchanged);
+      toast.success(unchanged ? "Profile saved and confirmed" : "Profile saved. You have changed it since; confirm again to save those changes.");
       if (next?.startsWith("/")) router.push(next);
+    },
+    onError: (err) => {
+      const fe = serverFieldError(err);
+      setErrors(fe);
+      focusFirst(fe);
     },
   });
 
+  function focusFirst(e: Errors) {
+    const first = FIELD_IDS.find(([k]) => e[k]);
+    if (first) document.getElementById(first[1])?.focus();
+  }
+
   if (isLoading || !p || !form) return <Spinner />;
-  const set = (patch: Partial<Form>) => setForm({ ...form, ...patch });
+  const replaceForm = (f: Form) => { revision.current += 1; setForm(f); if (justConfirmed) setJustConfirmed(false); };
+  const set = (patch: Partial<Form>) => {
+    revision.current += 1;
+    setForm({ ...form, ...patch });
+    // Clear an error as soon as its field is edited; the rest stay until the next attempt.
+    const touched = Object.keys(patch).filter((k) => k in errors);
+    if (touched.length) setErrors(Object.fromEntries(Object.entries(errors).filter(([k]) => !touched.includes(k))));
+    if (justConfirmed) setJustConfirmed(false);
+  };
+  const submit = () => {
+    // A number field holding text the browser cannot parse reports "" to the page; without this check the save would
+    // silently clear the stored value.
+    const e: Errors = { ...unparsedNumbers(), ...validateProfile(form) };
+    setErrors(e);
+    if (Object.keys(e).length) { focusFirst(e); return; }
+    save.mutate({ f: form, rev: revision.current });
+  };
+  const errorList = FIELD_IDS.filter(([k]) => errors[k]);
+  const serverHandled = Object.keys(serverFieldError(save.error)).length > 0;
   const processing = p.cv && ["queued", "processing"].includes(p.cv.processing_status);
 
   return (
@@ -117,34 +226,34 @@ function ProfileEditor() {
         {p.extraction && (
           <div className="mt-3 flex flex-wrap items-center gap-2 rounded-lg bg-surface-2 px-3 py-2 text-xs">
             <Sparkles className="size-4 text-primary" /> {p.extraction.source_label}
-            {p.profile_confirmed_at && <Button size="sm" variant="ghost" onClick={() => setForm(fromProfile(p, true))}>Use extracted data</Button>}
+            {p.profile_confirmed_at && <Button size="sm" variant="ghost" onClick={() => replaceForm(fromProfile(p, true))}>Use extracted data</Button>}
           </div>
         )}
         <ErrorBox error={upload.error} />
       </Card>
 
-      <form className="space-y-6" onSubmit={(e) => { e.preventDefault(); save.mutate(form); }}>
+      <form className="space-y-6" noValidate onSubmit={(e) => { e.preventDefault(); submit(); }}>
         <Card className="space-y-4">
           <h2 className="font-semibold">Personal details</h2>
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Full name" htmlFor="full_name"><Input id="full_name" required value={form.full_name} onChange={(e) => set({ full_name: e.target.value })} /></Field>
-            <Field label="Phone" htmlFor="phone"><Input id="phone" value={form.phone} onChange={(e) => set({ phone: e.target.value })} /></Field>
-            <Field label="Country" htmlFor="country"><Input id="country" value={form.country} onChange={(e) => set({ country: e.target.value })} /></Field>
-            <Field label="Time zone" htmlFor="tz"><Input id="tz" placeholder="e.g. Europe/London" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })} /></Field>
-            <Field label="LinkedIn URL" htmlFor="li"><Input id="li" type="url" value={form.linkedin_url} onChange={(e) => set({ linkedin_url: e.target.value })} /></Field>
+            <Field label="Full name" htmlFor="full_name" error={errors.full_name}><Input id="full_name" required value={form.full_name} onChange={(e) => set({ full_name: e.target.value })} /></Field>
+            <Field label="Phone" htmlFor="phone" error={errors.phone}><Input id="phone" value={form.phone} onChange={(e) => set({ phone: e.target.value })} /></Field>
+            <Field label="Country" htmlFor="country" error={errors.country}><Input id="country" value={form.country} onChange={(e) => set({ country: e.target.value })} /></Field>
+            <Field label="Time zone" htmlFor="tz" error={errors.timezone}><Input id="tz" placeholder="e.g. Europe/London" value={form.timezone} onChange={(e) => set({ timezone: e.target.value })} /></Field>
+            <Field label="LinkedIn URL" htmlFor="li" error={errors.linkedin_url}><Input id="li" type="url" value={form.linkedin_url} onChange={(e) => set({ linkedin_url: e.target.value })} /></Field>
             <div className="grid grid-cols-2 gap-3">
-              <Field label="Hourly rate (USD)" htmlFor="rate"><Input id="rate" type="number" min={0} value={form.hourly_rate_expectation} onChange={(e) => set({ hourly_rate_expectation: e.target.value })} /></Field>
-              <Field label="Hours / week" htmlFor="hours"><Input id="hours" type="number" min={0} max={80} value={form.weekly_availability_hours} onChange={(e) => set({ weekly_availability_hours: e.target.value })} /></Field>
+              <Field label="Hourly rate (USD)" htmlFor="rate" error={errors.hourly_rate_expectation}><Input id="rate" type="number" inputMode="decimal" min={0} max={10000} step="0.01" value={form.hourly_rate_expectation} onChange={(e) => set({ hourly_rate_expectation: e.target.value })} /></Field>
+              <Field label="Hours / week" htmlFor="hours" error={errors.weekly_availability_hours}><Input id="hours" type="number" inputMode="numeric" min={0} max={80} step={1} value={form.weekly_availability_hours} onChange={(e) => set({ weekly_availability_hours: e.target.value })} /></Field>
             </div>
           </div>
         </Card>
         <Card className="space-y-4">
           <h2 className="font-semibold">Professional profile</h2>
           <div className="grid gap-4 sm:grid-cols-[1fr_160px]">
-            <Field label="Headline" htmlFor="headline"><Input id="headline" placeholder="e.g. Clinical pharmacist" value={form.headline} onChange={(e) => set({ headline: e.target.value })} /></Field>
-            <Field label="Years of experience" htmlFor="years"><Input id="years" type="number" min={0} max={70} value={form.years_experience} onChange={(e) => set({ years_experience: e.target.value })} /></Field>
+            <Field label="Headline" htmlFor="headline" error={errors.headline}><Input id="headline" placeholder="e.g. Clinical pharmacist" value={form.headline} onChange={(e) => set({ headline: e.target.value })} /></Field>
+            <Field label="Years of experience" htmlFor="years" error={errors.years_experience}><Input id="years" type="number" inputMode="numeric" min={0} max={70} step={1} value={form.years_experience} onChange={(e) => set({ years_experience: e.target.value })} /></Field>
           </div>
-          <Field label="Summary" htmlFor="summary"><Textarea id="summary" rows={3} value={form.summary} onChange={(e) => set({ summary: e.target.value })} /></Field>
+          <Field label="Summary" htmlFor="summary" error={errors.summary}><Textarea id="summary" rows={3} value={form.summary} onChange={(e) => set({ summary: e.target.value })} /></Field>
           <EvidenceList label="Skills" items={form.skills} onChange={(skills) => set({ skills })} placeholder="e.g. Python" />
           <EvidenceList label="Domains" items={form.domains} onChange={(domains) => set({ domains })} placeholder="e.g. Medicine" />
           {form.employment.length > 0 && (
@@ -167,8 +276,23 @@ function ProfileEditor() {
             </div>
           )}
         </Card>
-        <ErrorBox error={save.error} />
-        <div className="flex justify-end gap-2">
+        {errorList.length > 0 && (
+          <Callout tone="danger" role="alert" title={errorList.length === 1 ? "Check 1 field before confirming" : `Check ${errorList.length} fields before confirming`}>
+            <ul className="mt-1 list-disc space-y-0.5 pl-5">
+              {errorList.map(([k, id]) => <li key={k}><a className="underline" href={`#${id}`} onClick={(ev) => { ev.preventDefault(); document.getElementById(id)?.focus(); }}>{FIELD_LABELS[k]}</a>: {errors[k]}</li>)}
+            </ul>
+            <p className="mt-1.5 text-xs">Nothing was saved yet. Everything you entered is still here.</p>
+          </Callout>
+        )}
+        {!serverHandled && <ErrorBox error={save.error} />}
+        {justConfirmed && !save.isPending && (
+          <Callout tone="success" role="status" title="Profile confirmed" action={<Link className="text-sm font-medium text-primary underline" href="/expert/jobs">Find work</Link>}>
+            Saved as version {p.profile_version}. You can now apply for work.
+          </Callout>
+        )}
+        <div className="flex items-center justify-end gap-3">
+          {processing && <p className="text-xs text-muted">You can confirm once your CV has been read.</p>}
+          {save.isPending && <p role="status" className="text-xs text-muted">Saving your profile…</p>}
           <Button type="submit" loading={save.isPending} disabled={!!processing}>{p.profile_confirmed_at ? "Save changes" : "Confirm profile"}</Button>
         </div>
       </form>

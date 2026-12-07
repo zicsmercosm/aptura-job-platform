@@ -2,7 +2,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Card, ErrorBox, Select, StatusBadge, Textarea } from "@/components/ui";
+import { Info, Sparkles } from "lucide-react";
+import { AiWorking } from "@/components/ai";
+import { Badge, Button, Callout, Card, ErrorBox, SectionHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 
@@ -22,9 +24,10 @@ function SignalRow({ s, refresh }: { s: Signal; refresh: () => void }) {
   const closed = s.status === "dismissed";
   const confirmed = s.status === "confirmed_violation";
   return (
-    <div className="space-y-2 rounded-lg border border-border p-3 text-sm">
+    <div className={`space-y-2 rounded-lg border p-3 text-sm ${confirmed ? "border-danger-border" : "border-border"}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-medium">{s.kind_label}</span><StatusBadge status={s.status} />
+        {!confirmed && s.status !== "dismissed" && <Badge tone="info"><Info className="size-3" aria-hidden />Signal, not a finding</Badge>}
         <Badge>{s.source}</Badge>{s.details?.simulated === true && <Badge tone="warning">Simulated</Badge>}
         <span className="text-xs text-muted">{dateTime(s.created_at)}</span>
       </div>
@@ -32,8 +35,8 @@ function SignalRow({ s, refresh }: { s: Signal; refresh: () => void }) {
       {s.kind !== "follow_up" && Object.keys(s.details ?? {}).length > 0 && (
         <details><summary className="cursor-pointer text-xs text-muted">Evidence (ops only)</summary><pre className="mt-1 overflow-x-auto text-xs">{JSON.stringify(s.details, null, 2)}</pre></details>
       )}
-      {s.expert_response && <p className="rounded bg-surface-2 p-2"><span className="font-medium">Expert: </span>{s.expert_response}</p>}
-      {s.decision_reason && <p><span className="font-medium">Decision: </span>{s.decision_reason}</p>}
+      {s.expert_response && <p className="rounded-md border-l-2 border-info-border bg-surface-2 p-2"><span className="font-medium">Expert&apos;s response: </span>{s.expert_response}</p>}
+      {s.decision_reason && <p className="rounded-md bg-surface-2 p-2"><span className="font-medium">Reviewer decision: </span>{s.decision_reason}</p>}
       {s.status === "open" && <Button size="sm" variant="secondary" loading={share.isPending} onClick={() => share.mutate()}>Share with expert</Button>}
       {!closed && (
         <div className="flex flex-wrap items-end gap-2">
@@ -71,11 +74,8 @@ export function IntegrityPanel({ subjectType, subjectId }: { subjectType: "attem
   const d = q.data?.detector;
   return (
     <Card className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="font-semibold">Integrity review</h2>
-        {d && <Badge tone={d.status === "not_checked" ? "neutral" : "warning"}>AI-content detector: {d.status === "not_checked" ? "not checked" : d.provider}{d.simulated ? " (simulated)" : ""}</Badge>}
-      </div>
-      <p className="text-xs text-muted">Signals are prompts for review, never proof. Nothing here changes a score, status or ranking; there is no combined score. Confirm a violation only after the expert has seen the finding.</p>
+      <SectionHeader title="Integrity review" action={d && <Badge tone={d.status === "not_checked" ? "neutral" : "warning"}>AI-content detector: {d.status === "not_checked" ? "not checked" : d.provider}{d.simulated ? " (simulated)" : ""}</Badge>} />
+      <Callout tone="neutral">Signals are prompts for review, never proof. Nothing here changes a score, status or ranking; there is no combined score. Confirm a violation only after the expert has seen the finding.</Callout>
       <ErrorBox error={q.error} />
       {(q.data?.signals ?? []).length === 0 ? <p className="text-sm text-muted">No signals.</p> : q.data!.signals.map((s) => <SignalRow key={s.id} s={s} refresh={refresh} />)}
       <div className="grid gap-3 md:grid-cols-2">
@@ -86,10 +86,11 @@ export function IntegrityPanel({ subjectType, subjectId }: { subjectType: "attem
         <div className="space-y-2">
           <Textarea rows={3} aria-label="Follow-up questions" placeholder="Follow-up questions for the expert, one per line" disabled={suggest.isPending || send.isPending} value={questions} onChange={(e) => { setQuestions(e.target.value); }} />
           <div className="flex gap-2">
-            <Button size="sm" variant="secondary" loading={suggest.isPending} disabled={send.isPending} onClick={() => suggest.mutate()}>Suggest questions (AI)</Button>
+            <Button size="sm" variant="secondary" loading={suggest.isPending} disabled={send.isPending} onClick={() => suggest.mutate()}><Sparkles className="size-4" aria-hidden />Suggest questions (AI)</Button>
             <Button size="sm" disabled={!questions.trim()} loading={send.isPending} onClick={() => send.mutate()}>Send to expert</Button>
           </div>
-          {aiSuggested && <p className="text-xs text-muted">AI-suggested: edit before sending.</p>}
+          <AiWorking running={suggest.isPending} title="Drafting follow-up questions" detail="Professional verification questions based on this submission. You edit and send them." />
+          {aiSuggested && <Badge tone="info"><Sparkles className="size-3" aria-hidden />AI-suggested: edit before sending</Badge>}
         </div>
       </div>
       <ErrorBox error={addNote.error || suggest.error || send.error} />

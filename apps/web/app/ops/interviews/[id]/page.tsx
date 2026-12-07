@@ -2,7 +2,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { use, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Sparkles } from "lucide-react";
+import { AiOriginBadge, AiWorking, HumanDecisionBadge } from "@/components/ai";
+import { Badge, Button, Callout, Card, ErrorBox, Field, Input, PageHeader, PageSkeleton, SectionHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 
 type Dim = { dimension: string; score: number | null; evidence: string[]; rationale: string };
@@ -24,38 +26,41 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
     mutationFn: () => post<S>(`/ops/interviews/${id}/decide`, { outcome, reason, scores: Object.fromEntries(Object.entries(scores).filter(([, v]) => v).map(([k, v]) => [k, Number(v)])) }),
     onSuccess: (v) => { set(v); toast.success("Decision recorded"); }, onError: (e) => toast.error((e as Error).message),
   });
-  if (q.isLoading) return <Spinner />;
+  if (q.isLoading) return <PageSkeleton label="Loading interview" rows={2} />;
   if (q.error || !q.data) return <ErrorBox error={q.error} />;
   const s = q.data;
   const ev = s.evaluation;
   return (
     <>
-      <PageHeader title={`${s.expert_name}: ${s.template}`} subtitle={<StatusBadge status={s.status} />} />
+      <PageHeader title={`${s.expert_name}: ${s.template}`} subtitle={<span className="flex flex-wrap items-center gap-2"><StatusBadge status={s.status} /><HumanDecisionBadge decided={s.status === "decided"} /></span>} />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-4">
           {s.questions.map((qq, i) => {
             const a = s.answers[qq.id] ?? {};
             return (
               <Card key={qq.id} className="space-y-2">
-                <p className="font-medium">Q{i + 1}. {qq.prompt}</p>
+                <p className="font-medium"><span className="tnum text-muted">Q{i + 1}.</span> {qq.prompt}</p>
                 {qq.guidance && <p className="text-xs text-muted">Reviewer guidance: {qq.guidance}</p>}
                 {s.audio.filter((x) => x.question_id === qq.id).map((x) => <audio key={x.id} controls className="w-full" src={`/api/v1/interview-audio/${x.id}/download`} />)}
-                {a.text ? <p className={`whitespace-pre-wrap rounded-lg p-3 text-sm ${a.transcript_source === "simulated" ? "bg-warning-soft" : "bg-surface-2"}`}>{a.text} {a.transcript_source === "simulated" && <Badge tone="warning">Simulated transcript, not scored</Badge>}</p> : <p className="text-sm text-muted">No written answer</p>}
+                {a.text ? <div className={`whitespace-pre-wrap rounded-lg p-3 text-sm leading-relaxed ${a.transcript_source === "simulated" ? "border border-warning-border bg-warning-soft" : "bg-surface-2"}`}>{a.transcript_source === "simulated" && <p className="mb-1.5"><Badge tone="warning">Simulated transcript, not scored</Badge></p>}{a.text}</div> : <p className="text-sm text-muted">No written answer</p>}
               </Card>
             );
           })}
         </div>
         <div className="space-y-4">
           <Card className="space-y-2">
-            <div className="flex items-center justify-between"><p className="font-semibold">AI suggestion</p>
-              {["submitted", "evaluated"].includes(s.status) && <Button size="sm" variant="secondary" loading={evaluate.isPending} onClick={() => evaluate.mutate()}>{ev ? "Re-run" : "Evaluate"}</Button>}</div>
-            {!ev ? <p className="text-sm text-muted">Not evaluated yet. Optional: you can decide without it.</p> : (
+            <SectionHeader title="AI suggestion" description="Advisory only; your decision is recorded separately."
+              action={["submitted", "evaluated"].includes(s.status) && <Button size="sm" variant="secondary" loading={evaluate.isPending} onClick={() => evaluate.mutate()}><Sparkles aria-hidden />{ev ? "Re-run" : "Evaluate"}</Button>} />
+            <AiWorking running={evaluate.isPending} title="Evaluating written answers" detail="Scoring each dimension separately; every quote must appear in the answers." />
+            {evaluate.isPending ? null : !ev ? <p className="text-sm text-muted">Not evaluated yet. Optional: you can decide without it.</p> : (
               <>
-                <Badge tone={ev.source === "ai" ? "info" : "neutral"}>{ev.source === "ai" ? `AI (${ev.model})` : ev.source === "fixture" ? "Fixture: no scores" : "Nothing to score"}</Badge>
-                {ev.dimensions.map((d) => (
-                  <div key={d.dimension} className="text-sm"><p><span className="font-medium">{d.dimension.replaceAll("_", " ")}</span>: {d.score ?? "–"}/5</p>
-                    {d.evidence.map((x) => <p key={x} className="text-xs italic">“{x}”</p>)}{d.rationale && <p className="text-xs text-muted">{d.rationale}</p>}</div>
-                ))}
+                <AiOriginBadge origin={ev.source === "ai" ? "ai" : "fixture"} model={ev.model} label={ev.source === "ai" ? undefined : ev.source === "fixture" ? "Fixture: no scores" : "Nothing to score"} />
+                <ul className="space-y-3">{ev.dimensions.map((d) => (
+                  <li key={d.dimension} className="text-sm">
+                    <div className="flex items-center justify-between gap-2"><span className="font-medium capitalize">{d.dimension.replaceAll("_", " ")}</span>
+                      <span className="flex items-center gap-1.5" aria-label={`${d.score ?? "no"} of 5`}>{[1, 2, 3, 4, 5].map((n) => <span key={n} aria-hidden className={`h-1.5 w-3 rounded-full ${d.score != null && n <= d.score ? "bg-info" : "bg-surface-3"}`} />)}<span className="tnum ml-1 text-xs font-semibold">{d.score ?? "–"}/5</span></span></div>
+                    {d.evidence.map((x) => <blockquote key={x} className="mt-1 border-l-2 border-info-border pl-2 text-xs">“{x}”</blockquote>)}{d.rationale && <p className="mt-1 text-xs text-muted">{d.rationale}</p>}</li>
+                ))}</ul>
                 {ev.summary && <p className="text-sm">{ev.summary}</p>}
                 {!!ev.unscored_questions.length && <p className="text-xs text-muted">Not scored: {ev.unscored_questions.join(", ")} (recordings or no text)</p>}
                 {!!ev.dropped_unverified_evidence && <p className="text-xs text-warning">{ev.dropped_unverified_evidence} quote(s) dropped: not found in the answers.</p>}
@@ -64,8 +69,8 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
             )}
           </Card>
           <Card className="space-y-2">
-            <p className="font-semibold">Your decision</p>
-            {s.status === "decided" ? <p className="text-sm"><StatusBadge status={s.outcome ?? ""} /> {s.feedback}</p> : ["submitted", "evaluated"].includes(s.status) ? (
+            <SectionHeader title="Your decision" />
+            {s.status === "decided" ? <Callout tone="success" title={<span className="flex items-center gap-2">Decision recorded <StatusBadge status={s.outcome ?? ""} /></span>}>{s.feedback}</Callout> : ["submitted", "evaluated"].includes(s.status) ? (
               <>
                 {Object.entries(s.dimensions).map(([k, help]) => <Field key={k} label={k.replaceAll("_", " ")} htmlFor={k} hint={help}><Input id={k} type="number" min={1} max={5} value={scores[k] ?? ""} onChange={(e) => setScores({ ...scores, [k]: e.target.value })} /></Field>)}
                 <Field label="Outcome" htmlFor="o"><Select id="o" value={outcome} onChange={(e) => setOutcome(e.target.value)}><option value="passed">Passed</option><option value="follow_up">Follow-up needed</option><option value="failed">Not progressing</option></Select></Field>

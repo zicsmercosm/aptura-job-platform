@@ -1,9 +1,9 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertTriangle, CalendarClock, RefreshCw } from "lucide-react";
+import { AlertTriangle, CalendarClock, Clock, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
-import { Badge, Button, Card, Input, LinkButton } from "@/components/ui";
+import { Badge, Button, Callout, Card, Field, Input, LinkButton, SectionHeader } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
 
 export type Commitment = { project_id: string; project_name: string; recurring_minutes: number; one_off_minutes: number; total_minutes: number };
@@ -28,15 +28,53 @@ function weekLabel(c: Capacity) {
   return `Sat ${f(start)} – Fri ${f(end)}`;
 }
 
+const SOURCE_TONE: Record<string, "success" | "warning" | "neutral" | "danger"> = {
+  confirmed_same: "success", confirmed_increase: "success", confirmed_decrease: "success",
+  carried_forward: "warning", assumed_from_commitments: "warning", unknown: "neutral",
+};
+/** Confirmed, carried-forward and unknown availability look different, so nobody mistakes an assumption for a promise. */
+export function SourceBadge({ source }: { source: string }) {
+  return <Badge dot tone={SOURCE_TONE[source] ?? "neutral"}>{sourceLabel(source)}</Badge>;
+}
+
+/**
+ * Capacity for one week: a stacked bar (committed, reserved, spare; shortfall beyond the total) plus the exact numbers.
+ * Colour is never the only signal: every segment is named with its hours below the bar.
+ */
 export function Breakdown({ c }: { c: Capacity }) {
+  const total = c.total_minutes;
+  const scale = Math.max(total ?? 0, c.committed_minutes + c.reserved_minutes, 1);
+  const seg = (m: number) => `${(100 * Math.max(0, m)) / scale}%`;
+  const items: { label: string; value: string; swatch: string; tone?: string }[] = [
+    { label: "Total", value: hrs(total), swatch: "border border-border-strong bg-surface" },
+    { label: "Committed", value: hrs(c.committed_minutes), swatch: "bg-chart-committed" },
+    { label: "Reserved (offers)", value: hrs(c.reserved_minutes), swatch: "bg-chart-reserved" },
+    { label: "Spare", value: c.spare_minutes == null ? "Unknown" : hrs(c.spare_minutes), swatch: "bg-chart-spare" },
+    { label: "Shortfall", value: hrs(c.shortfall_minutes), swatch: "bg-chart-shortfall", tone: c.shortfall_minutes ? "text-danger" : undefined },
+  ];
   return (
-    <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-sm sm:grid-cols-5">
-      <div><dt className="text-xs text-muted">Total</dt><dd className="font-medium">{hrs(c.total_minutes)}</dd></div>
-      <div><dt className="text-xs text-muted">Committed</dt><dd className="font-medium">{hrs(c.committed_minutes)}</dd></div>
-      <div><dt className="text-xs text-muted">Reserved (offers)</dt><dd className="font-medium">{hrs(c.reserved_minutes)}</dd></div>
-      <div><dt className="text-xs text-muted">Spare</dt><dd className="font-medium">{c.spare_minutes == null ? "Unknown" : hrs(c.spare_minutes)}</dd></div>
-      <div><dt className="text-xs text-muted">Shortfall</dt><dd className={c.shortfall_minutes ? "font-medium text-danger" : "font-medium"}>{hrs(c.shortfall_minutes)}</dd></div>
-    </dl>
+    <div className="space-y-3">
+      <div className="relative h-2.5 w-full overflow-hidden rounded-full bg-surface-3" aria-hidden>
+        {total == null ? (
+          <div className="absolute inset-0 bg-[repeating-linear-gradient(135deg,var(--border-strong)_0_4px,transparent_4px_8px)] opacity-70" />
+        ) : null}
+        <div className="absolute inset-y-0 left-0 flex w-full">
+          <div className="h-full bg-chart-committed" style={{ width: seg(c.committed_minutes) }} />
+          <div className="h-full bg-chart-reserved" style={{ width: seg(c.reserved_minutes) }} />
+          {c.spare_minutes != null && <div className="h-full bg-chart-spare" style={{ width: seg(c.spare_minutes) }} />}
+        </div>
+        {c.shortfall_minutes > 0 && <div className="absolute inset-y-0 right-0 bg-chart-shortfall" style={{ width: seg(c.shortfall_minutes) }} />}
+      </div>
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm sm:grid-cols-5">
+        {items.map((i) => (
+          <div key={i.label}>
+            <dt className="flex items-center gap-1.5 text-xs text-muted"><span className={`size-2 shrink-0 rounded-sm ${i.swatch}`} aria-hidden />{i.label}</dt>
+            <dd className={`tnum mt-0.5 font-semibold ${i.tone ?? ""}`}>{i.value}</dd>
+          </div>
+        ))}
+      </dl>
+      {total == null && <p className="text-xs text-muted">Total availability is unknown for this week, so spare capacity can&apos;t be calculated.</p>}
+    </div>
   );
 }
 
@@ -76,40 +114,82 @@ export function AvailabilityCard() {
   const urgent = c.phase === "urgent";
   const prompting = !c.confirmed && c.phase !== "none";
   const deadline = new Date(c.deadline).toLocaleString(undefined, { weekday: "long", hour: "2-digit", minute: "2-digit", timeZone: c.timezone });
-  const target = hours === "" ? null : mode === "more" ? committedH + Number(hours) : mode === "less" ? Math.max(0, committedH - Number(hours)) : Number(hours);
+  // Increase / reduce are measured from the existing commitments, the same baseline the API uses to classify a
+  // confirmation as same, increase or decrease. The API always receives the resulting weekly total.
+  const baseMinutes = c.committed_minutes;
+  const baseH = baseMinutes / 60;
+  const absolute = mode === "more" && baseMinutes === 0;
+  const amount = hours === "" ? null : Number(hours);
+  const amountError = amount == null ? null
+    : !Number.isFinite(amount) || amount < 0 ? "Enter a number of hours, 0 or more."
+    // The API takes any number of hours and stores whole minutes, so the editor allows the same (e.g. 7.25).
+    : mode === "less" && amount * 60 > baseMinutes + 1e-9 ? `You can reduce by at most ${+(Math.floor(baseMinutes / 0.6) / 100).toFixed(2)} hours (your ${baseMinutes} minutes of commitments).`
+    : null;
+  const target = amount == null || amountError ? null : mode === "more" ? (absolute ? amount : baseH + amount) : mode === "less" ? baseH - amount : amount;
+  const overMax = target != null && target > 80;
+  const targetMin = target == null ? null : Math.round(target * 60);
+  const gapMin = targetMin == null ? null : targetMin - c.committed_minutes;
+  // Spare capacity as the server computes it: hours held for open staffing offers are not spare.
+  const spareMin = gapMin == null ? null : Math.max(0, gapMin - c.reserved_minutes);
 
   return (
-    <Card data-testid="availability-card" className={urgent && prompting ? "border-danger bg-danger-soft" : prompting ? "border-l-4 border-l-primary" : ""}>
+    <Card data-testid="availability-card" className={urgent && prompting ? "border-danger-border bg-danger-soft" : prompting ? "border-primary/40 ring-1 ring-primary/15" : ""}>
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <p className="flex items-center gap-2 font-semibold">
-            {urgent && prompting ? <AlertTriangle className="size-4 text-danger" /> : <CalendarClock className="size-4" />}
+        <div className="min-w-0">
+          <h2 className="flex items-center gap-2 text-[15px] font-semibold">
+            {urgent && prompting ? <AlertTriangle className="size-4 text-danger" aria-hidden /> : <CalendarClock className="size-4 text-muted" aria-hidden />}
             {urgent && prompting ? "Confirm today: " : ""}Availability for next week
+          </h2>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] text-muted">
+            <span>{weekLabel(c)} · times in {c.timezone}</span>
+            {prompting ? <span className="font-medium text-foreground">Confirm by {deadline}</span> : <SourceBadge source={c.source} />}
           </p>
-          <p className="text-sm text-muted">{weekLabel(c)} · times in {c.timezone} · {prompting ? `confirm by ${deadline}` : sourceLabel(c.source)}</p>
         </div>
         {c.confirmed && !editing && <Button size="sm" variant="secondary" onClick={() => setEditing(true)}>Change</Button>}
       </div>
-      <div className="mt-3"><Breakdown c={c} /></div>
+      <div className="mt-4"><Breakdown c={c} /></div>
       {c.commitments.length > 0 && (
-        <ul className="mt-2 text-xs text-muted">{c.commitments.map((x) => <li key={x.project_id}>{x.project_name}: {hrs(x.total_minutes)}{x.one_off_minutes ? ` (incl. ${hrs(x.one_off_minutes)} extra)` : ""}</li>)}</ul>
+        <ul className="mt-3 space-y-1 border-t border-border pt-3 text-xs text-muted">{c.commitments.map((x) => (
+          <li key={x.project_id} className="flex justify-between gap-3"><span className="truncate">{x.project_name}</span><span className="tnum shrink-0 text-foreground">{hrs(x.total_minutes)}{x.one_off_minutes ? ` (incl. ${hrs(x.one_off_minutes)} extra)` : ""}</span></li>
+        ))}</ul>
       )}
-      {c.review_status === "needs_review" && <p className="mt-2 text-sm text-warning">Waiting for ops review: {c.review_reason}</p>}
+      {c.review_status === "needs_review" && <Callout tone="warning" className="mt-3">Waiting for ops review: {c.review_reason}</Callout>}
       {(!c.confirmed || editing) && (
         <div className="mt-4 space-y-3">
           <div className="flex flex-wrap gap-2">
-            {c.committed_minutes > 0 && <Button size="sm" loading={save.isPending && mode === null} onClick={() => save.mutate(committedH)} data-testid="availability-same">Same ({hrs(c.committed_minutes)})</Button>}
-            <Button size="sm" variant={mode === "more" ? "primary" : "secondary"} onClick={() => setMode("more")}>More</Button>
-            {c.committed_minutes > 0 && <Button size="sm" variant={mode === "less" ? "primary" : "secondary"} onClick={() => setMode("less")}>Less</Button>}
-            <Button size="sm" variant="secondary" onClick={() => { setMode(null); setHours("0"); }}>Unavailable</Button>
+            {c.committed_minutes > 0 && <Button size="sm" loading={save.isPending && mode === null} onClick={() => save.mutate(committedH)} data-testid="availability-same">Keep my commitments ({hrs(c.committed_minutes)})</Button>}
+            <Button size="sm" variant={mode === "more" ? "primary" : "secondary"} aria-pressed={mode === "more"} onClick={() => { setMode("more"); setHours(""); }}>{baseMinutes ? "Increase" : "Set hours"}</Button>
+            {baseMinutes > 0 && <Button size="sm" variant={mode === "less" ? "primary" : "secondary"} aria-pressed={mode === "less"} onClick={() => { setMode("less"); setHours(""); }}>Reduce</Button>}
+            <Button size="sm" variant="secondary" aria-pressed={mode === null && hours === "0"} onClick={() => { setMode(null); setHours("0"); }}>Unavailable</Button>
           </div>
           {(mode || hours === "0") && (
-            <div className="flex flex-wrap items-end gap-2">
-              {mode && <label className="text-sm">{mode === "more" ? (c.committed_minutes ? "Extra hours" : "Total hours") : "Fewer hours"}
-                <Input type="number" min={0} max={80} step={0.5} value={hours} onChange={(e) => setHours(e.target.value)} className="mt-1 w-28" data-testid="availability-hours" />
-              </label>}
-              {target != null && <p className="pb-2 text-sm">New total: <span className="font-semibold">{+target.toFixed(2)}h</span>{target * 60 < c.committed_minutes && <span className="text-warning"> · below your commitments; ops will review</span>}</p>}
-              <Button size="sm" disabled={target == null || target > 80} loading={save.isPending} onClick={() => save.mutate(target!)} data-testid="availability-save">Confirm</Button>
+            <div className="space-y-3 rounded-lg bg-surface-2 p-3" data-testid="availability-preview">
+              {mode && (
+                <Field label={absolute ? "Weekly total (hours)" : mode === "more" ? "Increase by (hours)" : "Reduce by (hours)"} htmlFor="availability-amount" error={amountError}
+                  hint={absolute ? "How many hours you can work next week." : `Measured from your ${+baseH.toFixed(2)}h of commitments.`}>
+                  <Input id="availability-amount" type="number" inputMode="decimal" min={0} max={80} step="any" value={hours} onChange={(e) => setHours(e.target.value)} className="w-32" data-testid="availability-hours" />
+                </Field>
+              )}
+              {target != null && (
+                <dl className="grid grid-cols-[1fr_auto] gap-x-6 gap-y-1 text-sm" aria-live="polite">
+                  <dt className="text-muted">Current availability</dt><dd className="tnum text-right">{c.total_minutes == null ? "Not set" : hrs(c.total_minutes)}</dd>
+                  <dt className="text-muted">Existing commitments</dt><dd className="tnum text-right">{hrs(c.committed_minutes)}</dd>
+                  {mode && !absolute && <><dt className="text-muted">{mode === "more" ? "Increase by" : "Reduce by"}</dt><dd className="tnum text-right">{mode === "more" ? "+" : "−"}{+Number(hours).toFixed(2)}h</dd></>}
+                  <dt className="font-medium">New availability</dt><dd className="tnum text-right font-semibold">{+target.toFixed(2)}h</dd>
+                  {c.reserved_minutes > 0 && <><dt className="text-muted">Held for open offers</dt><dd className="tnum text-right">{hrs(c.reserved_minutes)}</dd></>}
+                  {gapMin! >= 0
+                    ? <><dt className="text-muted">Spare capacity</dt><dd className="tnum text-right text-success">{hrs(spareMin)}</dd></>
+                    : <><dt className="text-muted">Shortfall</dt><dd className="tnum text-right font-medium text-danger">{hrs(-gapMin!)}</dd></>}
+                </dl>
+              )}
+              {gapMin != null && gapMin < 0 && <Callout tone="warning">This is less than you have committed to, so the reduction will go to the operations team for review.</Callout>}
+              {overMax && <p className="text-sm text-danger">The weekly maximum is 80 hours.</p>}
+              <div className="flex justify-end gap-2">
+                <Button size="sm" variant="ghost" onClick={() => { setMode(null); setHours(""); }}>Cancel</Button>
+                <Button size="sm" disabled={target == null || overMax} loading={save.isPending} onClick={() => save.mutate(target!)} data-testid="availability-save">
+                  {target == null ? "Confirm" : `Confirm ${+target.toFixed(2)}h`}
+                </Button>
+              </div>
             </div>
           )}
           <p className="text-xs text-muted">Extra hours are not assigned automatically: they show as spare capacity that ops may offer you work against. If you don&apos;t answer, only your existing commitments carry forward.</p>
@@ -132,12 +212,12 @@ export function StaffingOffers() {
   const open = (q.data ?? []).filter((o) => o.status === "offered");
   if (!open.length) return null;
   return (
-    <Card className="space-y-3" data-testid="staffing-offers">
-      <p className="font-semibold">Offers of extra hours</p>
+    <Card className="space-y-3 border-primary/40 ring-1 ring-primary/15" data-testid="staffing-offers">
+      <SectionHeader icon={Clock} title="Offers of extra hours" description="Accepting adds the hours to your commitments for that week." />
       {open.map((o) => (
-        <div key={o.id} className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border p-3 text-sm">
-          <div><p className="font-medium">{o.project_name}: {hrs(o.minutes)} in the week of {o.week_start}</p>
-            <p className="text-xs text-muted">{o.role ? `${o.role} · ` : ""}{o.notes} Expires {new Date(o.expires_at).toLocaleString()}</p></div>
+        <div key={o.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/50 p-3 text-sm">
+          <div className="min-w-0"><p className="font-medium">{o.project_name}: <span className="tnum">{hrs(o.minutes)}</span> in the week of {o.week_start}</p>
+            <p className="mt-0.5 text-xs text-muted">{o.role ? `${o.role} · ` : ""}{o.notes} <span className="whitespace-nowrap">Expires {new Date(o.expires_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span></p></div>
           <div className="flex gap-2">
             <Button size="sm" loading={respond.isPending} onClick={() => respond.mutate({ id: o.id, accept: true })}>Accept</Button>
             <Button size="sm" variant="secondary" loading={respond.isPending} onClick={() => respond.mutate({ id: o.id, accept: false })}>Decline</Button>
@@ -160,8 +240,8 @@ export function ProfileRefreshCard() {
   });
   if (!q.data?.due) return null;
   return (
-    <Card className="flex flex-wrap items-center justify-between gap-3 border-l-4 border-l-warning" data-testid="profile-refresh">
-      <div><p className="flex items-center gap-2 font-medium"><RefreshCw className="size-4" /> Is your profile still up to date? {q.data.stale && <Badge tone="warning">Overdue</Badge>}</p>
+    <Card className="flex flex-wrap items-center justify-between gap-3 border-warning-border bg-warning-soft/40" data-testid="profile-refresh">
+      <div><p className="flex items-center gap-2 font-medium"><RefreshCw className="size-4 text-warning" aria-hidden /> Is your profile still up to date? {q.data.stale && <Badge tone="warning">Overdue</Badge>}</p>
         <p className="text-sm text-muted">We ask every 90 days so ops match you to the right work.</p></div>
       <div className="flex flex-wrap gap-2">
         <Button size="sm" loading={confirm.isPending} onClick={() => confirm.mutate()}>Nothing has changed</Button>

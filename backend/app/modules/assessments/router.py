@@ -29,7 +29,7 @@ def _summary(v: AssessmentVersion) -> VersionSummary:
     return VersionSummary(id=v.id, version=v.version, question_count=len(v.questions), passing_score=v.passing_score,
                           max_attempts=v.max_attempts, validity_days=v.validity_days, time_limit_minutes=v.time_limit_minutes,
                           auto_decide=v.auto_decide, created_at=v.created_at, status=v.status, published_at=v.published_at,
-                          generation={k: (v.generation or {}).get(k) for k in ("source", "model", "prompt_version", "dropped_questions")} if v.generation else None)
+                          generation={k: (v.generation or {}).get(k) for k in ("source", "model", "prompt_version", "dropped_questions", "dropped_reasons")} if v.generation else None)
 
 
 def _out(d: AssessmentDefinition) -> AssessmentOut:
@@ -189,6 +189,10 @@ def _attempt_full(db: Session, a: AssessmentAttempt) -> dict:
         "max_attempts": service.attempts_allowed(db, a.expert_id, a.version), "status": a.status, "auto_score": a.auto_score, "final_score": a.final_score,
         "passing_score": a.version.passing_score, "grading_source": a.grading_source, "grading_model": a.grading_model,
         "submitted_at": a.submitted_at.isoformat() if a.submitted_at else None, "decision_reason": a.decision_reason,
+        # Who recorded the decision; None when the result was automatic (for example an auto-marked quiz).
+        "decided_by_name": (u.full_name if a.decided_by and (u := db.get(User, a.decided_by)) else None),
+        # Stated explicitly so a client never infers "automatic" from a missing name.
+        "decision_source": "person" if a.decided_by else ("automatic" if a.status in ("passed", "failed") else None),
         "questions": a.version.questions, "answers": a.answers if submitted else {}, "breakdown": a.breakdown if submitted else None,
         "draft_private": not submitted,
         "deliverables": a.version.deliverables, "late": bool(a.deadline_at and a.submitted_at and a.submitted_at > a.deadline_at + service.GRACE),

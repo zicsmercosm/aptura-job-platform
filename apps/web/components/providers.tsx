@@ -1,9 +1,23 @@
 "use client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { ThemeProvider } from "next-themes";
+import { ThemeProvider, useTheme } from "next-themes";
 import { useState } from "react";
 import { Toaster } from "sonner";
+import { MotionProvider } from "@/components/motion";
 import { ApiError } from "@/lib/api";
+
+function ThemedToaster() {
+  const { resolvedTheme } = useTheme();
+  return (
+    <Toaster
+      richColors
+      closeButton={false}
+      position="top-right"
+      theme={resolvedTheme === "dark" ? "dark" : "light"}
+      toastOptions={{ className: "!rounded-lg !border !shadow-pop !font-sans !text-sm" }}
+    />
+  );
+}
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [client] = useState(
@@ -21,8 +35,10 @@ export function Providers({ children }: { children: React.ReactNode }) {
   return (
     <ThemeProvider attribute="class" defaultTheme="system" enableSystem disableTransitionOnChange>
       <QueryClientProvider client={client}>
-        {children}
-        <Toaster richColors position="top-right" />
+        <MotionProvider>
+          {children}
+          <ThemedToaster />
+        </MotionProvider>
       </QueryClientProvider>
     </ThemeProvider>
   );

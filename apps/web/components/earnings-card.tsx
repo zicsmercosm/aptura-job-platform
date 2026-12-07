@@ -1,25 +1,39 @@
 "use client";
 import { useQuery } from "@tanstack/react-query";
+import { Banknote, FlaskConical } from "lucide-react";
 import Link from "next/link";
-import { Card } from "@/components/ui";
+import { Badge, Card, LoadError, SectionHeader, Skeleton } from "@/components/ui";
 import { api } from "@/lib/api";
+import { amount } from "@/lib/format";
 
 type Summary = { available: false; reason: string } | { available: true; by_currency: Record<string, Record<string, string>>; simulated_included: boolean };
 
-export function EarningsCard() {
+/** Totals per currency, never converted or summed across currencies. Stages mirror the earnings page. */
+export function EarningsCard({ className }: { className?: string }) {
   const q = useQuery({ queryKey: ["dashboard"], queryFn: () => api<{ earnings: Summary }>("/me/dashboard") });
   const s = q.data?.earnings;
   return (
-    <Card className="md:col-span-2" data-testid="earnings-card">
-      <div className="flex items-center justify-between"><h2 className="font-semibold">Earnings</h2><Link className="text-sm text-primary hover:underline" href="/expert/earnings">Details</Link></div>
-      {q.isLoading ? <p className="mt-2 text-sm text-muted">Loading…</p> : q.isError ? <p className="mt-2 text-sm text-danger">Couldn&apos;t load earnings. <button className="underline" onClick={() => q.refetch()}>Try again</button></p> : !s ? null : !s.available ? <p className="mt-2 text-sm text-muted">Unavailable: {s.reason}.</p> : (
-        <ul className="mt-2 grid gap-2 text-sm sm:grid-cols-2">
-          {Object.entries(s.by_currency).map(([cur, d]) => (
-            <li key={cur}><span className="font-medium">{cur}</span>: awaiting approval {d.awaiting_approval} · pending payout {d.pending} · in progress {(Number(d.approved) + Number(d.processing)).toFixed(2)} · paid {d.paid}</li>
-          ))}
-          {s.simulated_included && <li className="text-xs text-warning">Includes simulated task-platform data.</li>}
-        </ul>
-      )}
+    <Card className={className ?? "md:col-span-2"} data-testid="earnings-card">
+      <SectionHeader icon={Banknote} title="Earnings" action={<Link className="text-[13px] font-medium text-primary hover:underline" href="/expert/earnings">Details</Link>}
+        description={s?.available && s.simulated_included ? undefined : "Approved work and payouts, by currency."} />
+      {q.isLoading ? <div className="mt-4 space-y-2"><Skeleton className="h-4 w-full" /><Skeleton className="h-4 w-2/3" /></div>
+        : q.isError ? <div className="mt-3"><LoadError what="earnings" onRetry={() => q.refetch()} /></div>
+        : !s ? null : !s.available ? <p className="mt-3 text-sm text-muted">Unavailable: {s.reason}.</p> : (
+          <div className="mt-4 space-y-4">
+            {s.simulated_included && <Badge tone="warning" className="whitespace-normal"><FlaskConical className="size-3" aria-hidden />Includes simulated task-platform data.</Badge>}
+            {Object.keys(s.by_currency).length === 0 && <p className="text-sm text-muted">No earnings yet.</p>}
+            {Object.entries(s.by_currency).map(([cur, d]) => (
+              <dl key={cur} className="grid grid-cols-2 gap-3 sm:grid-cols-4" aria-label={`${cur} earnings`}>
+                {[["Awaiting approval", d.awaiting_approval], ["Pending payout", d.pending], ["In progress", (Number(d.approved) + Number(d.processing)).toFixed(2)], ["Paid", d.paid]].map(([l, v]) => (
+                  <div key={l} className="rounded-lg bg-surface-2 px-3 py-2.5">
+                    <dt className="text-xs text-muted">{l}</dt>
+                    <dd className="tnum mt-0.5 font-semibold">{amount(v, cur)}</dd>
+                  </div>
+                ))}
+              </dl>
+            ))}
+          </div>
+        )}
     </Card>
   );
 }

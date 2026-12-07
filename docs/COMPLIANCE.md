@@ -176,6 +176,9 @@ Each expert has a timeline built from these events.
 
 - Requests for a copy, correction or deletion go through **Support** and are handled by a person; there is no automated
   export or erasure yet.
+- The candidate-facing privacy notice (`2026-12-trial-3`) explains what is collected, why, how AI is used, when an assessment result is automatic and how to
+  make a data request through Support, and says plainly that retention periods are not yet approved. Before real
+  candidates: add the approved periods and a privacy contact to the notice (a new notice version).
 - Proposed retention, to be confirmed by Aptura's legal owner and not yet automated: unsuccessful applications and their
   assessment records 12 months after the decision; identity documents deleted once verified plus 30 days; interview audio
   6 months after the decision; work records and payouts as long as tax and accounting law requires; audit events kept

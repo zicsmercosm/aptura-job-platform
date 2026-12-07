@@ -2,10 +2,12 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { Cpu } from "lucide-react";
 import { use, useState } from "react";
 import { toast } from "sonner";
+import { AiOriginBadge, AiWorking, HumanDecisionBadge } from "@/components/ai";
 import { IntegrityPanel } from "@/components/integrity-panel";
-import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, ErrorBox, Field, Input, PageHeader, PageSkeleton, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 
@@ -15,7 +17,7 @@ type B = { question_id: string; points: number; earned: number | null; percent?:
 type Attempt = {
   id: string; expert_id: string; expert_name: string; assessment: string; version: number; attempt_no: number; max_attempts: number;
   status: string; auto_score: number | null; final_score: number | null; passing_score: number; grading_source: string | null;
-  grading_model: string | null; submitted_at: string | null; decision_reason: string | null;
+  grading_model: string | null; submitted_at: string | null; decision_reason: string | null; decided_by_name?: string | null; decision_source?: "person" | "automatic" | null;
   questions: Q[]; answers: Record<string, string | string[] | number>; breakdown: B[] | null;
   definition_id: string; version_id: string; late: boolean; files: F[]; reference_files: F[]; grants: { reason: string; at: string }[];
   draft_private?: boolean;
@@ -46,7 +48,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
     onSuccess: (r) => { qc.setQueryData(["attempt", id], r); qc.invalidateQueries({ queryKey: ["reviews"] }); toast.success(`Marked ${r.status}`); router.push("/ops/reviews"); },
     onError: (e) => toast.error((e as Error).message),
   });
-  if (isLoading) return <Spinner />;
+  if (isLoading) return <PageSkeleton label="Loading attempt" rows={2} />;
   if (error || !a) return <ErrorBox error={error} />;
 
   const suggested = a.auto_score;
@@ -64,7 +66,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
       />
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="space-y-4">
-          {a.draft_private && <Card><p className="text-sm text-muted">This attempt hasn&apos;t been submitted. Its answers and uploads are the expert&apos;s private draft and are shown once they submit.</p></Card>}
+          {a.draft_private && <Callout tone="neutral">This attempt hasn&apos;t been submitted. Its answers and uploads are the expert&apos;s private draft and are shown once they submit.</Callout>}
           {a.questions.map((q, i) => {
             const b = byQ[q.id];
             const ans = a.answers?.[q.id];
@@ -72,7 +74,7 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
               <Card key={q.id}>
                 <div className="flex items-start justify-between gap-3">
                   <p className="font-medium">Q{i + 1}. {q.prompt}</p>
-                  <Badge tone={b?.earned == null ? "warning" : b.earned >= q.points ? "success" : b.earned > 0 ? "warning" : "danger"}>{b?.earned ?? "?"} / {q.points}</Badge>
+                  <Badge className="tnum" tone={b?.earned == null ? "warning" : b.earned >= q.points ? "success" : b.earned > 0 ? "warning" : "danger"}>{b?.earned ?? "?"} / {q.points}</Badge>
                 </div>
                 {q.options?.length ? (
                   <ul className="mt-3 space-y-1 text-sm">
@@ -98,11 +100,11 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
                       <div className="mt-3 whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-sm">{(ans as string) || <span className="text-muted">No answer</span>}</div>
                     )}
                     {q.rubric && <div className="mt-3 text-sm">
-                      <p className="mb-1 text-xs font-semibold uppercase text-muted">Rubric {b?.criteria?.length ? `· AI suggestion (${a.grading_model ?? a.grading_source})` : "· not yet graded"}</p>
+                      <div className="mb-2 flex flex-wrap items-center gap-2"><p className="text-xs font-semibold uppercase tracking-wide text-muted">Rubric</p>{b?.criteria?.length ? <AiOriginBadge origin={a.grading_source === "ai" || a.grading_source === "ai_assisted" ? "ai" : a.grading_source} model={a.grading_model} label="AI-suggested marks" /> : a.final_score != null || DONE.includes(a.status) ? <Badge>No AI marks</Badge> : <Badge>Not yet graded</Badge>}</div>
                       <ul className="space-y-1.5">
                         {q.rubric.map((c) => {
                           const s = b?.criteria?.find((x) => x.criterion === c.criterion);
-                          return <li key={c.criterion} className="rounded-md border border-border p-2"><div className="flex justify-between"><span className="font-medium">{c.criterion} <span className="text-xs text-muted">×{c.weight}</span></span>{s && <span>{s.score}%</span>}</div>{c.guidance && <p className="text-xs text-muted">{c.guidance}</p>}{s?.evidence && <p className="mt-1 text-xs italic">“{s.evidence}”</p>}</li>;
+                          return <li key={c.criterion} className="rounded-md border border-border p-2.5"><div className="flex justify-between gap-3"><span className="font-medium">{c.criterion} <span className="tnum text-xs text-muted">×{c.weight}</span></span>{s && <span className="tnum font-semibold">{s.score}%</span>}</div>{c.guidance && <p className="mt-0.5 text-xs text-muted">{c.guidance}</p>}{s?.evidence && <blockquote className="mt-1.5 border-l-2 border-info-border pl-2 text-xs text-foreground"><span className="sr-only">Evidence quoted from the answer: </span>“{s.evidence}”</blockquote>}</li>;
                         })}
                       </ul>
                       {b?.feedback && <p className="mt-2 text-sm"><span className="font-medium">Feedback:</span> {b.feedback}</p>}
@@ -116,14 +118,22 @@ export default function ReviewAttempt({ params }: { params: Promise<{ id: string
         <Card className="h-fit space-y-4 lg:sticky lg:top-20">
           <div>
             <p className="text-sm text-muted">Suggested score</p>
-            <p className="text-3xl font-semibold">{suggested != null ? `${suggested}%` : "–"}</p>
+            <p className="tnum text-3xl font-semibold tracking-tight">{suggested != null ? `${suggested}%` : "–"}</p>
+            <div className="my-2 flex flex-wrap gap-1.5">
+              {a.grading_source && <AiOriginBadge origin={a.grading_source === "ai" || a.grading_source === "ai_assisted" ? "ai" : a.grading_source} model={a.grading_model} label={a.grading_source === "deterministic" ? "Auto-marked" : undefined} />}
+              {/* Attribution is shown only when the API states it; an older API without decision_source shows "unknown". */}
+              {a.decision_source === "person" ? <HumanDecisionBadge decided by={a.decided_by_name ?? undefined} />
+                : a.decision_source === "automatic" ? <Badge><Cpu className="size-3" aria-hidden />Automatic result</Badge>
+                : DONE.includes(a.status) ? <Badge>Decided (attribution unknown)</Badge>
+                : <HumanDecisionBadge decided={false} />}
+            </div>
             <p className="text-xs text-muted">Pass mark {a.passing_score}% · {a.grading_source === "deterministic" ? "auto-marked quiz" : a.grading_source === "ai" ? "AI-suggested, needs your decision" : a.grading_source === "ai_assisted" ? "AI-suggested for written answers; practical items need your marks" : "needs manual grading"}</p>
             {a.late && <Badge tone="warning">Submitted after the deadline</Badge>}
           </div>
           {a.reference_files.length > 0 && <div className="text-sm"><p className="text-xs font-semibold uppercase text-muted">Reference files</p>{a.reference_files.map((f) => <div key={f.id}><FileLink f={f} kind="assessment" /></div>)}</div>}
           {DONE.includes(a.status) ? (
-            <div className="text-sm"><p>Final score <span className="font-semibold">{a.final_score}%</span></p>{a.decision_reason && <p className="mt-1 text-muted">{a.decision_reason}</p>}</div>
-          ) : a.status === "grading" ? <Spinner label="Grading written answers" /> : (
+            <div className="rounded-lg bg-surface-2 p-3 text-sm"><p>Final score <span className="tnum font-semibold">{a.final_score}%</span></p>{a.decision_reason && <p className="mt-1 text-muted">{a.decision_reason}</p>}</div>
+          ) : a.status === "grading" ? <AiWorking title="Grading written answers" detail="The model scores each rubric criterion and must quote the answer as evidence. You make the decision." /> : (
             <>
               <Field label="Final score (%)" htmlFor="score" hint={suggested != null ? "Leave blank to accept the suggestion" : "Required when no score was suggested"}>
                 <Input id="score" type="number" min={0} max={100} value={score} onChange={(e) => setScore(e.target.value)} placeholder={suggested != null ? String(suggested) : ""} />

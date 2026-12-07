@@ -79,10 +79,13 @@ def my_assessments(db: Session, e: ExpertProfile, _rid=None):
 
 def my_availability(db: Session, e: ExpertProfile, _rid=None):
     c = workforce.capacity(db, e.id, calendar.next_week())
-    keep = ("week_start", "timezone", "source", "confirmed", "total_minutes", "committed_minutes", "reserved_minutes",
-            "spare_minutes", "shortfall_minutes", "review_status")
-    return _src("availability", "Your availability next week", "/expert", {k: c[k] for k in keep} | {
-        "commitments": [{"project": x["project_name"], "minutes": x["total_minutes"]} for x in c["commitments"]],
+    # Hours, not minutes: the model repeats the unit it is given, and experts think in hours.
+    def h(m):
+        return None if m is None else round(m / 60, 2)
+    keep = ("week_start", "timezone", "source", "confirmed", "review_status")
+    hours = {f"{k}_hours": h(c[f"{k}_minutes"]) for k in ("total", "committed", "reserved", "spare", "shortfall")}
+    return _src("availability", "Your availability next week", "/expert", {k: c[k] for k in keep} | hours | {
+        "commitments": [{"project": x["project_name"], "hours": h(x["total_minutes"])} for x in c["commitments"]],
         "prompt_phase": calendar.prompt_phase()})
 
 
