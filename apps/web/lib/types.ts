@@ -76,6 +76,7 @@ export type Project = {
   id: string; name: string; client_name: string | null; description: string; status: string; capacity: number;
   assigned_count: number; mandatory_skills: string[]; preferred_skills: string[]; domains: string[];
   min_years_experience: number | null; default_rate: string | null; currency: string; weekly_hours: number | null;
+  pay_basis?: "hour" | "task"; min_minutes_per_task?: number | null; max_minutes_per_task?: number | null;
   start_date: string | null; end_date: string | null; assessments: { version_id: string; name: string; version: number }[];
   memberships: Membership[];
 };

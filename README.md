@@ -187,11 +187,17 @@ Synthetic logins (demo password): `ops.atlas@aptura.dev` (Atlas only), `ops.meri
 5. **Additional work.** Atlas has an urgent 400-hour staffing request. Sign in as `maya.chen@example.com`: the
    *Additional work opportunities* card sits next to availability; enter hours to see the estimate, then say you're
    interested. Ops see responses on the staffing request.
+6. **Task-based projects.** *Vela: per-task code review* is paid per task: ops set how long one task takes (8–15
+   minutes) and asked for 500 tasks next week. Maya's card shows the range of tasks that fit her spare time and the
+   earnings range; *New project* has a pay basis (per hour or per task) with min and max minutes per task.
+7. **Quick sign-in.** The sign-in page has one button per demo account: pressing it fills in the email and password,
+   then press *Sign in*.
 
 Details and the feature and permissions matrix: [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md).
 
-**Adding PR #6 demo data to an existing database** (additive only, never resets; also assigns the existing demo ops
-accounts to their projects):
+**Adding PR #6 demo data to an existing database** (additive only, never resets; applies migrations 0013–0015, adds the
+task-based Vela project and assigns the existing demo ops accounts to their projects; safe to rerun, including after
+an interrupted run):
 
 ```bash
 docker compose run --rm api python -m seed --scoped --migrate

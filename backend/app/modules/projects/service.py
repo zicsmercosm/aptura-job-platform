@@ -34,6 +34,23 @@ def get_project(db: Session, project_id: uuid.UUID, lock: bool = False) -> Proje
     return p
 
 
+def set_pay_basis(p: Project, basis: str | None, lo: int | None, hi: int | None) -> None:
+    """Hourly or task-based. A task-based project needs the minimum and maximum minutes one task takes (set by ops),
+    which turn capacity into a range of expected tasks and earnings. Existing engagement terms keep their own unit."""
+    basis = basis or p.pay_basis or "hour"
+    if basis == "task":
+        lo = lo if lo is not None else p.min_minutes_per_task
+        hi = hi if hi is not None else p.max_minutes_per_task
+        if not lo or not hi:
+            raise DomainError("minutes_per_task_required",
+                              "Give the minimum and maximum minutes per task for a task-based project", 422)
+        if lo > hi:
+            raise DomainError("invalid_minutes_per_task", "The minimum minutes per task can't be above the maximum", 422)
+        p.pay_basis, p.min_minutes_per_task, p.max_minutes_per_task = "task", lo, hi
+    else:
+        p.pay_basis, p.min_minutes_per_task, p.max_minutes_per_task = "hour", None, None
+
+
 def _apply(db: Session, p: Project, body: ProjectIn) -> None:
     if body.client_name:
         client = db.scalar(select(Client).where(func.lower(Client.name) == body.client_name.strip().lower()))
@@ -48,6 +65,7 @@ def _apply(db: Session, p: Project, body: ProjectIn) -> None:
               "min_years_experience", "default_rate", "weekly_hours", "start_date", "end_date"):
         setattr(p, f, getattr(body, f))
     p.currency = body.currency.upper()
+    set_pay_basis(p, body.pay_basis, body.min_minutes_per_task, body.max_minutes_per_task)
     for vid in body.assessment_version_ids:
         v = db.get(AssessmentVersion, vid)
         if v is None:
@@ -150,7 +168,7 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
     m = ProjectMembership(project_id=project.id, expert_id=expert.id, status="invited", invited_by=actor.id,
                           invited_at=clock.now(), match_snapshot=match_snapshot)
     m.terms = [EngagementTerms(version=1, role=body.role, rate=body.rate, currency=body.currency.upper(),
-                               weekly_hours=body.weekly_hours, rate_unit=body.rate_unit, notes=body.notes)]
+                               weekly_hours=body.weekly_hours, rate_unit=body.rate_unit or project.pay_basis, notes=body.notes)]
     db.add(m)
     try:
         db.flush()
@@ -395,7 +413,9 @@ def to_project_out(db: Session, p: Project, with_members: bool = False) -> Proje
         id=p.id, name=p.name, client_name=p.client.name if p.client else None, description=p.description, status=p.status,
         capacity=p.capacity, assigned_count=assigned, mandatory_skills=p.mandatory_skills, preferred_skills=p.preferred_skills,
         domains=p.domains, min_years_experience=p.min_years_experience, default_rate=p.default_rate, currency=p.currency,
-        weekly_hours=p.weekly_hours, payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
+        weekly_hours=p.weekly_hours, pay_basis=p.pay_basis or "hour",
+        min_minutes_per_task=p.min_minutes_per_task, max_minutes_per_task=p.max_minutes_per_task,
+        payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
         start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
         interviews=steps_out(db, p.interviews, None),
     )

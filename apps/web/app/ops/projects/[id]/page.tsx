@@ -1,6 +1,7 @@
 "use client";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { use, useState } from "react";
 import { toast } from "sonner";
 import { ReasonModal } from "@/components/reason-modal";
@@ -23,7 +24,7 @@ type Match = {
   fit: number | null; coverage: number;
   features: Record<string, number | null>; reasons: { kind: "positive" | "negative" | "neutral"; text: string }[];
   readiness: string; readiness_blockers: string[]; low_evidence: boolean;
-  availability?: { week_start: string; confirmed: boolean; spare_minutes: number | null; basis: string; committed_minutes: number; reserved_minutes: number };
+  availability?: { week_start: string; confirmed: boolean; spare_minutes: number | null; spare_tasks?: { min: number; max: number } | null; basis: string; committed_minutes: number; reserved_minutes: number };
 };
 type Matches = {
   policy_version: string; weights: Record<string, number>; embedding_model: string | null; embedding_space: string;
@@ -46,11 +47,18 @@ function errorToast(e: unknown) {
   else toast.error((e as Error).message);
 }
 
+const clamp = (n: number, lo: number, hi: number) => (Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : lo);
+
+const TABS = ["team", "matches", "staffing", "hub", "policy", "proposals"] as const;
+type Tab = (typeof TABS)[number];
+
 export default function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const qc = useQueryClient();
   const project = useQuery({ queryKey: ["project", id], queryFn: () => api<Project>(`/ops/projects/${id}`), refetchInterval: 4000 });
-  const [tab, setTab] = useState<"team" | "matches" | "staffing" | "hub" | "policy" | "proposals">("team");
+  const initialTab = useSearchParams().get("tab");
+  // ?tab=matches (and the other tab keys) open that tab directly, e.g. "Invite via Ranked matches" from staffing.
+  const [tab, setTab] = useState<Tab>(TABS.includes(initialTab as Tab) ? (initialTab as Tab) : "team");
   const status = useMutation({
     mutationFn: (s: string) => post<Project>(`/ops/projects/${id}/status`, { status: s }),
     onSuccess: (p) => qc.setQueryData(["project", id], p),
@@ -66,7 +74,8 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
     <>
       <PageHeader
         title={p.name}
-        subtitle={<span className="flex flex-wrap items-center gap-2"><StatusBadge status={p.status} />{p.client_name ?? "Internal"} · {p.assigned_count}/{p.capacity} staffed{p.start_date && ` · ${date(p.start_date)} – ${date(p.end_date)}`}</span>}
+        subtitle={<span className="flex flex-wrap items-center gap-2"><StatusBadge status={p.status} />{p.client_name ?? "Internal"} · {p.assigned_count}/{p.capacity} staffed{p.start_date && ` · ${date(p.start_date)} – ${date(p.end_date)}`}
+          <span data-testid="pay-basis"><Badge tone={p.pay_basis === "task" ? "info" : "neutral"}>{p.pay_basis === "task" ? `Per task · ${p.min_minutes_per_task}–${p.max_minutes_per_task} min each` : "Hourly"}</Badge></span></span>}
         actions={p.status === "open" ? <Button variant="secondary" loading={status.isPending} onClick={() => status.mutate("closed")}>Close project</Button> : <Button loading={status.isPending} onClick={() => status.mutate("open")}>Reopen</Button>}
       />
       <Card className="mb-6 grid gap-4 text-sm md:grid-cols-3">
@@ -80,7 +89,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
           { value: "hub", label: "Project Hub" }, { value: "policy", label: "Compliance policy" }, { value: "proposals", label: "Proposal forms" }]} />
       <SwapPanel id={tab}>
         {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : tab === "matches" ? <MatchList p={p} />
-          : tab === "staffing" ? <StaffingPanel projectId={p.id} /> : tab === "hub" ? <HubEditor projectId={p.id} />
+          : tab === "staffing" ? <StaffingPanel projectId={p.id} taskMinutes={p.pay_basis === "task" && p.min_minutes_per_task && p.max_minutes_per_task ? { min: p.min_minutes_per_task, max: p.max_minutes_per_task } : null} /> : tab === "hub" ? <HubEditor projectId={p.id} />
           : tab === "policy" ? <PolicyTab projectId={p.id} /> : <ProposalFormsPanel projectId={p.id} />}
       </SwapPanel>
     </>
@@ -165,7 +174,13 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
   );
 }
 
+function taskRange(t: { min: number; max: number }) {
+  return t.min === t.max ? `${t.min}` : `${t.min}–${t.max}`;
+}
+
 function MatchList({ p }: { p: Project }) {
+  const isTask = p.pay_basis === "task";
+  const [minTasks, setMinTasks] = useState("");
   const [preset, setPreset] = useState("balanced");
   const [custom, setCustom] = useState<Record<string, number> | null>(null);
   const [draftWeights, setDraftWeights] = useState<Record<string, string>>({});
@@ -188,19 +203,22 @@ function MatchList({ p }: { p: Project }) {
   if (readyOnly) params.set("ready_only", "true");
   if (confirmedOnly) params.set("availability_confirmed", "true");
   if (qualified) params.set("qualified", "true");
-  if (minSpare) params.set("min_spare_hours", minSpare);
+  // Clamped to what the API accepts, so typing 150 or -3 can't strand the page on an error.
+  if (minSpare) params.set("min_spare_hours", String(clamp(Number(minSpare), 0, 80)));
+  if (isTask && minTasks) params.set("min_spare_tasks", String(clamp(Math.round(Number(minTasks)), 0, 100000)));
   if (skills.trim()) params.set("skills", skills);
   const qs = params.toString();
-  const { data, isLoading, error } = useQuery({ queryKey: ["matches", p.id, qs], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?${qs}`), placeholderData: (prev) => prev });
+  const { data, error } = useQuery({ queryKey: ["matches", p.id, qs], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?${qs}`), placeholderData: (prev) => prev });
   const memberIds = new Set(p.memberships.filter((m) => ACTIVE.includes(m.status)).map((m) => m.expert_id));
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setPage(1); };
-  if (error) return <ErrorBox error={error} />;
-  if (isLoading || !data) return <Spinner label="Ranking experts" />;
+  // Keep the controls on screen when a query fails, so the input that caused it can be corrected.
+  if (!data) return error ? <ErrorBox error={error} /> : <Spinner label="Ranking experts" />;
   const rows = data.results;
   const offset = (data.page - 1) * data.page_size;
   return (
     <div className="space-y-4">
       <Card className="space-y-3">
+        {error && <div data-testid="matches-error"><ErrorBox error={error} /></div>}
         <div className="flex flex-wrap items-end gap-3 text-sm">
           <Field label="Ranking preset" htmlFor="preset">
             <Select id="preset" value={custom ? "custom" : preset} onChange={(e) => { if (e.target.value !== "custom") { setCustom(null); reset(setPreset)(e.target.value); } }}>
@@ -216,6 +234,7 @@ function MatchList({ p }: { p: Project }) {
           </Field>
           <Field label="Order" htmlFor="order"><Select id="order" value={order} onChange={(e) => reset(setOrder)(e.target.value as "asc" | "desc")}><option value="desc">High to low</option><option value="asc">Low to high</option></Select></Field>
           <Field label="Minimum evidence coverage" htmlFor="cov"><Select id="cov" value={minCoverage} onChange={(e) => reset(setMinCoverage)(e.target.value)}><option value="0">Any</option><option value="0.5">50%+</option><option value="0.8">80%+</option></Select></Field>
+          {isTask && <Field label="Tasks that fit next week (min)" htmlFor="sparet" hint="At the slowest pace"><Input id="sparet" type="number" min={0} className="w-24" value={minTasks} onChange={(e) => reset(setMinTasks)(e.target.value)} /></Field>}
           <Field label="Spare hours next week (min)" htmlFor="spare"><Input id="spare" type="number" min={0} max={80} className="w-24" value={minSpare} onChange={(e) => reset(setMinSpare)(e.target.value)} /></Field>
           <Field label="Has every skill" htmlFor="skills" hint="Comma-separated"><Input id="skills" className="w-48" value={skills} onChange={(e) => reset(setSkills)(e.target.value)} placeholder="Python, SQL" /></Field>
         </div>
@@ -234,7 +253,13 @@ function MatchList({ p }: { p: Project }) {
                   onChange={(e) => setDraftWeights({ ...draftWeights, [k]: e.target.value })} />
               </Field>
             ))}
-            <Button size="sm" variant="secondary" onClick={() => { setCustom(Object.fromEntries(Object.keys(data.weights).map((k) => [k, Math.round(Number(draftWeights[k] ?? data.weights[k]))]))); setPage(1); }}>Apply</Button>
+            <Button size="sm" variant="secondary" onClick={() => {
+              // Empty or out-of-range weights become 0-100; all zeros would rank nothing, so keep the current ones then.
+              const next = Object.fromEntries(Object.keys(data.weights).map((k) => [k, clamp(Math.round(Number(draftWeights[k] ?? data.weights[k]) || 0), 0, 100)]));
+              if (Object.values(next).every((v) => v === 0)) { toast.error("Give at least one weight above 0"); return; }
+              setDraftWeights(Object.fromEntries(Object.entries(next).map(([k, v]) => [k, String(v)])));
+              setCustom(next); setPage(1);
+            }}>Apply</Button>
             {custom && <Button size="sm" variant="ghost" onClick={() => { setCustom(null); setDraftWeights({}); }}>Back to presets</Button>}
           </div>
           <p className="mt-1 text-xs text-muted">Whole numbers 0 to 100. A zero leaves that feature out. Eligibility rules are never weights.</p>
@@ -272,7 +297,7 @@ function MatchList({ p }: { p: Project }) {
             <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Mandatory requirements</dt><dd className="mt-1"><Badge dot tone={ELIGIBILITY[r.eligibility].tone}>{ELIGIBILITY[r.eligibility].text}</Badge></dd></div>
             <div className="rounded-lg bg-surface-2 px-3 py-2" title={r.readiness_blockers.join("\n") || undefined}><dt className="text-xs text-muted">Qualification and onboarding</dt><dd className="mt-1"><StatusBadge status={r.readiness} /></dd></div>
             <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Evidence coverage</dt><dd className={`tnum mt-0.5 text-lg font-semibold leading-tight ${r.low_evidence ? "text-warning" : ""}`}>{Math.round(r.coverage * 100)}%</dd></div>
-            <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Spare next week</dt><dd className="tnum mt-0.5 text-lg font-semibold leading-tight">{hours(r.availability?.spare_minutes)}<span className="block text-[11px] font-normal text-muted">{r.availability?.confirmed ? "confirmed" : r.availability?.basis === "unknown" ? "not confirmed" : "indicative"}</span></dd></div>
+            <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Spare next week</dt><dd className="tnum mt-0.5 text-lg font-semibold leading-tight">{hours(r.availability?.spare_minutes)}{r.availability?.spare_tasks && <span className="block text-xs font-normal" data-testid="spare-tasks">≈ {taskRange(r.availability.spare_tasks)} tasks</span>}<span className="block text-[11px] font-normal text-muted">{r.availability?.confirmed ? "confirmed" : r.availability?.basis === "unknown" ? "not confirmed" : "indicative"}</span></dd></div>
           </dl>
           {r.readiness_blockers.length > 0 && <p className="ml-9 text-xs text-muted">Readiness: {r.readiness_blockers.join(" · ")}</p>}
           <div className="ml-9 grid gap-x-6 gap-y-2 sm:grid-cols-5">
@@ -322,7 +347,7 @@ function CompareModal({ p, ids, query, onClose }: { p: Project; ids: string[]; q
               <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Experience</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2">{e.years_experience == null ? "unknown" : `${e.years_experience} years`}</td>)}</tr>
               <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Readiness</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2"><StatusBadge status={e.readiness} /></td>)}</tr>
               <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Required qualifications</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2 text-xs">{e.qualifications.length ? e.qualifications.map((x) => `${x.assessment}: ${x.state}`).join("; ") : "none required"}</td>)}</tr>
-              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Spare next week</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2">{hours(e.availability?.spare_minutes)} {e.availability?.confirmed ? "(confirmed)" : "(not confirmed)"}</td>)}</tr>
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Spare next week</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2">{hours(e.availability?.spare_minutes)}{e.availability?.spare_tasks && ` (≈ ${taskRange(e.availability.spare_tasks)} tasks)`} {e.availability?.confirmed ? "(confirmed)" : "(not confirmed)"}</td>)}</tr>
               <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Skills</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2 text-xs">{e.skills.join(", ")}</td>)}</tr>
             </tbody>
           </table>
@@ -338,7 +363,7 @@ function InviteModal({ p, m, onClose }: { p: Project; m: Match; onClose: () => v
   const [hours, setHours] = useState(p.weekly_hours ? String(p.weekly_hours) : "");
   const [role, setRole] = useState("expert");
   const [notes, setNotes] = useState("");
-  const [unit, setUnit] = useState<"hour" | "task" | "fixed">("hour");
+  const [unit, setUnit] = useState<"hour" | "task" | "fixed">(p.pay_basis ?? "hour");
   const invite = useMutation({
     mutationFn: () => post(`/ops/projects/${p.id}/invitations`, { expert_id: m.expert_id, rate: Number(rate), currency: p.currency, weekly_hours: hours ? Number(hours) : null, role, notes, rate_unit: unit }),
     onSuccess: () => { toast.success(`Invited ${m.name}`); qc.invalidateQueries({ queryKey: ["project", p.id] }); onClose(); },

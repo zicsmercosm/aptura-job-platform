@@ -1,8 +1,9 @@
 "use client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { FolderLock, Layers } from "lucide-react";
+import { usePathname, useRouter } from "next/navigation";
 import * as React from "react";
-import { Empty, PageSkeleton, Select } from "@/components/ui";
+import { Button, Empty, ErrorBox, PageSkeleton, Select } from "@/components/ui";
 import { api, setProjectScope } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { cn } from "@/lib/cn";
@@ -23,6 +24,8 @@ type Ctx = {
   projectName: string | null;
   select: (s: Selection) => void;
   has: (permission: string) => boolean;
+  error: unknown; // loading the user's projects failed (after retries)
+  retry: () => void;
 };
 
 const ScopeContext = React.createContext<Ctx | null>(null);
@@ -86,13 +89,30 @@ export function ProjectScopeProvider({ children }: { children: React.ReactNode }
   const value = React.useMemo<Ctx>(() => ({
     info, selection: selection ?? "none", projectId: project?.id ?? null, projectName: project?.name ?? null,
     select: apply, has: (perm) => !!info && (info.is_admin || info.permissions.includes(perm)),
-  }), [info, selection, project, apply]);
+    error: scopeQuery.error, retry: () => { void scopeQuery.refetch(); },
+  }), [info, selection, project, apply, scopeQuery]);
 
   return <ScopeContext.Provider value={value}>{children}</ScopeContext.Provider>;
 }
 
+/** Where to go when the project changes on a page about one record: a project's page follows the new project; any
+ * other record's page goes back to its list, so nothing keeps showing (or acting on) the previous project's record. */
+export function routeAfterSwitch(pathname: string, next: Selection): string | null {
+  const parts = pathname.split("/").filter(Boolean); // ["ops", section, id, ...]
+  if (parts[0] !== "ops" || parts.length < 3 || parts[2] === "new") return null; // lists and create forms stay
+  if (parts[1] === "projects") return next !== "all" && next !== "platform" && next !== "none" ? `/ops/projects/${next}` : "/ops/projects";
+  return `/ops/${parts[1]}`;
+}
+
 export function ProjectSwitcher({ className, id = "project-switcher" }: { className?: string; id?: string }) {
-  const { info, selection, select } = useProjectScope();
+  const { info, selection, select: apply } = useProjectScope();
+  const pathname = usePathname();
+  const router = useRouter();
+  const select = (next: Selection) => {
+    apply(next);
+    const to = routeAfterSwitch(pathname ?? "", next);
+    if (to && to !== pathname) router.push(to);
+  };
   if (!info || selection === "none") return null;
   const options: { value: string; label: string }[] = [
     ...(info.can_select_all ? [{ value: "all", label: "All projects" }] : []),
@@ -120,7 +140,19 @@ export function ProjectSwitcher({ className, id = "project-switcher" }: { classN
 
 /** Page content, remounted on every switch so page state (forms, assistant conversations) never carries over. */
 export function ScopedContent({ children }: { children: React.ReactNode }) {
-  const { info, selection } = useProjectScope();
+  const { info, selection, error, retry } = useProjectScope();
+  const pathname = usePathname() ?? "";
+  // Account pages (password, accessibility preferences) need no project access.
+  const accountPage = pathname === "/ops/settings" || pathname.startsWith("/ops/settings/");
+  if (accountPage) return <>{children}</>;
+  if (!info && error) {
+    return (
+      <div className="mt-10 space-y-3" data-testid="scope-error">
+        <ErrorBox error={error} />
+        <Button variant="secondary" onClick={retry}>Try again</Button>
+      </div>
+    );
+  }
   if (!info) return <PageSkeleton label="Loading your projects" />;
   if (selection === "none") {
     return (

@@ -26,22 +26,31 @@ from app.modules.workforce.models import AllocationReservation, StaffingRequest,
 OPEN = ("open", "partially_filled")
 
 
-def create(db: Session, project: Project, week: date, mode: str, hours: float, skills: list[str], urgency: str,
-           role: str | None, notes: str, actor: User) -> StaffingRequest:
+def create(db: Session, project: Project, week: date, mode: str, hours: float | None, skills: list[str], urgency: str,
+           role: str | None, notes: str, actor: User, tasks: int | None = None) -> StaffingRequest:
     service.week_or_error(week)
-    minutes = round(hours * 60)
+    if (hours is None) == (tasks is None):
+        raise DomainError("hours_or_tasks", "Give the demand in hours or in tasks, not both", 422)
+    if tasks is not None:
+        # Capacity is always minutes; tasks are converted with the project's expected minutes per task.
+        if project.task_minutes is None:
+            raise DomainError("not_task_based", "Demand in tasks needs a task-based project with minutes per task", 422)
+        minutes = tasks * project.task_minutes[1]  # planned at the slowest expected pace, so the hours are enough
+    else:
+        minutes = round(hours * 60)
     if minutes <= 0:
         raise DomainError("invalid_hours", "Request at least some hours", 422)
     if project.status == "closed":
         raise conflict("project_closed", "This project is closed")
-    r = StaffingRequest(project_id=project.id, week_start=week, mode=mode, minutes=minutes,
+    r = StaffingRequest(project_id=project.id, week_start=week, mode=mode, minutes=minutes, tasks=tasks,
                         skills=sorted({s.strip().lower() for s in skills if s.strip()}), urgency=urgency, role=role,
                         notes=notes, created_by=actor.id)
     db.add(r)
     db.flush()
     _refresh_status(db, r)  # a target already met by existing commitments starts as filled
     audit.record(db, actor_id=actor.id, entity_type="staffing_request", entity_id=r.id, action="staffing_request_created",
-                 meta={"project_id": str(project.id), "week_start": week.isoformat(), "mode": mode, "minutes": minutes})
+                 meta={"project_id": str(project.id), "week_start": week.isoformat(), "mode": mode, "minutes": minutes,
+                       "tasks": tasks})
     return r
 
 
@@ -63,6 +72,10 @@ def _sum(db: Session, request_id: uuid.UUID, status: str) -> int:
     return int(db.scalar(stmt))
 
 
+def _range(tm) -> dict | None:
+    return {"min": tm[0], "max": tm[1]} if tm else None
+
+
 def summary(db: Session, r: StaffingRequest) -> dict:
     offered, accepted = _sum(db, r.id, "offered"), _sum(db, r.id, "accepted")
     allocated = project_committed(db, r.project_id, r.week_start)
@@ -70,7 +83,11 @@ def summary(db: Session, r: StaffingRequest) -> dict:
     # target: the request is for a project total, so existing commitments count toward it (no double counting).
     filled = accepted if r.mode == "incremental" else allocated
     remaining = max(0, r.minutes - filled - offered)
-    return {"id": str(r.id), "project_id": str(r.project_id), "project_name": r.project.name,
+    tm = r.project.task_minutes
+    return {"pay_basis": r.project.pay_basis or "hour", "task_minutes": _range(tm), "required_tasks": r.tasks,
+            # Expected tasks the remaining time covers, at the slowest and fastest expected pace.
+            "remaining_tasks": {"min": remaining // tm[1], "max": remaining // tm[0]} if tm else None,
+            "id": str(r.id), "project_id": str(r.project_id), "project_name": r.project.name,
             "week_start": r.week_start.isoformat(), "mode": r.mode, "required_minutes": r.minutes,
             "project_allocated_minutes": allocated, "accepted_minutes": accepted, "pending_minutes": offered,
             "remaining_minutes": remaining, "skills": r.skills, "urgency": r.urgency, "role": r.role, "notes": r.notes,
@@ -185,7 +202,13 @@ def offer(db: Session, request_id: uuid.UUID, expert_id: uuid.UUID, hours: float
     return res
 
 
-def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accept: bool, actor: User) -> AllocationReservation:
+STAFFING_WORKFLOWS = ("onboarding", "staffing")
+
+
+def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accept: bool, actor: User,
+            declarations: list[str] | None = None) -> AllocationReservation:
+    """declarations: project declarations the expert confirms with this acceptance (a policy that applies to staffing
+    offers, or a re-confirmation after a policy change). Anything still missing blocks the acceptance."""
     peek = db.get(AllocationReservation, reservation_id)
     if peek is None or peek.expert_id != expert.id:
         raise not_found("Offer")
@@ -200,6 +223,9 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         raise conflict("offer_closed", f"This offer is already {res.status}")
     if res.expires_at <= clock.now():
         res.status = "expired"
+        from app.modules.workforce import interest
+
+        interest.offer_answered(db, res)  # the opportunity card goes back to "interested", not a stale offer
         db.commit()
         raise conflict("offer_expired", "This offer has expired")
     res.responded_at = clock.now()
@@ -231,8 +257,11 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
                                                                           AuditEvent.entity_id == res.id,
                                                                           AuditEvent.action == "staffing_offer_made").limit(1)).first()
         offer_reason, offer_meta = (offer[0], offer[1] or {}) if offer else (None, {})
+        given = set(declarations or [])
+        outstanding = cp.declared(db, "membership", m.id, cp.project_declarations(db, m.project_id, STAFFING_WORKFLOWS))
+        cp.record_declarations(db, actor.id, "membership", m.id, [d for d in outstanding if d.key in given])
         # The offer's reason covers only the violations ops saw then; a later one blocks acceptance.
-        decision = cp.Decision(cp.membership_findings(db, m, stage="staffing",
+        decision = cp.Decision(cp.membership_findings(db, m, stage="staffing", workflows=STAFFING_WORKFLOWS,
                                                       reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or []))
         if any(f.code == "confirmed_violation_not_reviewed" for f in decision.findings):
             # This offer can't be accepted any more: release it, so its hours return to capacity and ops can review
@@ -304,8 +333,17 @@ def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
     recent = db.scalars(select(AllocationReservation).where(AllocationReservation.expert_id == expert.id)
                         .order_by(AllocationReservation.created_at.desc()).limit(20)).all()
     rows = open_ + [x for x in recent if x not in open_]
+    from app.modules.compliance import policy as cp
+
+    def outstanding(x) -> list[dict]:  # what accepting this offer asks the expert to confirm
+        if x not in open_:
+            return []
+        return [d.out() for d in cp.declared(db, "membership", x.membership_id,
+                                             cp.project_declarations(db, x.request.project_id, STAFFING_WORKFLOWS))]
+
     return [{"id": str(x.id), "project_name": x.request.project.name, "project_id": str(x.request.project_id),
              "week_start": x.week_start.isoformat(), "minutes": x.minutes,
              "status": "expired" if x.status == "offered" and x.expires_at <= now else x.status,
-             "expires_at": x.expires_at.isoformat(), "role": x.request.role, "notes": x.request.notes} for x in rows]
+             "expires_at": x.expires_at.isoformat(), "role": x.request.role, "notes": x.request.notes,
+             "declarations": outstanding(x)} for x in rows]
 

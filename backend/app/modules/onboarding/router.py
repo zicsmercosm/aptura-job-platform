@@ -139,15 +139,17 @@ def review_identity(idv_id: uuid.UUID, body: IdentityReviewIn, scope: Scope = De
 @router.get("/ops/onboarding")
 def onboarding_board(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     """Everyone accepted into the pool but not yet staffable, with exactly what each is waiting on. Talent-pool
-    owners see everyone; project ops see experts accepted for (or offered from) their projects' jobs, without the
-    identity documents, which stay with platform onboarding."""
+    owners (admins, or talent.manage holders, with or without project assignments) see everyone in the All projects
+    view, because platform onboarding (offer, identity, MSA) is theirs to run and they can review every identity in
+    the queue; selecting one project narrows the board to it. Project ops see experts accepted for (or offered from)
+    their projects' jobs, without the identity documents, which stay with platform onboarding."""
     from app.modules.jobs.models import Job
 
     platform = scope.platform("talent.manage")
     acc = select(Application.expert_id).join(Job, Job.id == Application.job_id).where(Application.status == "accepted")
     offers = select(Offer.expert_id).outerjoin(Application, Application.id == Offer.application_id).outerjoin(
         Job, Job.id == Application.job_id)
-    if not (platform and scope.project_ids is None):
+    if not (platform and scope.selection != "platform"):
         acc = acc.where(scope.where_or_platform(Job.project_id, "talent.manage"))
         offers = offers.where(scope.where_or_platform(Job.project_id, "talent.manage"))
     accepted = db.scalars(acc.distinct()).all()

@@ -99,7 +99,7 @@ def _result_out(r, avail) -> dict:
 def matches(project_id: uuid.UUID, request: Request, preset: str | None = None, sort: str = "fit", order: str = "desc",
             page: int = 1, page_size: int = 50, min_coverage: float = 0.0, min_fit: float | None = None,
             eligibility: str | None = None, ready_only: bool = False, skills: str | None = None,
-            min_spare_hours: float | None = None, availability_confirmed: bool = False, qualified: bool = False,
+            min_spare_hours: float | None = None, min_spare_tasks: int | None = None, availability_confirmed: bool = False, qualified: bool = False,
             hide_low_evidence: bool = False, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     """Deterministic ranking with presets or validated custom weights (w_<feature>=0..100), filters, sorting and
     pagination. Unknown features stay unknown (never zero); mandatory requirements remain guards."""
@@ -108,7 +108,7 @@ def matches(project_id: uuid.UUID, request: Request, preset: str | None = None, 
     p = resolve.project(db, scope, project_id)
     f = Filters(eligibility=tuple(x for x in (eligibility or "").split(",") if x), ready_only=ready_only,
                 min_fit=min_fit, min_coverage=min_coverage, skills=tuple(x.strip() for x in (skills or "").split(",") if x.strip()),
-                min_spare_hours=min_spare_hours, availability_confirmed=availability_confirmed, qualified=qualified,
+                min_spare_hours=min_spare_hours, min_spare_tasks=min_spare_tasks, availability_confirmed=availability_confirmed, qualified=qualified,
                 hide_low_evidence=hide_low_evidence)
     out = rank_page(db, p, preset=preset, weights=_custom_weights(request), filters=f, sort=sort,
                     descending=order != "asc", page=page, page_size=page_size)
@@ -118,6 +118,7 @@ def matches(project_id: uuid.UUID, request: Request, preset: str | None = None, 
         "presets": {k: {"label": v["label"], "description": v["description"], "weights": v["weights"]} for k, v in PRESETS.items()},
         "total": out["total"], "page": out["page"], "page_size": out["page_size"], "pages": out["pages"],
         "week_start": out["week_start"],
+        "pay_basis": p.pay_basis or "hour", "task_minutes": {"min": p.task_minutes[0], "max": p.task_minutes[1]} if p.task_minutes else None,
         "embedding_model": p.embedding_model,
         "embedding_space": get_embedder().space_id,
         # False when the project vector is missing, from another embedding space or older than the project text:
@@ -191,13 +192,19 @@ def respond(membership_id: uuid.UUID, body: dict, user: User = Depends(require_e
     return service.to_membership_out(db, m, include_blockers=False)
 
 
+def _declaration_workflows(m) -> tuple[str, ...]:
+    """Team members also confirm declarations of a policy that covers staffing offers (they can do it here ahead of
+    an offer, or with the acceptance); someone still joining confirms what joining asks."""
+    return ("onboarding", "staffing") if m.status == "assigned" else ("onboarding",)
+
+
 @router.get("/me/memberships/{membership_id}/declarations")
 def membership_declarations(membership_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
     """The project declarations at the current project policy version, and which are still to be made."""
     from app.modules.compliance import policy as cp
 
     m = service.own_membership(db, experts.profile_for_user(db, user), membership_id)
-    required = cp.project_declarations(db, m.project_id)
+    required = cp.project_declarations(db, m.project_id, _declaration_workflows(m))
     missing = {d.key for d in cp.declared(db, "membership", m.id, required)}
     return [d.out() | {"declared": d.key not in missing} for d in required]
 
@@ -208,7 +215,7 @@ def make_declarations(membership_id: uuid.UUID, body: dict, user: User = Depends
     from app.modules.compliance import policy as cp
 
     m = service.own_membership(db, experts.profile_for_user(db, user), membership_id)
-    required = cp.project_declarations(db, m.project_id)
+    required = cp.project_declarations(db, m.project_id, _declaration_workflows(m))
     outstanding = cp.declared(db, "membership", m.id, required)
     cp.enforce(cp.Decision(cp.missing_declarations(outstanding, body.get("declarations") or [])))
     cp.record_declarations(db, user.id, "membership", m.id, outstanding)

@@ -1,0 +1,51 @@
+"""Scope records written before project scoping (PR 6, CodeRabbit round 1).
+
+* notifications.scope_unresolved: before 0013, project events were sent to every ops user with no project id. Rows
+  whose project can be read from their link (/ops/projects/<id>, /ops/jobs/<id>) get that project; the remaining
+  pre-0013 ops notifications are marked unresolved and shown to admins only, instead of being treated as platform-level
+  (which would show another project's details to an ops user assigned elsewhere). Experts' own notifications (links
+  under /expert, or recipients without an ops role) are untouched.
+* audit_events.project_id backfilled for support requests and job invitations (the 0013 backfill missed them).
+
+Additive and reversible: the downgrade drops the flag; backfilled project ids are left in place (they are facts).
+
+Revision ID: 0015
+Revises: 0014
+"""
+from typing import Sequence, Union
+
+import sqlalchemy as sa
+from alembic import op
+
+revision: str = "0015"
+down_revision: Union[str, Sequence[str], None] = "0014"
+branch_labels: Union[str, Sequence[str], None] = None
+depends_on: Union[str, Sequence[str], None] = None
+
+UUID_RE = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+
+
+def upgrade() -> None:
+    op.add_column("notifications", sa.Column("scope_unresolved", sa.Boolean(), nullable=False, server_default=sa.false()))
+    op.execute(f"""
+        UPDATE notifications n SET project_id = p.id FROM projects p
+        WHERE n.project_id IS NULL AND n.link ~ '^/ops/projects/{UUID_RE}'
+          AND p.id = substring(n.link from '^/ops/projects/({UUID_RE})')::uuid""")
+    op.execute(f"""
+        UPDATE notifications n SET project_id = j.project_id FROM jobs j
+        WHERE n.project_id IS NULL AND j.project_id IS NOT NULL AND n.link ~ '^/ops/jobs/{UUID_RE}'
+          AND j.id = substring(n.link from '^/ops/jobs/({UUID_RE})')::uuid""")
+    op.execute("""
+        UPDATE notifications n SET scope_unresolved = true
+        WHERE n.project_id IS NULL AND (n.link IS NULL OR n.link NOT LIKE '/expert%')
+          AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = n.user_id AND r.role IN ('ops', 'admin'))""")
+    op.execute("""
+        UPDATE audit_events a SET project_id = s.project_id FROM support_requests s
+        WHERE a.project_id IS NULL AND a.entity_type = 'support_request' AND a.entity_id = s.id AND s.project_id IS NOT NULL""")
+    op.execute("""
+        UPDATE audit_events a SET project_id = j.project_id FROM job_invitations i JOIN jobs j ON j.id = i.job_id
+        WHERE a.project_id IS NULL AND a.entity_type = 'job_invitation' AND a.entity_id = i.id AND j.project_id IS NOT NULL""")
+
+
+def downgrade() -> None:
+    op.drop_column("notifications", "scope_unresolved")

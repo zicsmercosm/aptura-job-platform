@@ -59,6 +59,7 @@ class StaffingRequest(IdMixin, TimestampMixin, Base):
     week_start: Mapped[date] = mapped_column(Date)
     mode: Mapped[str] = mapped_column(String(16))  # incremental (extra minutes) | target (project total)
     minutes: Mapped[int] = mapped_column(Integer)
+    tasks: Mapped[int | None] = mapped_column(Integer)  # demand given in tasks (task-based projects); minutes stay the unit
     skills: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     urgency: Mapped[str] = mapped_column(String(16), default="normal")  # normal | urgent
     role: Mapped[str | None] = mapped_column(String(64))
@@ -118,6 +119,8 @@ class StaffingInterest(IdMixin, TimestampMixin, Base):
     rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     currency: Mapped[str | None] = mapped_column(String(3))
     rate_unit: Mapped[str | None] = mapped_column(String(16))
+    min_minutes_per_task: Mapped[int | None] = mapped_column(Integer)  # snapshot, task-based estimates only
+    max_minutes_per_task: Mapped[int | None] = mapped_column(Integer)
     rate_basis: Mapped[str | None] = mapped_column(String(24))  # engagement_terms | advertised | none
     targeted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

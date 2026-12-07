@@ -39,7 +39,7 @@ def _fields(body: FormIn) -> dict:
 
 
 def policy_decision(db: Session, project_id: uuid.UUID, form_id: str, version: str, policy: dict) -> cp.Decision:
-    pp = cp.current_project_policy(db, project_id)
+    pp = cp.current_project_policy(db, project_id, "proposals")
     parent_ids = {d["id"] for d in (pp.declarations if pp else [])}
     return cp.validate_level("proposal", f"proposal_form:{form_id}", version, policy.get("rules"), policy.get("declarations"),
                              parent=pp.rules if pp else None, parent_declaration_ids=parent_ids)

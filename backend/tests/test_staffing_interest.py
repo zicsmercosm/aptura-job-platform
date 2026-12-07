@@ -186,3 +186,142 @@ def test_irrelevant_experts_cant_be_targeted(ops):
     _, eid = ready_expert(ops, "py@test.dev", "Python Only")
     res = ops.post(f"{API}/ops/staffing-requests/{r['id']}/interest", json={"expert_ids": [eid]})
     assert res.status_code == 422 and res.json()["error"]["code"] == "not_relevant"
+
+
+# --- CodeRabbit round 1 regressions ----------------------------------------------------------------------------------
+
+def _publish_policy(admin, project_id, keys, applies):
+    ws = admin.ok("GET", f"{API}/ops/projects/{project_id}/compliance")
+    ids = [next(t["id"] for t in ws["templates"] if t["key"] == k) for k in keys]
+    d = admin.ok("PUT", f"{API}/ops/projects/{project_id}/compliance/draft", json={"template_ids": ids, "applies_to": applies})
+    admin.ok("POST", f"{API}/ops/projects/{project_id}/compliance/draft/{d['id']}/publish", 201,
+             json={"revision": d["preview"]["revision"]})
+
+
+def test_a_staffing_only_policy_is_confirmed_before_extra_hours_are_accepted(ops):
+    """#51: a policy that applies only to staffing offers must be declared on acceptance, not skipped."""
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 5})
+    e, eid = member(ops, p, "decl@test.dev", "Decl Person", hours=10)
+    _publish_policy(ops, p["id"], ["client_confidentiality"], ["staffing"])
+    e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
+    req = request(ops, p, hours=10)
+    offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
+    listed = next(o for o in e.ok("GET", f"{API}/me/staffing-offers") if o["id"] == offer["id"])
+    keys = [d["key"] for d in listed["declarations"]]
+    assert any(k.endswith("client_confidentiality") for k in keys)
+    r = e.post(f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True})
+    assert r.status_code == 409 and r.json()["error"]["findings"][0]["code"] == "project_declaration_missing"
+    e.ok("POST", f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True, "declarations": keys})
+    assert ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}")["accepted_minutes"] == 300
+
+
+def test_answering_an_expired_offer_returns_the_interest_to_interested(ops):
+    """Outside-diff finding: the expired-response path committed without syncing the opportunity card."""
+    from datetime import timedelta
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 5})
+    e, eid = member(ops, p, "late@test.dev", "Late Person", hours=10)
+    e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
+    req = request(ops, p, hours=10)
+    ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
+    o = card(e)["opportunities"][0]
+    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
+                   json={"expert_id": eid, "hours": 5, "expires_in_hours": 1})
+    clock.set_now(WED + timedelta(hours=2))
+    r = e.post(f"{API}/me/staffing-offers/{offer['id']}/respond", json={"accept": True})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "offer_expired"
+    assert ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]["status"] == "interested"
+
+
+def test_interest_rounding_to_zero_minutes_is_rejected(ops):
+    """#30: 0.001h passed validation and was stored as interest in zero minutes."""
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 5})
+    e, eid = member(ops, p, "zero@test.dev", "Zero Person", hours=10)
+    req = request(ops, p, hours=10)
+    ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
+    o = card(e)["opportunities"][0]
+    r = e.post(f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 0.001})
+    assert r.status_code == 422 and card(e)["opportunities"][0]["status"] == "awaiting_response"
+
+
+def test_the_expert_sees_the_rate_they_answered_with(ops):
+    """#31: after answering, the card showed live project terms while ops saw the stored snapshot."""
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 5})
+    e, eid = ready_expert(ops, "rate@test.dev", "Rate Person")
+    req = request(ops, p, hours=10, advertised_rate=50)
+    ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
+    o = card(e)["opportunities"][0]
+    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 10})
+    import uuid as _uuid
+
+    from app.modules.workforce.models import StaffingRequest
+
+    with SessionLocal() as db:  # ops raise the advertised rate after the expert answered
+        db.get(StaffingRequest, _uuid.UUID(req["id"])).advertised_rate = 60
+        db.commit()
+    mine = card(e)["opportunities"][0]
+    theirs = ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]
+    assert mine["rate"] == theirs["rate"] == "50.00"
+    assert mine["potential_earnings"]["amount"] == theirs["potential_earnings"]["amount"]
+
+
+def test_a_replacement_offer_after_a_decline_updates_the_interest(ops):
+    """#29: offer B after the expert declined offer A was never linked, so accepting B left the interest declined."""
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 5})
+    e, eid = member(ops, p, "again@test.dev", "Again Person", hours=10)
+    e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
+    req = request(ops, p, hours=20)
+    ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
+    o = card(e)["opportunities"][0]
+    e.ok("POST", f"{API}/me/staffing-opportunities/{o['id']}/respond", json={"action": "interested", "hours": 5})
+    a = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
+    e.ok("POST", f"{API}/me/staffing-offers/{a['id']}/respond", json={"accept": False})
+    assert ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]["status"] == "declined"
+    b = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 4})
+    e.ok("POST", f"{API}/me/staffing-offers/{b['id']}/respond", json={"accept": True})
+    row = ops.ok("GET", f"{API}/ops/staffing-requests/{req['id']}/interest")[0]
+    assert row["status"] == "accepted" and row["reservation_id"] == b["id"]
+
+
+def test_reads_never_report_expired_for_an_interest_that_has_an_offer(ops):
+    """#32: the read path wrote "expired" (never committed) and could report it after an offer was issued."""
+    from app.modules.workforce import interest
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 5})
+    e, eid = member(ops, p, "read@test.dev", "Read Person", hours=10)
+    req = request(ops, p, hours=10)
+    ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": [eid]})
+    with SessionLocal() as db:
+        i = db.scalar(select(StaffingInterest))
+        i.status = "offer_issued"
+        r = i.request
+        r.status = "closed"  # no longer taking responses
+        assert interest.shown_status(i) == "offer_issued"
+        i.status = "interested"
+        assert interest.shown_status(i) == "expired"
+        before = i.status
+        interest.my_opportunities(db, db.get(__import__("app.modules.experts.models", fromlist=["ExpertProfile"]).ExpertProfile, i.expert_id))
+        assert i.status == before  # the read changed nothing
+        db.rollback()
+
+
+def test_unasked_candidates_move_up_after_the_first_page_is_asked(ops):
+    """#28: with more relevant members than a page, asked rows kept the page and later members were unreachable."""
+    from app.modules.workforce import interest
+    from app.modules.workforce.models import StaffingRequest
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Atlas", "capacity": 10})
+    ids = [member(ops, p, f"m{i}@test.dev", f"Member {i}", hours=5)[1] for i in range(3)]
+    req = request(ops, p, hours=10)
+    with SessionLocal() as db:
+        r = db.get(StaffingRequest, __import__("uuid").UUID(req["id"]))
+        first = interest.candidates(db, r, per_group=2)
+        assert first["more"]["member"] == 1 and len(first["groups"]["member"]) == 2
+        asked = [c["expert_id"] for c in first["groups"]["member"]]
+    ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/interest", json={"expert_ids": asked})
+    with SessionLocal() as db:
+        r = db.get(StaffingRequest, __import__("uuid").UUID(req["id"]))
+        second = interest.candidates(db, r, per_group=2)
+        top = second["groups"]["member"][0]
+        assert top["interest_status"] is None and top["expert_id"] in set(ids) - set(asked)

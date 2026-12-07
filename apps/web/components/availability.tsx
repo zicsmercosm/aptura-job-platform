@@ -199,32 +199,60 @@ export function AvailabilityCard() {
   );
 }
 
-type Offer = { id: string; project_name: string; week_start: string; minutes: number; status: string; expires_at: string; role: string | null; notes: string };
+type Declaration = { key: string; text: string };
+type Offer = { id: string; project_name: string; week_start: string; minutes: number; status: string; expires_at: string;
+  role: string | null; notes: string; declarations?: Declaration[] };
 
 export function StaffingOffers() {
-  const qc = useQueryClient();
   const q = useQuery({ queryKey: ["staffing-offers"], queryFn: () => api<Offer[]>("/me/staffing-offers"), refetchInterval: 30_000 });
-  const respond = useMutation({
-    mutationFn: ({ id, accept }: { id: string; accept: boolean }) => post(`/me/staffing-offers/${id}/respond`, { accept }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["staffing-offers"] }); qc.invalidateQueries({ queryKey: ["availability-next"] }); toast.success("Response saved"); },
-    onError: (e) => toast.error((e as Error).message),
-  });
   const open = (q.data ?? []).filter((o) => o.status === "offered");
   if (!open.length) return null;
   return (
     <Card className="space-y-3 border-primary/40 ring-1 ring-primary/15" data-testid="staffing-offers">
       <SectionHeader icon={Clock} title="Offers of extra hours" description="Accepting adds the hours to your commitments for that week." />
-      {open.map((o) => (
-        <div key={o.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-2/50 p-3 text-sm">
-          <div className="min-w-0"><p className="font-medium">{o.project_name}: <span className="tnum">{hrs(o.minutes)}</span> in the week of {o.week_start}</p>
-            <p className="mt-0.5 text-xs text-muted">{o.role ? `${o.role} · ` : ""}{o.notes} <span className="whitespace-nowrap">Expires {new Date(o.expires_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span></p></div>
-          <div className="flex gap-2">
-            <Button size="sm" loading={respond.isPending} onClick={() => respond.mutate({ id: o.id, accept: true })}>Accept</Button>
-            <Button size="sm" variant="secondary" loading={respond.isPending} onClick={() => respond.mutate({ id: o.id, accept: false })}>Decline</Button>
-          </div>
-        </div>
-      ))}
+      {open.map((o) => <OfferRow key={o.id} o={o} />)}
     </Card>
+  );
+}
+
+/** One offer. A project policy that covers staffing offers asks its declarations here: Accept stays disabled until
+ * each is ticked, and the ticked keys go with the acceptance. */
+function OfferRow({ o }: { o: Offer }) {
+  const qc = useQueryClient();
+  const decls = o.declarations ?? [];
+  const [ticked, setTicked] = useState<string[]>([]);
+  const respond = useMutation({
+    mutationFn: (accept: boolean) => post(`/me/staffing-offers/${o.id}/respond`, { accept, declarations: accept ? ticked : [] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["staffing-offers"] }); qc.invalidateQueries({ queryKey: ["availability-next"] });
+      qc.invalidateQueries({ queryKey: ["my-opportunities"] }); toast.success("Response saved");
+    },
+    onError: (e) => toast.error((e as Error).message),
+  });
+  const missing = decls.some((d) => !ticked.includes(d.key));
+  return (
+    <div className="space-y-2 rounded-lg border border-border bg-surface-2/50 p-3 text-sm" data-testid="staffing-offer">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0"><p className="font-medium">{o.project_name}: <span className="tnum">{hrs(o.minutes)}</span> in the week of {o.week_start}</p>
+          <p className="mt-0.5 text-xs text-muted">{o.role ? `${o.role} · ` : ""}{o.notes} <span className="whitespace-nowrap">Expires {new Date(o.expires_at).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })}</span></p></div>
+        <div className="flex gap-2">
+          <Button size="sm" loading={respond.isPending && respond.variables === true} disabled={missing} onClick={() => respond.mutate(true)}>Accept</Button>
+          <Button size="sm" variant="secondary" loading={respond.isPending && respond.variables === false} onClick={() => respond.mutate(false)}>Decline</Button>
+        </div>
+      </div>
+      {decls.length > 0 && (
+        <fieldset className="space-y-1.5 border-t border-border pt-2" data-testid="offer-declarations">
+          <legend className="text-xs font-medium text-muted">To accept, confirm the project declarations:</legend>
+          {decls.map((d) => (
+            <label key={d.key} className="flex items-start gap-2 text-xs">
+              <input type="checkbox" className="mt-0.5" checked={ticked.includes(d.key)}
+                onChange={(e) => setTicked((t) => e.target.checked ? [...t, d.key] : t.filter((k) => k !== d.key))} />
+              <span>{d.text}</span>
+            </label>
+          ))}
+        </fieldset>
+      )}
+    </div>
   );
 }
 

@@ -79,10 +79,9 @@ def download(resource_id: uuid.UUID, user: User = Depends(current_user), db: Ses
     r = db.get(ProjectResource, resource_id)
     if r is None or not r.storage_key:
         raise not_found("File")
-    if user.has_role("ops", "admin"):
-        if not load_scope(db, user).can_access(r.project_id):
-            raise not_found("File")
-    else:
+    # Ops managing the project may download any of its files; otherwise (an expert, or an ops account that is also a
+    # member of a project it doesn't manage) the expert membership and audience rules apply.
+    if not (user.has_role("ops", "admin") and load_scope(db, user).can_access(r.project_id)):
         e = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user.id))
         if e is None or not r.published or r.audience not in service.audiences_for(service.membership(db, r.project_id, e.id)):
             raise not_found("File")

@@ -13,11 +13,12 @@ export type Potential = {
   illustrative_target_minutes: number | null;
 };
 type Cand = { expert_id: string; name: string; headline: string | null; cohort: string; membership_id: string | null;
-  matched_skills: string[]; capacity: Potential; requirements: { code: string; message: string }[]; interest_status: string | null };
-type Candidates = { week_start: string; labels: Record<string, string>; groups: Record<string, Cand[]>; accepting_responses: boolean; notice: string };
+  matched_skills: string[]; capacity: Potential; spare_tasks?: { min: number; max: number } | null; requirements: { code: string; message: string }[]; interest_status: string | null };
+type Candidates = { week_start: string; labels: Record<string, string>; groups: Record<string, Cand[]>; more?: Record<string, number>; accepting_responses: boolean; notice: string };
 type Resp = { id: string; expert_id: string; name: string; cohort: string; status: string; interested_minutes: number | null;
   confirmed_total_minutes: number | null; capacity: Potential; rate: string | null; currency: string | null; rate_unit: string | null;
-  rate_basis: string; potential_earnings: { amount: string | null; currency: string | null; method: string; note: string };
+  rate_basis: string; potential_earnings: { amount: string | null; amount_max?: string | null; currency: string | null; method: string; note: string;
+    expected_tasks?: { min: number; max: number } | null };
   next_step: string | null; membership_id: string | null; responded_at: string | null };
 
 export function spareText(c: Potential) {
@@ -64,7 +65,7 @@ export function InterestPanel({ requestId, projectId, onOffer, open }: { request
               <Link className="font-medium hover:underline" href={`/ops/experts/${r.expert_id}`}>{r.name}</Link>
               <StatusBadge status={r.status} />
               {r.interested_minutes != null && <span className="tnum">{hrs(r.interested_minutes)}</span>}
-              {r.potential_earnings.amount && <span className="tnum text-xs text-muted">≈ {r.potential_earnings.currency} {r.potential_earnings.amount}{r.rate_basis !== "engagement_terms" ? " (indicative)" : ""}</span>}
+              {r.potential_earnings.amount && <span className="tnum text-xs text-muted">≈ {r.potential_earnings.currency} {r.potential_earnings.amount}{r.potential_earnings.amount_max && r.potential_earnings.amount_max !== r.potential_earnings.amount ? `–${r.potential_earnings.amount_max}` : ""}{r.potential_earnings.expected_tasks ? ` for ${r.potential_earnings.expected_tasks.min}–${r.potential_earnings.expected_tasks.max} tasks` : ""}{r.rate_basis !== "engagement_terms" ? " (indicative)" : ""}</span>}
               <span className="text-xs text-muted">{spareText(r.capacity)}</span>
               {r.next_step && <Badge tone={r.next_step === "make_offer" ? "success" : "warning"}>{NEXT[r.next_step]}</Badge>}
               {open && r.next_step === "make_offer" && r.interested_minutes && (
@@ -80,7 +81,7 @@ export function InterestPanel({ requestId, projectId, onOffer, open }: { request
           <Callout tone="neutral" className="text-xs">{cands.data.notice} Experts outside the project see the opportunity title only, never the project or client.</Callout>
           {Object.entries(cands.data.groups).map(([cohort, rows]) => (
             <fieldset key={cohort} className="rounded-lg border border-border p-3">
-              <legend className="px-1 text-sm font-medium">{cands.data!.labels[cohort]} <span className="text-muted">({rows.length})</span></legend>
+              <legend className="px-1 text-sm font-medium">{cands.data!.labels[cohort]} <span className="text-muted">({rows.length}{cands.data!.more?.[cohort] ? ` shown, ${cands.data!.more[cohort]} more after you ask these` : ""})</span></legend>
               {rows.length === 0 ? <p className="text-xs text-muted">Nobody right now.</p> : (
                 <ul className="space-y-1.5 text-sm">
                   {rows.map((c) => {
@@ -91,7 +92,7 @@ export function InterestPanel({ requestId, projectId, onOffer, open }: { request
                           checked={picked.includes(c.expert_id)} onChange={(e) => setPicked(e.target.checked ? [...picked, c.expert_id] : picked.filter((x) => x !== c.expert_id))} />
                         <label htmlFor={`ask-${requestId}-${c.expert_id}`} className="font-medium">{c.name}</label>
                         {c.matched_skills.map((s) => <Badge key={s} tone="info">{s}</Badge>)}
-                        <span className="text-xs text-muted">{spareText(c.capacity)}</span>
+                        <span className="text-xs text-muted">{spareText(c.capacity)}{c.spare_tasks ? ` · ≈ ${c.spare_tasks.min}–${c.spare_tasks.max} tasks` : ""}</span>
                         {asked && <StatusBadge status={c.interest_status!} />}
                         {c.requirements.length > 0 && <span className="w-full pl-6 text-xs text-muted">Before an offer: {c.requirements.map((r) => r.message).join(" · ")}</span>}
                       </li>

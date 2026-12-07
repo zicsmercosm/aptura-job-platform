@@ -54,7 +54,11 @@ export default function NewJob() {
             </Field>
             {f.job_type === "project" ? (
               <Field label="Project" htmlFor="project">
-                <Select id="project" required value={f.project_id} onChange={(e) => set({ project_id: e.target.value })}>
+                <Select id="project" required value={f.project_id} onChange={(e) => {
+                  // A task-based project's jobs default to per-task pay (ops can still change it below).
+                  const basis = projects?.find((p) => p.id === e.target.value)?.pay_basis;
+                  set({ project_id: e.target.value, ...(basis ? { pay_unit: basis } : {}) });
+                }}>
                   <option value="">Choose a project…</option>
                   {projects?.filter((p) => p.status === "open").map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
                 </Select>

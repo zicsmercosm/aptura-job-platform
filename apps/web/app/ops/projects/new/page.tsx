@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AssessmentPicker } from "@/components/assessment-picker";
 import { InterviewPicker } from "@/components/interview-picker";
-import { Button, Card, ErrorBox, Field, Input, PageHeader, TagInput, Textarea } from "@/components/ui";
+import { Button, Card, ErrorBox, Field, Input, PageHeader, Select, TagInput, Textarea } from "@/components/ui";
 import { post } from "@/lib/api";
 import type { Project } from "@/lib/types";
 
@@ -14,6 +14,7 @@ export default function NewProject() {
   const [f, setF] = useState({
     name: "", client_name: "", description: "", capacity: "5", mandatory_skills: [] as string[], preferred_skills: [] as string[],
     domains: [] as string[], min_years_experience: "", default_rate: "", currency: "USD", weekly_hours: "", start_date: "", end_date: "",
+    pay_basis: "hour" as "hour" | "task", min_minutes_per_task: "", max_minutes_per_task: "",
     assessment_version_ids: [] as string[], interview_version_ids: [] as string[],
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
@@ -23,6 +24,8 @@ export default function NewProject() {
       min_years_experience: f.min_years_experience ? Number(f.min_years_experience) : null,
       default_rate: f.default_rate ? Number(f.default_rate) : null, weekly_hours: f.weekly_hours ? Number(f.weekly_hours) : null,
       start_date: f.start_date || null, end_date: f.end_date || null,
+      min_minutes_per_task: f.pay_basis === "task" && f.min_minutes_per_task ? Number(f.min_minutes_per_task) : null,
+      max_minutes_per_task: f.pay_basis === "task" && f.max_minutes_per_task ? Number(f.max_minutes_per_task) : null,
     }),
     onSuccess: (p) => { qc.invalidateQueries({ queryKey: ["projects"] }); router.push(`/ops/projects/${p.id}`); },
   });
@@ -50,8 +53,23 @@ export default function NewProject() {
         </Card>
         <Card className="space-y-4">
           <h2 className="font-semibold">Terms and project tests</h2>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label="Pay basis" htmlFor="basis" hint="How pay is calculated by default. Each expert's terms can still differ.">
+              <Select id="basis" value={f.pay_basis} onChange={(e) => set({ pay_basis: e.target.value as "hour" | "task" })}>
+                <option value="hour">Hourly</option><option value="task">Per accepted task</option>
+              </Select>
+            </Field>
+            {f.pay_basis === "task" && <>
+              <Field label="Minimum minutes per task" htmlFor="tmin" hint="The fastest a task is expected to take">
+                <Input id="tmin" type="number" min={1} max={480} required value={f.min_minutes_per_task} onChange={(e) => set({ min_minutes_per_task: e.target.value })} />
+              </Field>
+              <Field label="Maximum minutes per task" htmlFor="tmax" hint="The slowest; tasks requested in bulk are planned at this pace">
+                <Input id="tmax" type="number" min={Number(f.min_minutes_per_task) || 1} max={480} required value={f.max_minutes_per_task} onChange={(e) => set({ max_minutes_per_task: e.target.value })} />
+              </Field>
+            </>}
+          </div>
           <div className="grid gap-4 sm:grid-cols-4">
-            <Field label="Default rate" htmlFor="rate"><Input id="rate" type="number" min={0} step="0.01" value={f.default_rate} onChange={(e) => set({ default_rate: e.target.value })} /></Field>
+            <Field label={f.pay_basis === "task" ? "Default rate per task" : "Default rate per hour"} htmlFor="rate"><Input id="rate" type="number" min={0} step="0.01" value={f.default_rate} onChange={(e) => set({ default_rate: e.target.value })} /></Field>
             <Field label="Currency" htmlFor="cur"><Input id="cur" maxLength={3} value={f.currency} onChange={(e) => set({ currency: e.target.value.toUpperCase() })} /></Field>
             <Field label="Start" htmlFor="sd"><Input id="sd" type="date" value={f.start_date} onChange={(e) => set({ start_date: e.target.value })} /></Field>
             <Field label="End" htmlFor="ed"><Input id="ed" type="date" value={f.end_date} onChange={(e) => set({ end_date: e.target.value })} /></Field>

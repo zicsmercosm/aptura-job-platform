@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import or_, select
+from sqlalchemy import exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.errors import not_found
@@ -87,8 +87,9 @@ def support_project(req) -> uuid.UUID | None:
 # --- Shared qualifications -------------------------------------------------------------------------------------
 
 def projects_of_attempt(db: Session, attempt) -> set[uuid.UUID | None]:
-    """Projects an assessment attempt counts for: requirements it satisfied, or open requirements for the same version
-    on this expert's applications and memberships. None: an evergreen application or no requirement at all."""
+    """Projects an assessment attempt counts for: requirements it satisfied, or still-unsatisfied requirements for the
+    same version on this expert's applications and memberships (a requirement satisfied by another attempt doesn't
+    open this one to that project). None: an evergreen application or no requirement at all."""
     from app.modules.applications.models import Application
     from app.modules.assessments.models import AssessmentRequirement
     from app.modules.jobs.models import Job
@@ -102,6 +103,7 @@ def projects_of_attempt(db: Session, attempt) -> set[uuid.UUID | None]:
         .outerjoin(ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id)
         .where(or_(AssessmentRequirement.satisfying_attempt_id == attempt.id,
                    (AssessmentRequirement.version_id == attempt.version_id)
+                   & AssessmentRequirement.satisfying_attempt_id.is_(None)
                    & or_(Application.expert_id == attempt.expert_id, ProjectMembership.expert_id == attempt.expert_id)))
     ).all()
     out: set[uuid.UUID | None] = {job_pid if mem_pid is None else mem_pid for job_pid, mem_pid in rows}
@@ -127,9 +129,75 @@ def projects_of_session(db: Session, session) -> set[uuid.UUID | None]:
         .outerjoin(Application, Application.id == InterviewRequirement.application_id)
         .outerjoin(Job, Job.id == Application.job_id)
         .outerjoin(ProjectMembership, ProjectMembership.id == InterviewRequirement.membership_id)
-        .where(InterviewRequirement.satisfying_session_id == session.id)).all()
+        # Requirements this session satisfied, and this expert's pending requirements on the same version (a session
+        # started from the catalogue has no application or membership until it is decided).
+        .where(or_(InterviewRequirement.satisfying_session_id == session.id,
+                   (InterviewRequirement.version_id == session.version_id) & (InterviewRequirement.status == "pending")
+                   & InterviewRequirement.satisfying_session_id.is_(None)
+                   & or_(Application.expert_id == session.expert_id, ProjectMembership.expert_id == session.expert_id)))).all()
     out |= {job_pid if mem_pid is None else mem_pid for job_pid, mem_pid in rows}
     return out or {None}
+
+
+def _attempt_requirement_rows(attempt_cls):
+    """Correlated requirement rows of an attempt (the same rows projects_of_attempt reads), with their project."""
+    from app.modules.applications.models import Application
+    from app.modules.assessments.models import AssessmentRequirement
+    from app.modules.jobs.models import Job
+    from app.modules.projects.models import ProjectMembership
+
+    pid = func.coalesce(ProjectMembership.project_id, Job.project_id)
+    rows = (select(literal(1)).select_from(AssessmentRequirement)
+            .outerjoin(Application, Application.id == AssessmentRequirement.application_id)
+            .outerjoin(Job, Job.id == Application.job_id)
+            .outerjoin(ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id)
+            .where(or_(AssessmentRequirement.satisfying_attempt_id == attempt_cls.id,
+                       (AssessmentRequirement.version_id == attempt_cls.version_id)
+                       & AssessmentRequirement.satisfying_attempt_id.is_(None)
+                       & or_(Application.expert_id == attempt_cls.expert_id,
+                             ProjectMembership.expert_id == attempt_cls.expert_id))))
+    return rows, pid
+
+
+def attempt_in_view(scope: Scope, permission: str | None = "talent.manage"):
+    """SQL form of queues.in_view_any(scope, projects_of_attempt(...)): filter attempts in the query, before any
+    limit, instead of loading every attempt and resolving each one. tests/test_project_scope.py checks that both
+    agree."""
+    from app.modules.assessments.models import AssessmentAttempt
+
+    rows, pid = _attempt_requirement_rows(AssessmentAttempt)
+    clause = exists(rows.where(pid.is_not(None), scope.where(pid)))
+    if scope.platform(permission):  # None: no requirement at all, or an evergreen one
+        clause = clause | ~exists(rows) | exists(rows.where(pid.is_(None)))
+    return clause
+
+
+def session_in_view(scope: Scope, permission: str | None = "talent.manage"):
+    """SQL form of queues.in_view_any(scope, projects_of_session(...))."""
+    from app.modules.applications.models import Application
+    from app.modules.interviews.models import InterviewRequirement, InterviewSession as S
+    from app.modules.jobs.models import Job
+    from app.modules.projects.models import ProjectMembership
+
+    pid = func.coalesce(ProjectMembership.project_id, Job.project_id)
+    rows = (select(literal(1)).select_from(InterviewRequirement)
+            .outerjoin(Application, Application.id == InterviewRequirement.application_id)
+            .outerjoin(Job, Job.id == Application.job_id)
+            .outerjoin(ProjectMembership, ProjectMembership.id == InterviewRequirement.membership_id)
+            .where(or_(InterviewRequirement.satisfying_session_id == S.id,
+                       (InterviewRequirement.version_id == S.version_id) & (InterviewRequirement.status == "pending")
+                       & InterviewRequirement.satisfying_session_id.is_(None)
+                       & or_(Application.expert_id == S.expert_id, ProjectMembership.expert_id == S.expert_id))))
+    own_m = select(ProjectMembership.project_id).where(ProjectMembership.id == S.membership_id)
+    own_a = select(Job.project_id).select_from(Application).join(Job, Job.id == Application.job_id).where(Application.id == S.application_id)
+    clause = (exists(own_m.where(scope.where(ProjectMembership.project_id)))
+              | exists(own_a.where(Job.project_id.is_not(None), scope.where(Job.project_id)))
+              | exists(rows.where(pid.is_not(None), scope.where(pid))))
+    if scope.platform(permission):
+        clause = (clause | exists(own_a.where(Job.project_id.is_(None))) | exists(rows.where(pid.is_(None)))
+                  | (S.membership_id.is_(None) & S.application_id.is_(None) & ~exists(rows))
+                  | (S.membership_id.is_not(None) & ~exists(own_m)))
+    return clause
 
 
 def check_any(scope: Scope, projects: set[uuid.UUID | None], permission: str | None, what: str) -> None:

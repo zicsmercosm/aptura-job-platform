@@ -36,8 +36,12 @@ def expert_record(db: Session, expert_id: uuid.UUID, scope=None) -> dict:
     return {**_full(db, e), "access": "full"}
 
 
+def _names(db: Session, ids: set) -> dict:
+    ids = {i for i in ids if i}
+    return dict(db.execute(select(User.id, User.full_name).where(User.id.in_(ids))).all()) if ids else {}
+
+
 def _full(db: Session, e: ExpertProfile) -> dict:
-    users = dict(db.execute(select(User.id, User.full_name)).all())
     apps = db.scalars(select(Application).where(Application.expert_id == e.id).order_by(Application.submitted_at.desc())).all()
     attempts = db.scalars(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == e.id).order_by(AssessmentAttempt.started_at.desc())).all()
     offers = db.scalars(select(Offer).where(Offer.expert_id == e.id).order_by(Offer.created_at.desc())).all()
@@ -53,6 +57,7 @@ def _full(db: Session, e: ExpertProfile) -> dict:
     timeline = db.scalars(select(AuditEvent).where(AuditEvent.expert_id == e.id).order_by(AuditEvent.created_at.desc()).limit(200)).all()
     docs = db.scalars(select(ExpertDocument).where(ExpertDocument.expert_id == e.id).order_by(ExpertDocument.created_at.desc())).all()
     r = readiness(db, e.id)
+    users = _names(db, {n.author_id for n in notes} | {ev.actor_id for ev in timeline})
     related = {s.related_expert_id: db.get(ExpertProfile, s.related_expert_id) for s in signals}
     return {
         "profile": service.to_profile_out(db, e, include_analysis=True).model_dump(mode="json"),
@@ -117,6 +122,12 @@ def _project_slice(db: Session, e: ExpertProfile, scope, rec: dict) -> dict:
     offers = {o.id: o for o in db.scalars(select(Offer).where(Offer.expert_id == e.id)).all()}
     rec["offers"] = [o for o in rec["offers"] if offer_project(db, offers[uuid.UUID(o["id"])]) in mine]
     rec["identity"] = []
+    # Readiness says which platform step is outstanding, never an identity review's reason.
+    from app.modules.intelligence.search import GENERIC_BLOCKERS
+
+    rec["readiness"] = {**rec["readiness"], "identity_reason": None,
+                        "blockers": [{"code": b["code"], "message": GENERIC_BLOCKERS.get(b["code"], "A platform onboarding step is outstanding")}
+                                     for b in rec["readiness"]["blockers"]]}
     rec["contracts"] = [{"name": c["name"], "version": c["version"], "signed_at": c["signed_at"]} for c in rec["contracts"]]
     other = [m for m in rec["memberships"] if uuid.UUID(str(m["project_id"])) not in mine]
     rec["memberships"] = [m for m in rec["memberships"] if uuid.UUID(str(m["project_id"])) in mine]
@@ -125,9 +136,9 @@ def _project_slice(db: Session, e: ExpertProfile, scope, rec: dict) -> dict:
     notes = {n.id: n for n in db.scalars(select(ExpertNote).where(ExpertNote.expert_id == e.id)).all()}
     rec["notes"] = [n for n in rec["notes"] if notes[uuid.UUID(n["id"])].project_id in mine]
     rec["integrity_signals"] = []
-    users = dict(db.execute(select(User.id, User.full_name)).all())
     timeline = db.scalars(select(AuditEvent).where(AuditEvent.expert_id == e.id, AuditEvent.project_id.in_(mine or [uuid.uuid4()]))
                           .order_by(AuditEvent.created_at.desc()).limit(200)).all()
+    users = _names(db, {ev.actor_id for ev in timeline})
     rec["timeline"] = [{"at": ev.created_at.isoformat(), "actor": users.get(ev.actor_id, "System") if ev.actor_id else "System",
                         "action": ev.action, "entity_type": ev.entity_type, "from_state": ev.from_state, "to_state": ev.to_state,
                         "reason": ev.reason} for ev in timeline]

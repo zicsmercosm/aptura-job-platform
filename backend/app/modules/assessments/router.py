@@ -65,7 +65,12 @@ def create(body: AssessmentIn, scope: Scope = Depends(_LIB), db: Session = Depen
 
 @router.post("/ops/assessments/generate", status_code=201)
 def generate(body: GenerateIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
-    """Draft an assessment from a brief with the configured LLM (or a labelled template in fixture mode)."""
+    """Draft an assessment from a brief with the configured LLM (or a labelled template in fixture mode). A project or
+    job named as the source must be one the user can see: library.manage doesn't open every project's brief."""
+    if body.project_id is not None:
+        resolve.project(db, scope, body.project_id)
+    if body.job_id is not None:
+        resolve.job(db, scope, body.job_id)
     d = authoring.generate(db, body, scope.user)
     db.commit()
     db.refresh(d)
@@ -142,7 +147,9 @@ def grant_attempt(expert_id: uuid.UUID, version_id: uuid.UUID, body: GrantIn, sc
     """An extra attempt for an expert linked to one of the user's projects (the talent-pool owner: anyone)."""
     if expert_access(db, scope, expert_id) == "summary":
         raise not_found("Expert")
-    g = authoring.grant_attempt(db, expert_id, version_id, body.reason, scope.user)
+    # The extra attempt belongs to the expert; only requirements in projects this user manages are reopened.
+    g = authoring.grant_attempt(db, expert_id, version_id, body.reason, scope.user,
+                                in_scope=lambda pid: scope.can_access(pid) if pid else scope.has("talent.manage"))
     db.commit()
     return {"id": str(g.id), "extra": g.extra, "allowed": service.attempts_allowed(db, expert_id, db.get(AssessmentVersion, version_id))}
 

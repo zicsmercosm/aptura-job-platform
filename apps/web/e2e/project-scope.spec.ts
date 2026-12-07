@@ -74,17 +74,28 @@ test("admins see every project, manage access, and revocation applies on the nex
   await card.getByRole("button", { name: `Revoke ${MERIDIAN} from Ben Hughes` }).click();
   await admin.getByRole("textbox", { name: "Reason" }).fill("Browser test: moved to another team");
   await admin.getByRole("button", { name: "Revoke access" }).click();
-  await expect(card.getByText("No projects")).toBeVisible();
+  try {
+    await expect(card.getByText("No projects")).toBeVisible();
+    await target.reload();
+    await expect(target.getByText("No projects assigned yet")).toBeVisible();
 
-  await target.reload();
-  await expect(target.getByText("No projects assigned yet")).toBeVisible();
-
-  // Restore the demo assignment for later runs.
-  await card.getByLabel("Project to assign to Ben Hughes").selectOption({ label: MERIDIAN });
-  await card.getByRole("button", { name: "Assign", exact: true }).click();
-  await expect(card.getByRole("button", { name: `Revoke ${MERIDIAN} from Ben Hughes` })).toBeVisible();
-  await target.reload();
-  await expect(target.getByText("No projects assigned yet")).toHaveCount(0);
+    // Restore through the UI (the path under test).
+    await card.getByLabel("Project to assign to Ben Hughes").selectOption({ label: MERIDIAN });
+    await card.getByRole("button", { name: "Assign", exact: true }).click();
+    await expect(card.getByRole("button", { name: `Revoke ${MERIDIAN} from Ben Hughes` })).toBeVisible();
+    await target.reload();
+    await expect(target.getByText("No projects assigned yet")).toHaveCount(0);
+  } finally {
+    // Whatever failed above, leave the demo assignment in place for later runs (already active is fine).
+    const users: { users: { id: string; email: string; assignments: { project_name: string; active: boolean }[] }[] } =
+      await (await admin.request.get("/api/v1/admin/ops-users", { headers })).json();
+    const ben = users.users.find((u) => u.email === "ops.meridian@aptura.dev")!;
+    if (!ben.assignments.some((a) => a.active && a.project_name === MERIDIAN)) {
+      const all: { id: string; name: string }[] = await (await admin.request.get("/api/v1/ops/projects", { headers })).json();
+      await admin.request.post(`/api/v1/admin/ops-users/${ben.id}/assignments`, {
+        headers, data: { project_id: all.find((p) => p.name === MERIDIAN)!.id, note: "Restored by the browser test" } });
+    }
+  }
 });
 
 test("ordinary ops can't open the team access page or its API", async ({ browser }) => {
@@ -126,4 +137,27 @@ test("an expert sees additional work next to their availability, without the pro
   await expect(opp).toContainText("Interest sent");
   await opp.getByRole("button", { name: "Withdraw interest" }).click();
   await expect(opp).toContainText("Withdrawn");
+});
+
+test("expert records open for project ops: a candidate summary for unlinked experts, contracts without hashes", async ({ browser }) => {
+  // CodeRabbit #46/#47: the page read full-record fields (integrity signals, contract sha256) that project and summary
+  // responses leave out, so it crashed for project ops.
+  const page = await login(browser, "ops.atlas@aptura.dev");
+  const found: { id: string }[] = await (await page.request.get("/api/v1/ops/talent", { headers })).json();
+  let summaryId: string | undefined;
+  let projectId: string | undefined;
+  for (const x of found) {
+    const rec = await (await page.request.get(`/api/v1/ops/experts/${x.id}`, { headers })).json();
+    if (rec.access === "summary" && !summaryId) summaryId = x.id;
+    if (rec.access === "project" && rec.contracts.length > 0 && !projectId) projectId = x.id;
+    if (summaryId && projectId) break;
+  }
+  expect(summaryId, "an expert with no link to Atlas").toBeTruthy();
+  expect(projectId, "an Atlas expert who signed the MSA").toBeTruthy();
+  await page.goto(`/ops/experts/${summaryId}`);
+  await expect(page.getByTestId("candidate-summary")).toBeVisible();
+  await expect(page.getByText("Candidate summary for talent discovery")).toBeVisible();
+  await page.goto(`/ops/experts/${projectId}`);
+  await expect(page.getByTestId("contract-line").first()).toBeVisible();
+  await expect(page.getByTestId("contract-line").first()).not.toContainText("sha256");
 });

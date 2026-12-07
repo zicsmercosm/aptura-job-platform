@@ -72,7 +72,7 @@ def project_context(db: Session, project_id: uuid.UUID) -> dict:
         s = staffing.summary(db, r)
         c = interest.counts(db, r)
         staffing_out.append({k: s[k] for k in ("week_start", "mode", "required_minutes", "accepted_minutes",
-                                                "pending_minutes", "remaining_minutes", "skills", "urgency", "role",
+                                                "pending_minutes", "remaining_minutes", "required_tasks", "remaining_tasks", "skills", "urgency", "role",
                                                 "status")} | {"interest": c["interest"],
                                                               "accepting_responses": c.get("accepting_responses")})
 
@@ -84,8 +84,18 @@ def project_context(db: Session, project_id: uuid.UUID) -> dict:
                           .outerjoin(ProjectMembership, ProjectMembership.id == AssessmentRequirement.membership_id)
                           .where((Job.project_id == project_id) | (ProjectMembership.project_id == project_id))
                           .group_by(AssessmentRequirement.status)).all()
+    from app.modules.interviews.models import InterviewRequirement
 
-    pp = cp.current_project_policy(db, project_id)
+    # Interviews block assignment too: count them with the same application and membership project filters.
+    req_rows = list((Counter(dict(req_rows)) + Counter(dict(db.execute(
+        select(InterviewRequirement.status, func.count())
+        .outerjoin(Application, Application.id == InterviewRequirement.application_id)
+        .outerjoin(Job, Job.id == Application.job_id)
+        .outerjoin(ProjectMembership, ProjectMembership.id == InterviewRequirement.membership_id)
+        .where((Job.project_id == project_id) | (ProjectMembership.project_id == project_id))
+        .group_by(InterviewRequirement.status)).all()))).items())
+
+    pp = cp.latest_project_policy(db, project_id)
     templates = []
     if pp and pp.template_ids:
         templates = [f"{t.title} v{t.version}" for t in db.scalars(select(PolicyTemplate).where(PolicyTemplate.id.in_(pp.template_ids)))]
@@ -100,7 +110,8 @@ def project_context(db: Session, project_id: uuid.UUID) -> dict:
         ProjectResource.project_id == project_id).order_by(ProjectResource.title).limit(15)).all()
 
     return {
-        "project": {"name": p.name, "status": p.status},
+        "project": {"name": p.name, "status": p.status, "pay_basis": p.pay_basis or "hour",
+                    "minutes_per_task": {"min": p.task_minutes[0], "max": p.task_minutes[1]} if p.task_minutes else None},
         "next_week_start": week.isoformat(),
         "capacity": {"members_by_status": dict(by_status),
                      "committed_minutes_next_week": staffing.project_committed(db, project_id, week)},

@@ -13,7 +13,9 @@ type Opp = {
   id: string; title: string; summary: string | null; is_member: boolean; role: string | null; skills: string[]; urgency: string;
   remaining_demand_minutes: number; status: string; interested_minutes: number | null;
   rate: string | null; currency: string | null; rate_unit: string | null; rate_indicative: boolean; rate_basis: string;
-  potential_earnings: { amount: string | null; currency: string | null; method: string; note: string };
+  potential_earnings: { amount: string | null; amount_max?: string | null; currency: string | null; method: string; note: string;
+    expected_tasks?: { min: number; max: number } | null };
+  task_minutes?: { min: number; max: number } | null;
   requirements: { code: string; message: string }[]; deadline: string; accepting_responses: boolean; can_update: boolean; can_withdraw: boolean;
 };
 type Week = { week_start: string; starts_at: string; capacity: Potential; opportunities: Opp[]; potential_earnings_by_currency: Record<string, string> };
@@ -34,10 +36,24 @@ function CapacityLine({ c, illustrative }: { c: Potential; illustrative: number 
   return <p className="text-sm">Your availability for this week is unknown. Tell us how many hours you could work in total. <span className="text-muted">({illustrative}h is only an example, not an assumption.)</span></p>;
 }
 
+const money = (n: number) => (Math.round(n * 100) / 100).toFixed(2);
+
 function estimate(o: Opp, hours: number) {
   if (!o.rate || o.rate_unit !== "hour" || !hours) return null;
-  return (Math.round(hours * Number(o.rate) * 100) / 100).toFixed(2);
+  return money(hours * Number(o.rate));
 }
+
+/** Per-task pay: the hours become a range of tasks (slowest to fastest expected pace), times the per-task rate. Mirrors
+ * the server's estimate (whole tasks only). */
+function taskEstimate(o: Opp, hours: number) {
+  const tm = o.task_minutes;
+  if (!o.rate || o.rate_unit !== "task" || !tm || !hours) return null;
+  const minutes = Math.round(hours * 60);
+  const lo = Math.floor(minutes / tm.max), hi = Math.floor(minutes / tm.min);
+  return { lo, hi, low: money(lo * Number(o.rate)), high: money(hi * Number(o.rate)) };
+}
+
+const span = (a: string | number, b: string | number) => (a === b ? `${a}` : `${a}–${b}`);
 
 function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: number }) {
   const qc = useQueryClient();
@@ -48,12 +64,14 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
       action, ...(action === "interested" ? { hours: Number(hours), ...(total ? { total_hours: Number(total) } : {}) } : {}) }),
     onSuccess: (_, action) => {
       qc.invalidateQueries({ queryKey: ["my-opportunities"] });
-      qc.invalidateQueries({ queryKey: ["availability"] });
+      qc.invalidateQueries({ queryKey: ["availability-next"] });
+      qc.invalidateQueries({ queryKey: ["staffing-offers"] });
       toast.success(action === "interested" ? "Interest sent. Nothing is committed until you accept an offer." : action === "declined" ? "Declined" : "Interest withdrawn");
     },
     onError: (e) => toast.error(e instanceof ApiError && e.blockedBy.length ? `${e.message}: ${e.blockedBy[0]!.message}` : (e as Error).message),
   });
   const est = estimate(o, Number(hours));
+  const tEst = taskEstimate(o, Number(hours));
   const editable = o.can_update && o.status !== "offer_issued";
   return (
     <li className="space-y-2 rounded-lg border border-border p-3" data-testid="opportunity">
@@ -69,7 +87,8 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
         <div><dt className="text-muted">Still needed</dt><dd className="tnum">{hrs(o.remaining_demand_minutes)}</dd></div>
         <div><dt className="text-muted">Rate</dt><dd className="tnum">{o.rate ? `${o.currency} ${o.rate} per ${o.rate_unit}` : "Confirmed in any offer"}{o.rate && o.rate_indicative && " (indicative)"}</dd></div>
         <div><dt className="text-muted">Respond by</dt><dd>{dateTime(o.deadline)}</dd></div>
-        {o.potential_earnings.amount && <div><dt className="text-muted">Potential gross</dt><dd className="tnum">{o.potential_earnings.currency} {o.potential_earnings.amount}</dd></div>}
+        {o.task_minutes && <div><dt className="text-muted">Time per task</dt><dd className="tnum">{span(o.task_minutes.min, o.task_minutes.max)} min</dd></div>}
+        {o.potential_earnings.amount && <div><dt className="text-muted">Potential gross</dt><dd className="tnum">{o.potential_earnings.currency} {span(o.potential_earnings.amount, o.potential_earnings.amount_max ?? o.potential_earnings.amount)}</dd></div>}
       </dl>
       {o.requirements.length > 0 && <p className="text-xs text-muted">Before any offer: {o.requirements.map((r) => r.message).join(" · ")}</p>}
       {editable && (
@@ -87,7 +106,9 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
         </div>
       )}
       {est && editable && <p className="text-xs text-muted">{hours}h × {o.currency} {o.rate} = <span className="tnum font-medium text-foreground">{o.currency} {est}</span> potential gross{o.rate_indicative ? " at an indicative rate" : ""}. Not guaranteed.</p>}
-      {o.rate_unit && o.rate_unit !== "hour" && <p className="text-xs text-muted">Paid per {o.rate_unit}, so there&apos;s no hourly estimate.</p>}
+      {tEst && editable && <p className="text-xs text-muted" data-testid="task-estimate">{hours}h at {span(o.task_minutes!.min, o.task_minutes!.max)} min a task ≈ {span(tEst.lo, tEst.hi)} tasks × {o.currency} {o.rate} = <span className="tnum font-medium text-foreground">{o.currency} {span(tEst.low, tEst.high)}</span> potential gross. An estimate: you&apos;re paid per accepted task. Not guaranteed.</p>}
+      {o.rate_unit === "task" && !o.task_minutes && <p className="text-xs text-muted">Paid per task, so there&apos;s no hourly estimate.</p>}
+      {o.rate_unit === "fixed" && <p className="text-xs text-muted">A fixed fee, so there&apos;s no hourly estimate.</p>}
       {o.can_withdraw && <Button size="sm" variant="ghost" loading={respond.isPending && respond.variables === "withdrawn"} onClick={() => respond.mutate("withdrawn")}>Withdraw interest</Button>}
     </li>
   );

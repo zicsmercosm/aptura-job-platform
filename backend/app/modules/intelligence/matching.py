@@ -249,30 +249,37 @@ class Filters:
     min_coverage: float = 0.0
     skills: tuple[str, ...] = ()  # every one required (aliases count)
     min_spare_hours: float | None = None  # next operational week, confirmed or indicative
+    min_spare_tasks: int | None = None  # task-based projects: tasks that surely fit (at the slowest expected pace)
     availability_confirmed: bool = False
     qualified: bool = False  # holds a valid (unexpired) pass for every assessment the project requires
     hide_low_evidence: bool = False
 
 
-def availability(db: Session, expert: ExpertProfile, week) -> dict:
+def availability(db: Session, expert: ExpertProfile, week, project: Project | None = None) -> dict:
+    """Spare time next week (confirmed, else indicative). On a task-based project also the expected tasks that fit,
+    as a range from the project's minutes per task (an estimate; pay is per accepted task)."""
     from app.modules.workforce import interest
 
     pot = interest.potential(db, expert, week)
     spare = pot["confirmed_spare_minutes"] if pot["confirmed"] else pot["indicative_spare_minutes"]
     return {"week_start": week.isoformat(), "confirmed": pot["confirmed"],
-            "spare_minutes": spare, "basis": "confirmed" if pot["confirmed"] else (pot["indicative_basis"] or "unknown"),
+            "spare_minutes": spare, "spare_tasks": interest.spare_tasks(project, pot) if project is not None else None, "basis": "confirmed" if pot["confirmed"] else (pot["indicative_basis"] or "unknown"),
             "committed_minutes": pot["committed_minutes"], "reserved_minutes": pot["reserved_minutes"]}
 
 
 def qualifications(db: Session, project: Project, expert_id: uuid.UUID) -> list[dict]:
     """The project's required assessment versions and this expert's standing on each; an expired pass is 'expired'."""
     out = []
+    now = clock.now()
     for pa in project.assessments:
-        a = db.scalar(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == expert_id,
-                                                      AssessmentAttempt.version_id == pa.assessment_version_id,
-                                                      AssessmentAttempt.status == "passed")
-                      .order_by(AssessmentAttempt.submitted_at.desc()).limit(1))
-        state = "missing" if a is None else ("valid" if a.valid_until is None or a.valid_until > clock.now() else "expired")
+        passes = db.scalars(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == expert_id,
+                                                            AssessmentAttempt.version_id == pa.assessment_version_id,
+                                                            AssessmentAttempt.status == "passed")
+                            .order_by(AssessmentAttempt.submitted_at.desc())).all()
+        # A valid pass counts even when a newer pass has expired (an older attempt can be passed later on review).
+        valid = next((a for a in passes if a.valid_until is None or a.valid_until > now), None)
+        a = valid or (passes[0] if passes else None)
+        state = "missing" if a is None else ("valid" if valid is not None else "expired")
         v = db.get(AssessmentVersion, pa.assessment_version_id)
         out.append({"assessment": f"{v.definition.name} v{v.version}" if v else None, "state": state,
                     "valid_until": a.valid_until.isoformat() if a and a.valid_until else None})
@@ -290,6 +297,8 @@ def rank_page(db: Session, project: Project, *, preset: str | None = None, weigh
         raise DomainError("invalid_sort", f"Sort by one of: {', '.join(SORTS)}", 422)
     if any(x not in ELIGIBILITY_ORDER for x in f.eligibility):
         raise DomainError("invalid_filter", "eligibility is eligible, unknown or ineligible", 422)
+    if f.min_spare_tasks is not None and project.pay_basis != "task":
+        raise DomainError("not_task_based", "Filter by spare tasks only on a task-based project", 422)
     page, page_size = max(1, page), max(1, min(100, page_size))
     name, w = resolve_weights(preset, weights)
     results = rank(db, project, min_coverage=f.min_coverage, limit=None, weights=w)
@@ -300,7 +309,7 @@ def rank_page(db: Session, project: Project, *, preset: str | None = None, weigh
 
     def av(r):
         if r.expert_id not in avail:
-            avail[r.expert_id] = availability(db, experts[r.expert_id], week)
+            avail[r.expert_id] = availability(db, experts[r.expert_id], week, project)
         return avail[r.expert_id]
 
     def keep(r) -> bool:
@@ -316,6 +325,8 @@ def rank_page(db: Session, project: Project, *, preset: str | None = None, weigh
             return False
         if f.availability_confirmed and not av(r)["confirmed"]:
             return False
+        if f.min_spare_tasks is not None and (av(r)["spare_tasks"] is None or av(r)["spare_tasks"]["min"] < f.min_spare_tasks):
+            return False
         if f.min_spare_hours is not None and (av(r)["spare_minutes"] is None or av(r)["spare_minutes"] < f.min_spare_hours * 60):
             return False
         if f.qualified and any(q["state"] != "valid" for q in qualifications(db, project, r.expert_id)):
@@ -327,13 +338,17 @@ def rank_page(db: Session, project: Project, *, preset: str | None = None, weigh
         rows.sort(key=lambda r: (r.name.lower(), str(r.expert_id)), reverse=descending)
     elif sort != "fit":
         # Unknown values sort last whichever direction is chosen; they never count as zero.
-        def val(r):
-            return {"coverage": r.coverage, "experience": experts[r.expert_id].years_experience,
-                    "spare_hours": av(r)["spare_minutes"]}[sort]
+        def val(r):  # only the requested key: availability is read only when sorting by spare hours
+            if sort == "coverage":
+                return r.coverage
+            if sort == "experience":
+                return experts[r.expert_id].years_experience
+            return av(r)["spare_minutes"]
         known = sorted([r for r in rows if val(r) is not None], key=val, reverse=descending)
         rows = known + [r for r in rows if val(r) is None]
     elif not descending:
-        rows.reverse()
+        # Eligibility groups keep their order in both directions; within a group, lowest fit first and unknown last.
+        rows.sort(key=lambda r: (-ELIGIBILITY_ORDER[r.eligibility], r.fit is None, r.fit or 0, r.coverage))
     total = len(rows)
     chunk = rows[(page - 1) * page_size: page * page_size]
     return {"preset": name, "weights": w, "total": total, "page": page, "page_size": page_size,
@@ -369,5 +384,5 @@ def compare(db: Session, project: Project, expert_ids: list[uuid.UUID], preset: 
                     "readiness": r.readiness, "readiness_blockers": r.readiness_blockers,
                     "reasons": [x.__dict__ for x in r.reasons], "years_experience": e.years_experience,
                     "skills": sorted(s.skill.name for s in e.skills),
-                    "qualifications": qualifications(db, project, eid), "availability": availability(db, e, week)})
+                    "qualifications": qualifications(db, project, eid), "availability": availability(db, e, week, project)})
     return {"preset": name, "weights": w, "labels": LABELS, "experts": out}

@@ -70,7 +70,9 @@ def readiness(db: Session, expert_id: uuid.UUID) -> Readiness:
     if id_state != "verified":
         blockers.append(Blocker("identity_not_verified", {
             "none": "Identity document not submitted", "pending": "Identity document waiting for ops review",
-            "rejected": f"Identity rejected: {idv.reason if idv else ''}".strip(), "expired": "Identity verification expired",
+            # Never the review's reason: blockers reach project ops (ranked matches, team lists, staffing). The expert
+            # and the talent-pool owner read the reason from the identity review itself (Readiness.identity_reason).
+            "rejected": "Identity document rejected; a new document is needed", "expired": "Identity verification expired",
         }[id_state]))
     if msa_state != "signed":
         blockers.append(Blocker("msa_not_signed", "MSA not signed" if msa_state == "none" else "A newer MSA version needs signing"))

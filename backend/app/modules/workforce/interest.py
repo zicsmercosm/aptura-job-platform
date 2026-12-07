@@ -65,7 +65,7 @@ def set_opportunity(db: Session, r: StaffingRequest, title: str | None, summary:
     r.opportunity_summary = (summary or "").strip()[:1000] or None
     r.advertised_rate = Decimal(str(rate)) if rate is not None else None
     r.advertised_currency = currency.upper() if currency else None
-    r.rate_unit = unit or ("hour" if rate is not None else None)
+    r.rate_unit = unit or ((r.project.pay_basis or "hour") if rate is not None else None)
     r.response_deadline = deadline
 
 
@@ -121,6 +121,27 @@ def potential(db: Session, expert: ExpertProfile, week) -> dict:
     return out
 
 
+def task_range(minutes: int, tm: tuple[int, int]) -> dict:
+    """Expected tasks in this time: at the slowest (max minutes) and fastest (min minutes) pace ops set, rounded down."""
+    return {"min": minutes // tm[1], "max": minutes // tm[0]}
+
+
+def spare_tasks(project, pot: dict) -> dict | None:
+    """Expected tasks that fit in the spare time (confirmed, else indicative) on a task-based project; None if unknown."""
+    tm = project.task_minutes
+    spare = pot["confirmed_spare_minutes"] if pot["confirmed"] else pot["indicative_spare_minutes"]
+    return task_range(spare, tm) if tm and spare is not None else None
+
+
+def _tm_cols(comp: dict) -> dict:
+    tm = comp.get("task_minutes") if comp["rate_unit"] == "task" else None
+    return {"min_minutes_per_task": tm[0] if tm else None, "max_minutes_per_task": tm[1] if tm else None}
+
+
+def _snapshot_tm(i: StaffingInterest) -> tuple[int, int] | None:
+    return (i.min_minutes_per_task, i.max_minutes_per_task) if i.min_minutes_per_task and i.max_minutes_per_task else None
+
+
 def compensation(db: Session, r: StaffingRequest, expert_id: uuid.UUID) -> dict:
     """The rate that would apply: the member's accepted engagement terms, else the request's advertised rate (or the
     project's default rate), labelled indicative."""
@@ -128,24 +149,42 @@ def compensation(db: Session, r: StaffingRequest, expert_id: uuid.UUID) -> dict:
                                                   ProjectMembership.expert_id == expert_id,
                                                   ProjectMembership.status == "assigned"))
     terms = next((t for t in reversed(m.terms) if t.accepted_at is not None), None) if m else None
+    p = r.project
+    # The minutes-per-task range ops set, for an estimate on per-task rates (labelled as an estimate).
+    mpt = p.task_minutes
     if terms is not None:
         return {"rate": terms.rate, "currency": terms.currency, "rate_unit": terms.rate_unit, "basis": "engagement_terms",
-                "indicative": False}
+                "indicative": False, "task_minutes": mpt}
     if r.advertised_rate is not None:
-        return {"rate": r.advertised_rate, "currency": r.advertised_currency, "rate_unit": r.rate_unit or "hour",
-                "basis": "advertised", "indicative": True}
-    p = r.project
+        return {"rate": r.advertised_rate, "currency": r.advertised_currency, "rate_unit": r.rate_unit or p.pay_basis or "hour",
+                "basis": "advertised", "indicative": True, "task_minutes": mpt}
     if p.default_rate is not None:
-        return {"rate": p.default_rate, "currency": p.currency, "rate_unit": "hour", "basis": "project_default",
-                "indicative": True}
-    return {"rate": None, "currency": None, "rate_unit": None, "basis": "none", "indicative": True}
+        return {"rate": p.default_rate, "currency": p.currency, "rate_unit": p.pay_basis or "hour", "basis": "project_default",
+                "indicative": True, "task_minutes": mpt}
+    return {"rate": None, "currency": None, "rate_unit": None, "basis": "none", "indicative": True, "task_minutes": None}
 
 
 def earnings(comp: dict, minutes: int | None) -> dict:
-    """Potential additional gross earnings = interested hours x hourly rate. Per-task or fixed compensation is shown
-    as is, with no estimate (there's no supported way to turn hours into tasks). Never a total across currencies."""
+    """Potential additional gross earnings. Hourly: interested hours x hourly rate. Per task: the hours become expected
+    tasks with the project's expected minutes per task (rounded down), x the per-task rate, labelled an estimate
+    because pay is per accepted task. Without that expected time, or for fixed pay, the rate is shown with no estimate.
+    Never a total across currencies."""
     if comp["rate"] is None:
         return {"amount": None, "currency": None, "method": "no_rate", "note": "Compensation will be confirmed in any offer"}
+    tm = comp.get("task_minutes")
+    if comp["rate_unit"] == "task" and tm:
+        tm_out = {"min": tm[0], "max": tm[1]}
+        if not minutes:
+            return {"amount": None, "amount_max": None, "currency": comp["currency"], "method": "per_task_estimate",
+                    "expected_tasks": None, "task_minutes": tm_out, "note": "Enter hours to see an estimate"}
+        tasks = task_range(minutes, tm)
+        rate = Decimal(str(comp["rate"]))
+        low, high = (Decimal(tasks["min"]) * rate).quantize(Decimal("0.01")), (Decimal(tasks["max"]) * rate).quantize(Decimal("0.01"))
+        return {"amount": str(low), "amount_max": str(high), "currency": comp["currency"], "method": "per_task_estimate",
+                "expected_tasks": tasks, "task_minutes": tm_out,
+                "note": f"Estimate: about {tasks['min']}-{tasks['max']} tasks, at {tm[0]}-{tm[1]} minutes per task as "
+                        "set for this work. Paid per accepted task, so actual earnings depend on the tasks you complete "
+                        "and that are accepted. Gross, not guaranteed." + (" Indicative rate." if comp["indicative"] else "")}
     if comp["rate_unit"] != "hour":
         return {"amount": None, "currency": comp["currency"], "method": f"per_{comp['rate_unit']}",
                 "note": f"Paid {comp['rate']} {comp['currency']} per {comp['rate_unit']}; no hourly estimate"}
@@ -187,6 +226,7 @@ def _candidate(db: Session, r: StaffingRequest, e: ExpertProfile, cohort: str, m
     return {"expert_id": str(e.id), "name": e.full_name, "headline": e.headline, "cohort": cohort,
             "membership_id": str(member_id) if member_id else None,
             "matched_skills": sorted(set(r.skills) & _skills(e)), "capacity": pot,
+            "spare_tasks": spare_tasks(r.project, pot),
             "requirements": reqs, "interest_status": existing.status if existing else None}
 
 
@@ -233,10 +273,16 @@ def candidates(db: Session, r: StaffingRequest, per_group: int = 25) -> dict:
         cap = c["capacity"]
         return cap["confirmed_spare_minutes"] if cap["confirmed"] else (cap["indicative_spare_minutes"] or 0)
 
+    # Not yet asked first, so once ops ask the first page the next candidates move up instead of staying out of
+    # reach behind rows that are already asked. "more" says how many each group leaves out.
+    more = {}
     for k in groups:
-        groups[k].sort(key=lambda c: (-len(c["matched_skills"]), -(spare(c) or 0), c["name"]))
+        groups[k].sort(key=lambda c: (c["interest_status"] is not None, -len(c["matched_skills"]), -(spare(c) or 0), c["name"]))
+        more[k] = max(0, len(groups[k]) - per_group)
         groups[k] = groups[k][:per_group]
-    return {"week_start": r.week_start.isoformat(), "labels": COHORT_LABELS, "groups": groups,
+    return {"week_start": r.week_start.isoformat(), "labels": COHORT_LABELS, "groups": groups, "more": more,
+            "pay_basis": r.project.pay_basis or "hour",
+            "task_minutes": {"min": r.project.task_minutes[0], "max": r.project.task_minutes[1]} if r.project.task_minutes else None,
             "accepting_responses": accepting_responses(r), "notice": NOTICE}
 
 
@@ -268,6 +314,7 @@ def target(db: Session, r: StaffingRequest, expert_ids: list[uuid.UUID], actor: 
                                membership_id=m_id, status="awaiting_response", targeted_by=actor.id,
                                notified_at=clock.now(), status_changed_at=clock.now(), rate=comp["rate"],
                                currency=comp["currency"], rate_unit=comp["rate_unit"], rate_basis=comp["basis"],
+                               **_tm_cols(comp),
                                history=[])
         db.add(row)
         db.flush()
@@ -301,19 +348,19 @@ def responses(db: Session, r: StaffingRequest) -> list[dict]:
                       .order_by(StaffingInterest.created_at)).all()
     out = []
     for i in rows:
-        _expire_if_closed(db, i)
+        st = shown_status(i)
         e = db.get(ExpertProfile, i.expert_id)
         comp = {"rate": i.rate, "currency": i.currency, "rate_unit": i.rate_unit, "basis": i.rate_basis,
-                "indicative": i.rate_basis != "engagement_terms"}
+                "indicative": i.rate_basis != "engagement_terms", "task_minutes": _snapshot_tm(i)}
         out.append({"id": str(i.id), "expert_id": str(i.expert_id), "name": e.full_name, "cohort": i.cohort,
-                    "status": i.status, "interested_minutes": i.interested_minutes,
+                    "status": st, "interested_minutes": i.interested_minutes,
                     "confirmed_total_minutes": i.confirmed_total_minutes,
                     "capacity": potential(db, e, i.week_start),
                     "rate": str(i.rate) if i.rate is not None else None, "currency": i.currency,
                     "rate_unit": i.rate_unit, "rate_basis": i.rate_basis,
                     "potential_earnings": earnings(comp, i.interested_minutes),
                     "membership_id": str(i.membership_id) if i.membership_id else None,
-                    "next_step": _next_step(db, i, r),
+                    "next_step": _next_step(db, i, r) if st == i.status else None,
                     "responded_at": i.responded_at.isoformat() if i.responded_at else None,
                     "reservation_id": str(i.reservation_id) if i.reservation_id else None})
     return out
@@ -346,9 +393,13 @@ def counts(db: Session, r: StaffingRequest) -> dict:
 
 # --- Expert ------------------------------------------------------------------------------------------------------
 
-def _expire_if_closed(db: Session, i: StaffingInterest) -> None:
+def shown_status(i: StaffingInterest) -> str:
+    """The status a read shows. Reads never write the expiry: a concurrent offer may have moved the row on, and a read
+    that saw it earlier must not report "expired" for an interest that has an offer. Writes (respond, closing a
+    request) record the expiry under the row lock."""
     if i.status in ("awaiting_response", "interested") and not accepting_responses(i.request):
-        _set(i, "expired", None)
+        return "expired"
+    return i.status
 
 
 def _set(i: StaffingInterest, status: str, actor_id, **extra) -> None:
@@ -367,7 +418,7 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
                       .order_by(StaffingInterest.week_start, StaffingInterest.created_at)).all()
     weeks: dict = {}
     for i in rows:
-        _expire_if_closed(db, i)
+        st = shown_status(i)
         r = i.request
         member = i.membership_id is not None or db.scalar(select(ProjectMembership.id).where(
             ProjectMembership.project_id == r.project_id, ProjectMembership.expert_id == expert.id,
@@ -375,9 +426,10 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
         w = weeks.setdefault(i.week_start, {"week_start": i.week_start.isoformat(),
                                             "starts_at": calendar.bounds(i.week_start)[0].isoformat(),
                                             "capacity": potential(db, expert, i.week_start), "opportunities": []})
-        comp = compensation(db, r, expert.id) if i.status in ("awaiting_response", "interested") else \
+        # Live terms only before answering; once the expert answered, the snapshot they saw (as responses() shows ops).
+        comp = compensation(db, r, expert.id) if st == "awaiting_response" else \
             {"rate": i.rate, "currency": i.currency, "rate_unit": i.rate_unit, "basis": i.rate_basis,
-             "indicative": i.rate_basis != "engagement_terms"}
+             "indicative": i.rate_basis != "engagement_terms", "task_minutes": _snapshot_tm(i)}
         from app.modules.workforce.staffing import summary
 
         w["opportunities"].append({
@@ -387,24 +439,28 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
             "summary": r.opportunity_summary if not member else (r.opportunity_summary or r.notes or None),
             "is_member": member, "role": r.role, "skills": r.skills, "urgency": r.urgency,
             "remaining_demand_minutes": summary(db, r)["remaining_minutes"],
-            "status": i.status, "interested_minutes": i.interested_minutes,
+            "status": st, "interested_minutes": i.interested_minutes,
             "rate": str(comp["rate"]) if comp["rate"] is not None else None, "currency": comp["currency"],
             "rate_unit": comp["rate_unit"], "rate_indicative": comp["indicative"], "rate_basis": comp["basis"],
+            "task_minutes": {"min": comp["task_minutes"][0], "max": comp["task_minutes"][1]} if comp.get("task_minutes") else None,
             "potential_earnings": earnings(comp, i.interested_minutes),
             "requirements": _requirements(db, r, expert, member),
             "deadline": deadline(r).isoformat(), "accepting_responses": accepting_responses(r),
-            "can_update": i.status in ("awaiting_response", "interested", "declined", "withdrawn") and accepting_responses(r),
-            "can_withdraw": i.status in ("interested", "offer_issued") and accepting_responses(r),
+            "can_update": st in ("awaiting_response", "interested", "declined", "withdrawn") and accepting_responses(r),
+            "can_withdraw": st in ("interested", "offer_issued") and accepting_responses(r),
         })
     out = list(weeks.values())
     # Totals per currency only: different currencies are never added together.
     for w in out:
-        by_cur: dict[str, Decimal] = {}
+        # Per-task estimates are ranges, so a currency's total is "low" or "low-high".
+        by_cur: dict[str, list[Decimal]] = {}
         for o in w["opportunities"]:
             pe = o["potential_earnings"]
             if pe["amount"] and o["status"] in ("interested", "offer_issued", "accepted"):
-                by_cur[pe["currency"]] = by_cur.get(pe["currency"], Decimal(0)) + Decimal(pe["amount"])
-        w["potential_earnings_by_currency"] = {k: str(v) for k, v in sorted(by_cur.items())}
+                t = by_cur.setdefault(pe["currency"], [Decimal(0), Decimal(0)])
+                t[0] += Decimal(pe["amount"])
+                t[1] += Decimal(pe.get("amount_max") or pe["amount"])
+        w["potential_earnings_by_currency"] = {k: str(lo) if lo == hi else f"{lo}-{hi}" for k, (lo, hi) in sorted(by_cur.items())}
     db.flush()
     return {"weeks": out, "notice": NOTICE,
             "illustrative_weekly_hours": get_settings().staffing_illustrative_weekly_hours}
@@ -446,6 +502,8 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
         if hours is None:
             raise DomainError("hours_required", "Say how many extra hours you could provide", 422)
         minutes = round(hours * 60)
+        if minutes <= 0:  # e.g. 0.001h: would be stored as "interested" in nothing, and ops could never offer it
+            raise DomainError("hours_required", "Say how many extra hours you could provide (at least one minute)", 422)
         confirmed_total = None
         if total_hours is not None:
             # The expert confirms their total weekly availability: the existing validated service records it (review
@@ -466,7 +524,8 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
         comp = compensation(db, r, expert.id)
         _set(i, "interested", actor.id, interested_minutes=minutes, responded_at=clock.now(),
              confirmed_total_minutes=confirmed_total if confirmed_total is not None else i.confirmed_total_minutes,
-             rate=comp["rate"], currency=comp["currency"], rate_unit=comp["rate_unit"], rate_basis=comp["basis"])
+             rate=comp["rate"], currency=comp["currency"], rate_unit=comp["rate_unit"], rate_basis=comp["basis"],
+             **_tm_cols(comp))
     audit.record(db, actor_id=actor.id, entity_type="staffing_interest", entity_id=i.id, expert_id=expert.id,
                  action=f"staffing_interest_{i.status}", project_id=r.project_id,
                  meta={"request_id": str(r.id), "minutes": i.interested_minutes, "week_start": i.week_start.isoformat()})
@@ -487,7 +546,8 @@ def _for_reservation(db: Session, res: AllocationReservation) -> StaffingInteres
 
 def offer_issued(db: Session, res: AllocationReservation) -> None:
     i = _for_reservation(db, res)
-    if i is not None and i.status in ("awaiting_response", "interested"):
+    # A replacement offer after the expert declined (or withdrew) is linked too, so its answer updates the interest.
+    if i is not None and i.status in ("awaiting_response", "interested", "declined", "withdrawn"):
         _set(i, "offer_issued", res.offered_by, reservation_id=res.id)
 
 

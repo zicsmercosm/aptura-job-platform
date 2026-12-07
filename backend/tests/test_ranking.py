@@ -113,8 +113,10 @@ def test_compare_side_by_side_and_scope(ops, pool):
     assert set(out["experts"][0]) >= {"fit", "coverage", "features", "reasons", "qualifications", "availability", "readiness"}
     assert "email" not in str(out) and "phone" not in str(out)
     assert ops.get(f"{API}/ops/projects/{p['id']}/compare?expert_ids={pool['alice']}").status_code == 422
-    five = ",".join([pool["alice"], pool["bob"], pool["cara"], pool["dan"], pool["alice"].replace(pool["alice"][-1], "0")])
-    assert ops.get(f"{API}/ops/projects/{p['id']}/compare?expert_ids={five}").status_code in (404, 422)
+    # Five distinct, confirmed experts: the upper bound itself must refuse (422), not a missing id (404).
+    _e5, eve = person(ops, "eve@test.dev", "Eve Fifth", years_experience=7, skills=[{"name": "Python", "evidence": "APIs"}])
+    five = ",".join([pool["alice"], pool["bob"], pool["cara"], pool["dan"], eve])
+    assert ops.get(f"{API}/ops/projects/{p['id']}/compare?expert_ids={five}").status_code == 422
     make_ops("x@ops.dev", "Unassigned")
     x = login("x@ops.dev")
     assert x.get(f"{API}/ops/projects/{p['id']}/matches").status_code == 404
@@ -140,4 +142,56 @@ def test_expired_qualifications_count_as_missing(ops):
     row = get(ops, p)["results"][0]
     assert row["features"]["assessments"] is None  # an expired pass is not evidence
     assert get(ops, p, qualified="true")["total"] == 0
+    clock.set_now(None)
+
+
+def test_ascending_fit_keeps_eligibility_groups_and_unknown_fit_last(ops, pool):
+    """#37: ascending fit reversed the whole list, putting ineligible and unknown-fit experts first."""
+    out = get(ops, pool["p"], sort="fit", order="asc")
+    elig = [r["eligibility"] for r in out["results"]]
+    order = {"eligible": 0, "unknown": 1, "ineligible": 2}
+    assert elig == sorted(elig, key=order.get) and elig[-1] == "ineligible"
+    for group in set(elig):
+        fits = [r["fit"] for r in out["results"] if r["eligibility"] == group]
+        known = [f for f in fits if f is not None]
+        assert fits == known + [None] * (len(fits) - len(known)) and known == sorted(known)
+
+
+def test_sorting_by_coverage_does_not_read_availability(ops, pool, monkeypatch):
+    """#36: the sort value dictionary evaluated availability for every candidate whatever the sort key."""
+    from app.modules.intelligence import matching
+
+    calls = []
+    real = matching.availability
+    monkeypatch.setattr(matching, "availability", lambda *a, **k: calls.append(1) or real(*a, **k))
+    with SessionLocal() as db:
+        from app.modules.projects.models import Project
+
+        proj = db.get(Project, __import__("uuid").UUID(pool["p"]["id"]))
+        before = len(calls)
+        out = matching.rank_page(db, proj, sort="coverage", page_size=2)
+        assert out["total"] == 4
+        # Only the returned page reads availability (for display), never every candidate for the sort.
+        assert len(calls) - before <= 2
+
+
+def test_a_valid_older_pass_still_qualifies_when_a_newer_pass_expires(ops):
+    """#35: the newest pass was picked even when expired, hiding an older pass that is still valid."""
+    clock.set_now(WED)
+    quiz, job = setup_job(ops)
+    e = make_expert("v@test.dev", "Val Valid")
+    e.ok("PUT", f"{API}/me/profile", json=profile_body(name="Val Valid"))
+    app = e.ok("POST", f"{API}/jobs/{job['id']}/apply", 201, json={})
+    assert answer_quiz(e, app["steps"][0]["requirement_id"])["status"] == "passed"
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Quiz two", "capacity": 2, "mandatory_skills": ["Python"],
+                                                          "assessment_version_ids": [quiz["latest"]["id"]]})
+    with SessionLocal() as db:
+        a = db.scalar(select(AssessmentAttempt).where(AssessmentAttempt.status == "passed"))
+        older = AssessmentAttempt(expert_id=a.expert_id, version_id=a.version_id, attempt_no=a.attempt_no + 1,
+                                  status="passed", final_score=90, started_at=a.started_at - timedelta(days=3),
+                                  submitted_at=a.submitted_at - timedelta(days=3), valid_until=clock.now() + timedelta(days=200))
+        a.valid_until = clock.now() - timedelta(days=1)  # the newer pass expired
+        db.add(older)
+        db.commit()
+    assert get(ops, p, qualified="true")["total"] == 1
     clock.set_now(None)

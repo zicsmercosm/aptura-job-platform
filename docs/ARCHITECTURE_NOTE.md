@@ -171,6 +171,11 @@ platform tasks; payouts stay cross-project behind `finance.manage`. The web app'
 `X-Project-Scope` and clears caches on switch. Details, the feature and permissions matrix and the implementation matrix:
 [PROJECT_SCOPE.md](PROJECT_SCOPE.md); decision: [ADR 0011](adr/0011-project-scoped-operations.md).
 
+Migration `0014` adds task-based projects (per-task pay with a min–max minutes-per-task range; capacity stays in minutes
+and tasks are derived from it). Migration `0015` scopes records written before 0013 (legacy ops notifications whose
+project can't be read are shown to admins only). Before a rolling upgrade, drain pre-PR #6 API instances: they ignore
+project scope. Rollback notes are in [PROJECT_SCOPE.md](PROJECT_SCOPE.md#upgrades-and-rollbacks).
+
 ## Security
 
 Argon2 password hashes; random session tokens stored hashed; HTTP-only SameSite cookies; a custom-header CSRF check on mutations;

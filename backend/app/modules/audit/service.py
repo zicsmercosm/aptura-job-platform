@@ -7,7 +7,7 @@ from app.modules.audit.models import AuditEvent
 
 def _project_of(db: Session, entity_type: str, entity_id: uuid.UUID) -> uuid.UUID | None:
     """The project an audited record belongs to, so project-scoped ops see their own project's history only.
-    Unknown entity types stay platform-level (visible to admins). Mirrors the backfill in migration 0013."""
+    Unknown entity types stay platform-level (visible to admins). Mirrors the backfills in migrations 0013 and 0015."""
     from app.modules.applications.models import Application
     from app.modules.compliance.models import PolicyRequest, ProjectPolicy, ProjectPolicyDraft
     from app.modules.earnings.models import PerformanceFeedback, WorkRecord
@@ -32,6 +32,17 @@ def _project_of(db: Session, entity_type: str, entity_id: uuid.UUID) -> uuid.UUI
     if entity_type == "allocation_reservation":
         r = db.get(AllocationReservation, entity_id)
         return r.request.project_id if r is not None else None
+    if entity_type == "support_request":
+        from app.modules.compliance.models import SupportRequest
+
+        sr = db.get(SupportRequest, entity_id)
+        return sr.project_id if sr is not None else None
+    if entity_type == "job_invitation":
+        from app.modules.sourcing.models import JobInvitation
+
+        ji = db.get(JobInvitation, entity_id)
+        job = db.get(Job, ji.job_id) if ji is not None else None
+        return job.project_id if job is not None else None
     if entity_type == "staffing_interest":
         i = db.get(StaffingInterest, entity_id)
         return i.request.project_id if i is not None else None

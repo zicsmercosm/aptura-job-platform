@@ -11,6 +11,7 @@ type Req = {
   id: string; week_start: string; mode: "incremental" | "target"; required_minutes: number; project_allocated_minutes: number;
   accepted_minutes: number; pending_minutes: number; remaining_minutes: number; skills: string[]; urgency: string; role: string | null;
   notes: string; status: string;
+  required_tasks?: number | null; remaining_tasks?: { min: number; max: number } | null;
   interest?: { asked: number; interested: number; interested_minutes: number; declined: number; awaiting: number };
   opportunity_title?: string | null;
 };
@@ -27,16 +28,22 @@ function err(e: unknown) {
   else toast.error((e as Error).message);
 }
 
-export function StaffingPanel({ projectId }: { projectId: string }) {
+type TaskMinutes = { min: number; max: number } | null;
+
+export function StaffingPanel({ projectId, taskMinutes = null }: { projectId: string; taskMinutes?: TaskMinutes }) {
   const qc = useQueryClient();
   const list = useQuery({ queryKey: ["staffing", projectId], queryFn: () => api<Req[]>(`/ops/projects/${projectId}/staffing-requests`) });
   const [open, setOpen] = useState<string | null>(null);
-  const [form, setForm] = useState({ week_start: nextSaturday(), mode: "incremental", hours: "8", skills: "", urgency: "normal", role: "", notes: "" });
+  const [form, setForm] = useState({ week_start: nextSaturday(), mode: "incremental", hours: "8", tasks: "100", skills: "", urgency: "normal", role: "", notes: "" });
   // What experts outside the project are told (never the project or client), and an indicative rate for them.
-  const [opp, setOpp] = useState({ title: "", summary: "", rate: "", currency: "USD", unit: "hour", deadline: "" });
+  const [opp, setOpp] = useState({ title: "", summary: "", rate: "", currency: "USD", unit: taskMinutes ? "task" : "hour", deadline: "" });
+  // Task-based projects can give demand in tasks: the server plans it at the slowest expected pace.
+  const [inTasks, setInTasks] = useState(!!taskMinutes);
+  const byTasks = !!taskMinutes && inTasks;
   const create = useMutation({
     mutationFn: () => post<Req>(`/ops/projects/${projectId}/staffing-requests`, {
-      ...form, hours: Number(form.hours), role: form.role || null, skills: form.skills.split(",").map((s) => s.trim()).filter(Boolean),
+      week_start: form.week_start, mode: form.mode, urgency: form.urgency, notes: form.notes,
+      ...(byTasks ? { tasks: Number(form.tasks) } : { hours: Number(form.hours) }), role: form.role || null, skills: form.skills.split(",").map((s) => s.trim()).filter(Boolean),
       opportunity_title: opp.title || null, opportunity_summary: opp.summary || null,
       ...(opp.rate ? { advertised_rate: Number(opp.rate), advertised_currency: opp.currency, rate_unit: opp.unit } : {}),
       ...(opp.deadline ? { response_deadline: new Date(opp.deadline).toISOString() } : {}),
@@ -52,7 +59,14 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
         <Field label="Request type" htmlFor="sm" hint={form.mode === "incremental" ? "Extra hours on top of current commitments" : "Total project hours for the week; existing commitments count toward it"}>
           <Select id="sm" value={form.mode} onChange={(e) => setForm({ ...form, mode: e.target.value })}><option value="incremental">Additional hours</option><option value="target">Target total</option></Select>
         </Field>
-        <Field label="Hours" htmlFor="sh"><Input id="sh" type="number" min={1} value={form.hours} onChange={(e) => setForm({ ...form, hours: e.target.value })} /></Field>
+        {taskMinutes && (
+          <Field label="Demand in" htmlFor="sunit" hint={`Tasks take ${taskMinutes.min}–${taskMinutes.max} min; hours are planned at ${taskMinutes.max} min a task`}>
+            <Select id="sunit" value={inTasks ? "tasks" : "hours"} onChange={(e) => setInTasks(e.target.value === "tasks")}><option value="tasks">Tasks</option><option value="hours">Hours</option></Select>
+          </Field>
+        )}
+        {byTasks
+          ? <Field label="Tasks" htmlFor="st" hint={`≈ ${hrs(Number(form.tasks || 0) * taskMinutes!.max)} at the slowest pace`}><Input id="st" type="number" min={1} value={form.tasks} onChange={(e) => setForm({ ...form, tasks: e.target.value })} /></Field>
+          : <Field label="Hours" htmlFor="sh"><Input id="sh" type="number" min={1} value={form.hours} onChange={(e) => setForm({ ...form, hours: e.target.value })} /></Field>}
         <Field label="Skills (comma separated)" htmlFor="ss"><Input id="ss" value={form.skills} onChange={(e) => setForm({ ...form, skills: e.target.value })} /></Field>
         <Field label="Urgency" htmlFor="su"><Select id="su" value={form.urgency} onChange={(e) => setForm({ ...form, urgency: e.target.value })}><option value="normal">Normal</option><option value="urgent">Urgent</option></Select></Field>
         <Field label="Role (optional)" htmlFor="sr"><Input id="sr" value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })} /></Field>
@@ -79,10 +93,12 @@ export function StaffingPanel({ projectId }: { projectId: string }) {
               <button className="flex w-full flex-wrap items-center gap-2 text-left" onClick={() => setOpen(open === r.id ? null : r.id)}>
                 <span className="font-medium">Week of {r.week_start}</span>
                 <Badge>{r.mode === "incremental" ? `+${hrs(r.required_minutes)}` : `target ${hrs(r.required_minutes)}`}</Badge>
+                {r.required_tasks != null && <Badge tone="info">{r.required_tasks} tasks</Badge>}
                 {r.urgency === "urgent" && <Badge tone="danger">Urgent</Badge>}
                 <StatusBadge status={r.status} />
                 {r.interest && r.interest.asked > 0 && <Badge tone="info">{r.interest.interested} interested · {hrs(r.interest.interested_minutes)}</Badge>}
-                <span className="tnum ml-auto text-xs text-muted">allocated <span className="font-medium text-foreground">{hrs(r.project_allocated_minutes)}</span> · pending {hrs(r.pending_minutes)} · remaining <span className={r.remaining_minutes ? "font-medium text-warning" : ""}>{hrs(r.remaining_minutes)}</span></span>
+                <span className="tnum ml-auto text-xs text-muted">allocated <span className="font-medium text-foreground">{hrs(r.project_allocated_minutes)}</span> · pending {hrs(r.pending_minutes)} · remaining <span className={r.remaining_minutes ? "font-medium text-warning" : ""}>{hrs(r.remaining_minutes)}</span>
+                  {r.remaining_tasks && r.remaining_minutes > 0 && <> (≈ {r.remaining_tasks.min === r.remaining_tasks.max ? r.remaining_tasks.min : `${r.remaining_tasks.min}–${r.remaining_tasks.max}`} tasks)</>}</span>
               </button>
               {open === r.id && <RequestDetail id={r.id} projectId={projectId} />}
             </Card>

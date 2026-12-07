@@ -11,9 +11,12 @@ Publishing is a new version: earlier versions and every declaration made against
 work is never invalidated; only new declarations use the new wording."""
 from __future__ import annotations
 
+import hashlib
+import json
 import uuid
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
 from app.core import clock
@@ -77,10 +80,15 @@ def _validate(policy_id: str, rules: dict, declarations: list[dict]) -> cp.Decis
 
 
 def ensure_defaults(db: Session) -> None:
+    """Insert the starting templates once. Concurrent first callers (the workspace and review queue load in parallel)
+    race on (key, version): ON CONFLICT DO NOTHING makes the loser a no-op instead of an IntegrityError."""
     have = set(db.scalars(select(PolicyTemplate.key).where(PolicyTemplate.project_id.is_(None))))
-    for t in DEFAULT_TEMPLATES:
-        if t["key"] not in have:
-            db.add(PolicyTemplate(**t, version=1, status="approved", approved_at=clock.now()))
+    missing = [t for t in DEFAULT_TEMPLATES if t["key"] not in have]
+    if not missing:
+        return
+    now = clock.now()
+    db.execute(insert(PolicyTemplate).values([{**t, "id": uuid.uuid4(), "version": 1, "status": "approved", "approved_at": now}
+                                              for t in missing]).on_conflict_do_nothing(index_elements=["key", "version"]))
     db.flush()
 
 
@@ -118,7 +126,7 @@ def set_template_status(db: Session, template_id: uuid.UUID, status: str, actor:
     allowed = {"approved": ("draft",), "retired": ("approved", "draft")}
     if t.status not in allowed[status]:
         raise conflict("invalid_transition", f"A {t.status} template can't become {status}")
-    if status == "approved" and t.created_by == actor.id and not actor.has_role("admin"):
+    if status == "approved" and t.created_by == actor.id:  # admins too: a review by the author is no review
         raise DomainError("second_person_required", "Another compliance owner must approve a template you wrote", 403)
     t.status = status
     if status == "approved":
@@ -148,35 +156,45 @@ def _recommended(t: PolicyTemplate, project) -> bool:
 
 # --- Tier 3: project drafts and publishing --------------------------------------------------------------------------
 
-def _compose(templates: list[PolicyTemplate]) -> tuple[dict, list[dict], list[cp.Finding]]:
-    rules: dict = {}
-    decls: dict[str, dict] = {}
-    findings: list[cp.Finding] = []
-    for t in templates:
-        for k, v in (t.rules or {}).items():
-            rules[k] = bool(rules.get(k)) or bool(v)  # stricter wins
-        for d in t.declarations or []:
-            if d["id"] in decls and decls[d["id"]]["text"] != d["text"]:
-                findings.append(cp.Finding("declaration_conflict", f"template:{t.key}", str(t.version), "blocked",
-                                           f"Two templates use the declaration id '{d['id']}' with different wording",
-                                           "Remove one of the templates", f"declarations.{d['id']}"))
-            decls.setdefault(d["id"], {"id": d["id"], "text": d["text"]})
-    return rules, list(decls.values()), findings
+def _compose(project, templates: list[PolicyTemplate]) -> tuple[dict, list[dict], list[cp.Finding]]:
+    return cp.compose_templates(f"project:{project.id}", "draft", templates)
 
 
-def _draft_templates(db: Session, project, template_ids: list[uuid.UUID]) -> list[PolicyTemplate]:
+def _draft_templates(db: Session, project, template_ids: list[uuid.UUID]) -> tuple[list[PolicyTemplate], list[cp.Finding]]:
+    """The draft's templates, and a blocking finding for each one no longer usable (retired, superseded by a newer
+    approved version, or another project's). Read paths never raise for this, so the workspace stays usable and the
+    draft can be fixed or discarded; save and publish refuse through the findings."""
     ids = list(dict.fromkeys(template_ids))
-    rows = db.scalars(select(PolicyTemplate).where(PolicyTemplate.id.in_(ids or [uuid.uuid4()]))).all()
-    usable = {t.id: t for t in rows if t.status == "approved" and t.project_id in (None, project.id)}
-    if len(usable) != len(ids):
-        raise DomainError("template_not_available", "Use approved templates available to this project only; anything "
-                          "else needs a custom policy request", 422)
-    return [usable[i] for i in ids]
+    rows = {t.id: t for t in db.scalars(select(PolicyTemplate).where(PolicyTemplate.id.in_(ids or [uuid.uuid4()])))}
+    usable, findings = [], []
+    for i in ids:
+        t = rows.get(i)
+        if t is not None and t.status == "approved" and t.project_id in (None, project.id):
+            usable.append(t)
+            continue
+        label = f"{t.title} v{t.version}" if t is not None and t.project_id in (None, project.id) else "A selected template"
+        findings.append(cp.Finding("template_not_available", f"template:{t.key if t else i}", str(t.version) if t else "?",
+                                   "blocked", f"{label} is no longer approved for this project",
+                                   "Remove it from the draft (or choose its newer version) and save again",
+                                   f"template_ids.{i}"))
+    return usable, findings
+
+
+def revision(d: ProjectPolicyDraft) -> str:
+    """A token for the draft's content: the preview shows it, and publishing must send it back unchanged, so nobody
+    publishes selections they didn't preview (another owner may have saved the same draft in between)."""
+    body = json.dumps({"id": str(d.id), "templates": [str(x) for x in d.template_ids or []], "applies_to": list(d.applies_to or []),
+                       "notes": d.notes or "", "base": d.based_on_version}, sort_keys=True)
+    return hashlib.sha256(body.encode()).hexdigest()[:24]
 
 
 def save_draft(db: Session, project, actor: User, template_ids: list[uuid.UUID], applies_to: list[str], notes: str,
                draft_id: uuid.UUID | None = None) -> ProjectPolicyDraft:
-    _draft_templates(db, project, template_ids)
+    """The caller holds the project row lock, so two first saves can't both create an active draft."""
+    _, unavailable = _draft_templates(db, project, template_ids)
+    if unavailable:
+        raise DomainError("template_not_available", "Use approved templates available to this project only; anything "
+                          "else needs a custom policy request", 422)
     workflows = _workflows(applies_to)
     if draft_id is not None:
         d = get_locked(db, ProjectPolicyDraft, draft_id)
@@ -187,12 +205,14 @@ def save_draft(db: Session, project, actor: User, template_ids: list[uuid.UUID],
     else:
         d = db.scalar(select(ProjectPolicyDraft).where(ProjectPolicyDraft.project_id == project.id,
                                                        ProjectPolicyDraft.status == "draft"))
-        if d is None:
-            d = ProjectPolicyDraft(project_id=project.id, created_by=actor.id, status="draft")
-            db.add(d)
-    pp = cp.current_project_policy(db, project.id)
+    if d is None:
+        # The base is fixed when the draft starts. Saving it again keeps that base, so a policy published meanwhile
+        # (for example through the free-form editor) still makes publishing this draft a stale-draft conflict.
+        pp = cp.latest_project_policy(db, project.id)
+        d = ProjectPolicyDraft(project_id=project.id, created_by=actor.id, status="draft",
+                               based_on_version=pp.version if pp else None)
+        db.add(d)
     d.template_ids, d.applies_to, d.notes = list(dict.fromkeys(template_ids)), workflows, notes.strip()[:2000]
-    d.based_on_version = pp.version if pp else None
     db.flush()
     audit.record(db, actor_id=actor.id, entity_type="project_policy_draft", entity_id=d.id, action="project_policy_draft_saved",
                  meta={"template_ids": [str(x) for x in d.template_ids], "applies_to": workflows}, project_id=project.id)
@@ -204,13 +224,27 @@ def preview(db: Session, project, d: ProjectPolicyDraft) -> dict:
     from app.modules.projects.models import ProjectMembership
     from app.modules.proposals.models import ProposalForm
 
-    templates = _draft_templates(db, project, d.template_ids) if d.template_ids else []
-    rules, decls, conflicts = _compose(templates)
+    templates, unavailable = _draft_templates(db, project, d.template_ids or [])
+    rules, decls, conflicts = _compose(project, templates)
     decision = _validate(f"project:{project.id}", rules, decls)
-    decision.findings += conflicts
-    pp = cp.current_project_policy(db, project.id)
-    old_ids = {x["id"]: x["text"] for x in (pp.declarations if pp else [])}
-    new_or_changed = [x for x in decls if old_ids.get(x["id"]) != x["text"]]
+    decision.findings += unavailable + conflicts
+    pp = cp.latest_project_policy(db, project.id)
+    if (pp.version if pp else None) != d.based_on_version:
+        decision.findings.append(cp.Finding("stale_draft", f"project:{project.id}", "draft", "blocked",
+                                            f"Version {pp.version if pp else 0} was published after this draft was started",
+                                            "Discard this draft and start again from the current policy", None))
+    # Impact per workflow: a declaration is asked in a workflow only if its version applies there. Enforcement matches
+    # declarations by (policy, version, id), so a new version asks again even when the wording is unchanged.
+    changes = []
+    for w in cp.WORKFLOWS:
+        old = {x["id"]: x["text"] for x in (pp.declarations or [])} if cp.applies(pp, w) else {}
+        new = {x["id"]: x["text"] for x in decls} if w in d.applies_to else {}
+        added = sorted(k for k, t in new.items() if old.get(k) != t)
+        removed = sorted(set(old) - set(new))
+        if added or removed:
+            changes.append({"workflow": w, "label": WORKFLOW_LABELS[w], "new_or_changed": added, "removed": removed})
+    new_or_changed = sorted({k for c in changes for k in c["new_or_changed"]})
+    onboarding_decls = bool(decls) and "onboarding" in d.applies_to
     active = db.scalar(select(func.count()).select_from(ProjectMembership).where(
         ProjectMembership.project_id == project.id,
         ProjectMembership.status.in_(("invited", "requirements_pending", "ready", "assigned")))) or 0
@@ -220,6 +254,7 @@ def preview(db: Session, project, d: ProjectPolicyDraft) -> dict:
     expert_view = [{"title": p["title"], "text": p["text"], "locked": True} for p in cp.platform_out()]
     expert_view += [{"title": t.title, "text": t.summary, "locked": False} for t in templates]
     return {
+        "revision": revision(d),
         "check": decision.out(),
         "rules": rules, "effective_rules": eff, "rule_labels": cp.RULE_LABELS,
         "declarations": decls,
@@ -229,17 +264,19 @@ def preview(db: Session, project, d: ProjectPolicyDraft) -> dict:
                            "workflows": [WORKFLOW_LABELS[w] for w in d.applies_to]},
         "impact": {
             "next_version": (pp.version + 1) if pp else 1,
-            "new_or_changed_declarations": [x["id"] for x in new_or_changed],
-            "removed_declarations": sorted(set(old_ids) - {x["id"] for x in decls}),
+            "new_or_changed_declarations": new_or_changed,
+            "removed_declarations": sorted({k for c in changes for k in c["removed"]}),
+            "by_workflow": changes,
             "active_memberships": active, "published_proposal_forms": forms,
-            "reacknowledge": bool(new_or_changed) and "onboarding" in d.applies_to,
+            # Members re-confirm whenever the new version asks onboarding declarations: identities carry the version.
+            "reacknowledge": onboarding_decls,
             "history": "Earlier versions and every declaration already made stay as they were. Completed work is not "
                        "invalidated; new declarations use the new wording.",
         },
     }
 
 
-def publish(db: Session, project, draft_id: uuid.UUID, actor: User) -> ProjectPolicy:
+def publish(db: Session, project, draft_id: uuid.UUID, actor: User, revision_token: str | None) -> ProjectPolicy:
     from app.modules.projects.models import Project
 
     get_locked(db, Project, project.id)  # serialises version numbers
@@ -248,12 +285,14 @@ def publish(db: Session, project, draft_id: uuid.UUID, actor: User) -> ProjectPo
         raise not_found("Draft")
     if d.status != "draft":
         raise conflict("draft_closed", "This draft was already published or discarded")
+    if revision_token != revision(d):
+        raise conflict("draft_changed", "This draft was changed after you previewed it; review it again before publishing")
+    current = cp.latest_project_policy(db, project.id)
+    if (current.version if current else None) != d.based_on_version:
+        raise conflict("stale_draft", "The project policy changed since this draft was made; discard it and start again")
     pv = preview(db, project, d)
     cp.enforce(cp.Decision([cp.Finding(**f) for f in pv["check"]["findings"]]),
                message="This policy can't be published until the findings are fixed")
-    current = cp.current_project_policy(db, project.id)
-    if (current.version if current else None) != d.based_on_version:
-        raise conflict("stale_draft", "The project policy changed since this draft was made; review the draft again")
     pp = ProjectPolicy(project_id=project.id, version=pv["impact"]["next_version"], rules=pv["rules"],
                        declarations=pv["declarations"], notes=d.notes, created_by=actor.id,
                        template_ids=list(d.template_ids), applies_to=list(d.applies_to), published_at=clock.now())
@@ -348,6 +387,12 @@ def withdraw_request(db: Session, project, request_id: uuid.UUID, actor: User) -
     return r
 
 
+def _names(db: Session, ids: set) -> dict:
+    """Display names for just these users (never the whole user table: experts are users too)."""
+    ids = {i for i in ids if i}
+    return dict(db.execute(select(User.id, User.full_name).where(User.id.in_(ids))).all()) if ids else {}
+
+
 # --- The workspace ------------------------------------------------------------------------------------------------
 
 def workspace(db: Session, project, can_manage: bool) -> dict:
@@ -364,9 +409,9 @@ def workspace(db: Session, project, can_manage: bool) -> dict:
         {tid for p in pp_rows for tid in (p.template_ids or [])} or [uuid.uuid4()])))}
     draft = db.scalar(select(ProjectPolicyDraft).where(ProjectPolicyDraft.project_id == project.id,
                                                        ProjectPolicyDraft.status == "draft"))
-    names = dict(db.execute(select(User.id, User.full_name)).all())
     requests = db.scalars(select(PolicyRequest).where(PolicyRequest.project_id == project.id)
                           .order_by(PolicyRequest.created_at.desc())).all()
+    names = _names(db, {u for r in requests for u in (r.requested_by, r.reviewed_by)})
     current = pp_rows[0] if pp_rows else None
     missing = []
     if current is None:
@@ -400,10 +445,11 @@ def review_queue(db: Session) -> dict:
     from app.modules.projects.models import Project
 
     ensure_defaults(db)
-    names = dict(db.execute(select(User.id, User.full_name)).all())
-    pnames = dict(db.execute(select(Project.id, Project.name)).all())
     reqs = db.scalars(select(PolicyRequest).where(PolicyRequest.status == "pending").order_by(PolicyRequest.created_at)).all()
     tmpls = db.scalars(select(PolicyTemplate).order_by(PolicyTemplate.key, PolicyTemplate.version.desc())).all()
+    names = _names(db, {r.requested_by for r in reqs} | {u for t in tmpls for u in (t.created_by, t.approved_by)})
+    pids = {r.project_id for r in reqs}
+    pnames = dict(db.execute(select(Project.id, Project.name).where(Project.id.in_(pids))).all()) if pids else {}
     return {"requests": [request_out(r, names) | {"project_name": pnames.get(r.project_id)} for r in reqs],
             "templates": [template_out(t) | {"created_by": names.get(t.created_by), "approved_by": names.get(t.approved_by)}
                           for t in tmpls]}

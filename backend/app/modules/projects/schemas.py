@@ -18,6 +18,11 @@ class ProjectIn(BaseModel):
     default_rate: Decimal | None = Field(None, ge=0)
     currency: str = Field("USD", min_length=3, max_length=3)
     weekly_hours: int | None = Field(None, ge=1, le=80)
+    # "hour" or "task" (default_rate is then per accepted task). None keeps the current basis on an update (hour on create).
+    pay_basis: Literal["hour", "task"] | None = None
+    # Task-based: how long one task takes, as a range ops set (minutes).
+    min_minutes_per_task: int | None = Field(None, ge=1, le=480)
+    max_minutes_per_task: int | None = Field(None, ge=1, le=480)
     start_date: date | None = None
     end_date: date | None = None
     assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
@@ -31,7 +36,7 @@ class InviteIn(BaseModel):
     currency: str = Field("USD", min_length=3, max_length=3)
     weekly_hours: int | None = Field(None, ge=1, le=80)
     # How pay is calculated, separate from how often it is paid (the project's payment frequency).
-    rate_unit: Literal["hour", "task", "fixed"] = "hour"
+    rate_unit: Literal["hour", "task", "fixed"] | None = None  # None: the project's pay basis
     role: str = Field("expert", max_length=64)
     notes: str = Field("", max_length=4000)
 
@@ -114,6 +119,9 @@ class ProjectOut(BaseModel):
     default_rate: Decimal | None
     currency: str
     weekly_hours: int | None
+    pay_basis: str = "hour"
+    min_minutes_per_task: int | None = None
+    max_minutes_per_task: int | None = None
     payment_frequency: str = "weekly"
     monthly_cutoff_day: int = 25
     start_date: date | None

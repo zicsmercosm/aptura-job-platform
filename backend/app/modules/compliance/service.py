@@ -121,28 +121,42 @@ def support_out(r: SupportRequest, expert_name: str | None = None) -> dict:
 
 # --- Project policies (versioned) ---------------------------------------------------------------------------------------
 
-def save_project_policy(db: Session, project_id: uuid.UUID, rules: dict, declarations: list[dict], notes: str, actor: User):
-    """A new project policy version. Earlier versions are kept; experts re-declare against the new one."""
+def save_project_policy(db: Session, project_id: uuid.UUID, rules: dict, declarations: list[dict], notes: str, actor: User,
+                        applies_to: list[str] | None = None):
+    """A new project policy version (the free-form editor). Earlier versions are kept; experts re-declare against the
+    new one. Workflow scope: as given, else carried forward from the current version (a free-form edit never widens
+    a policy to workflows it didn't cover). Template lineage is carried forward too: the new version is an edit of
+    the current one, and the workspace keeps showing (and not re-recommending) the templates it started from."""
     from app.modules.compliance import policy as cp
     from app.modules.compliance.models import ProjectPolicy
     from app.modules.projects.models import Project
 
     if get_locked(db, Project, project_id) is None:  # serialises version numbers per project
         raise not_found("Project")
-    current = cp.current_project_policy(db, project_id)
+    current = cp.latest_project_policy(db, project_id)
     version = (current.version + 1) if current else 1
     cp.enforce(cp.validate_level("project", f"project:{project_id}", str(version), rules, declarations),
                message="This project policy can't be saved until the findings are fixed")
+    if applies_to is not None:
+        from app.modules.compliance.workspace import _workflows
+
+        applies_to = _workflows(applies_to)
+    elif current is not None and current.applies_to is not None:
+        applies_to = list(current.applies_to)
+    else:
+        applies_to = list(cp.WORKFLOWS)
     pp = ProjectPolicy(project_id=project_id, version=version, rules=rules, declarations=declarations, notes=notes.strip(),
-                       created_by=actor.id, published_at=clock.now())
+                       created_by=actor.id, published_at=clock.now(), applies_to=applies_to,
+                       template_ids=list(current.template_ids or []) if current is not None else [])
     db.add(pp)
     db.flush()
     audit.record(db, actor_id=actor.id, entity_type="project_policy", entity_id=pp.id, action="project_policy_versioned",
-                 meta={"project_id": str(project_id), "version": version, "rules": rules,
+                 meta={"project_id": str(project_id), "version": version, "rules": rules, "applies_to": applies_to,
                        "declarations": [d["id"] for d in declarations]})
     return pp
 
 
 def project_policy_out(pp) -> dict:
     return {"id": str(pp.id), "version": pp.version, "rules": pp.rules, "declarations": pp.declarations, "notes": pp.notes,
+            "applies_to": list(pp.applies_to) if pp.applies_to is not None else None,
             "created_at": pp.created_at.isoformat() if pp.created_at else None}

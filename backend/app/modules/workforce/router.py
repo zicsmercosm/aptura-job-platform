@@ -34,7 +34,8 @@ class ReviewIn(BaseModel):
 class StaffingIn(BaseModel):
     week_start: date
     mode: Literal["incremental", "target"] = "incremental"
-    hours: float = Field(gt=0, le=2000)
+    hours: float | None = Field(default=None, gt=0, le=2000)
+    tasks: int | None = Field(default=None, gt=0, le=100000)  # task-based projects: demand in tasks
     skills: list[str] = Field(default_factory=list, max_length=20)
     urgency: Literal["normal", "urgent"] = "normal"
     role: str | None = Field(default=None, max_length=64)
@@ -70,6 +71,8 @@ class OfferIn(BaseModel):
 
 class RespondIn(BaseModel):
     accept: bool
+    # Project declarations confirmed with an acceptance (keys as listed on the offer).
+    declarations: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=200)
 
 
 class StatusIn(BaseModel):
@@ -117,7 +120,7 @@ def my_offers(user: User = Depends(require_expert), db: Session = Depends(get_db
 
 @router.post("/me/staffing-offers/{reservation_id}/respond")
 def respond(reservation_id: uuid.UUID, body: RespondIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    res = staffing.respond(db, experts.profile_for_user(db, user), reservation_id, body.accept, user)
+    res = staffing.respond(db, experts.profile_for_user(db, user), reservation_id, body.accept, user, body.declarations)
     db.commit()
     return {"id": str(res.id), "status": res.status}
 
@@ -254,7 +257,7 @@ def all_requests(status: Literal["open", "all"] = "open", scope: Scope = Depends
 @router.post("/ops/projects/{project_id}/staffing-requests", status_code=201)
 def create_request(project_id: uuid.UUID, body: StaffingIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     r = staffing.create(db, resolve.project(db, scope, project_id), body.week_start, body.mode, body.hours, body.skills,
-                        body.urgency, body.role, body.notes, scope.user)
+                        body.urgency, body.role, body.notes, scope.user, tasks=body.tasks)
     interest.set_opportunity(db, r, body.opportunity_title, body.opportunity_summary, body.advertised_rate,
                              body.advertised_currency, body.rate_unit, body.response_deadline)
     db.commit()

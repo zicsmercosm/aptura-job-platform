@@ -4,19 +4,21 @@ import { Lock, Sparkles } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Callout, Card, ErrorBox, Field, FindingList, Input, Modal, PageSkeleton, SectionHeader, StatusBadge, Textarea } from "@/components/ui";
-import { api, post, put, type Finding } from "@/lib/api";
+import { ApiError, api, post, put, type Finding } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 
 type Template = { id: string; key: string; version: number; title: string; summary: string; explanation: string;
   rules: Record<string, boolean>; rule_labels: Record<string, string>; declarations: { id: string; text: string }[];
   applies_to: string[]; recommended_for: string[]; status: string; project_id: string | null; recommended: boolean };
 type Preview = {
+  revision: string;
   check: { outcome: string; findings: Finding[] };
   rules: Record<string, boolean>; rule_labels: Record<string, string>; declarations: { id: string; text: string }[];
   applies_to: { key: string; label: string }[];
   expert_preview: { sections: { title: string; text: string; locked: boolean }[]; declarations: string[]; workflows: string[] };
   impact: { next_version: number; new_or_changed_declarations: string[]; removed_declarations: string[]; active_memberships: number;
-    published_proposal_forms: number; reacknowledge: boolean; history: string };
+    published_proposal_forms: number; reacknowledge: boolean; history: string;
+    by_workflow?: { workflow: string; label: string; new_or_changed: string[]; removed: string[] }[] };
 };
 type Request = { id: string; title: string; rationale: string; rules: Record<string, boolean>; declarations: { id: string; text: string }[];
   applies_to: string[]; ai_drafted: boolean; status: string; requested_by: string | null; reviewed_by: string | null; review_note: string | null;
@@ -76,8 +78,9 @@ function PreviewPanel({ p }: { p: Preview }) {
         <ul className="list-disc space-y-0.5 pl-5 text-sm">
           <li>{p.impact.active_memberships} active member{p.impact.active_memberships === 1 ? "" : "s"}{p.impact.reacknowledge ? " will be asked to confirm the new or changed declarations" : ""}.</li>
           <li>{p.impact.published_proposal_forms} published proposal form{p.impact.published_proposal_forms === 1 ? "" : "s"} use the project policy for new submissions.</li>
-          {p.impact.new_or_changed_declarations.length > 0 && <li>New or changed declarations: {p.impact.new_or_changed_declarations.join(", ")}</li>}
-          {p.impact.removed_declarations.length > 0 && <li>No longer asked: {p.impact.removed_declarations.join(", ")}</li>}
+          {(p.impact.by_workflow ?? []).map((c) => (
+            <li key={c.workflow} data-testid="impact-workflow">{c.label}:{c.new_or_changed.length > 0 ? ` newly asked or changed ${c.new_or_changed.join(", ")}` : ""}{c.new_or_changed.length > 0 && c.removed.length > 0 ? ";" : ""}{c.removed.length > 0 ? ` no longer asked ${c.removed.join(", ")}` : ""}</li>
+          ))}
           <li>{p.impact.history}</li>
         </ul>
       </Callout>
@@ -98,9 +101,10 @@ function Builder({ ws }: { ws: Workspace }) {
     onSuccess: () => { refresh(); toast.success("Draft saved. Nothing applies until you publish."); },
   });
   const publish = useMutation({
-    mutationFn: (draftId: string) => post(`/ops/projects/${ws.project.id}/compliance/draft/${draftId}/publish`),
+    // The revision binds the publish to the preview on screen: if someone saved the draft since, the server refuses.
+    mutationFn: (d: { id: string; revision: string }) => post(`/ops/projects/${ws.project.id}/compliance/draft/${d.id}/publish`, { revision: d.revision }),
     onSuccess: () => { setConfirming(false); refresh(); toast.success("Policy published"); },
-    onError: (e) => toast.error((e as Error).message),
+    onError: (e) => { toast.error((e as Error).message); if (e instanceof ApiError && e.status === 409) refresh(); },
   });
   const discard = useMutation({
     mutationFn: (draftId: string) => post(`/ops/projects/${ws.project.id}/compliance/draft/${draftId}/discard`),
@@ -141,7 +145,7 @@ function Builder({ ws }: { ws: Workspace }) {
       <Modal open={confirming} onClose={() => setConfirming(false)} title={`Publish ${ws.project.name} policy v${draft?.preview.impact.next_version ?? ""}?`}>
         {draft && <div className="space-y-4"><PreviewPanel p={draft.preview} /><ErrorBox error={publish.error} />
           <div className="flex justify-end gap-2"><Button variant="secondary" onClick={() => setConfirming(false)}>Cancel</Button>
-            <Button loading={publish.isPending} onClick={() => publish.mutate(draft.id)}>Publish</Button></div></div>}
+            <Button loading={publish.isPending} onClick={() => publish.mutate({ id: draft.id, revision: draft.preview.revision })}>Publish</Button></div></div>}
       </Modal>
     </Card>
   );

@@ -60,6 +60,8 @@ export async function api<T = unknown>(path: string, opts: Options = {}): Promis
   if (scoped(path) && epoch !== scopeEpoch) throw new StaleScopeError();
   if (res.status === 204) return undefined as T;
   const data = await res.json().catch(() => ({}));
+  // Again after reading the body: the switch may have happened while it was arriving.
+  if (scoped(path) && epoch !== scopeEpoch) throw new StaleScopeError();
   if (!res.ok) {
     const e = data?.error ?? {};
     if (e.code === "project_scope_forbidden" && typeof window !== "undefined") {

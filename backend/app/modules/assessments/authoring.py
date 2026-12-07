@@ -221,9 +221,12 @@ def submit_pilot(db: Session, review_id: uuid.UUID, expert: ExpertProfile, clari
 
 # --- Extra attempts ---------------------------------------------------------------------------------
 
-def grant_attempt(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID, reason: str, user: User) -> AttemptGrant:
+def grant_attempt(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID, reason: str, user: User,
+                  in_scope=None) -> AttemptGrant:
     """One more attempt on this version for this expert. Earlier attempts and their results are kept. Steps that
-    failed for lack of attempts reopen, and an application closed only for that reason goes back to assessing."""
+    failed for lack of attempts reopen, and an application closed only for that reason goes back to assessing.
+    in_scope(project_id) limits which projects' applications and memberships are reopened (others are left as they
+    are, for their own project's ops to decide)."""
     from app.core.db import get_locked
     from app.modules.applications.models import Application
     from app.modules.applications.service import _transition as app_transition
@@ -244,6 +247,8 @@ def grant_attempt(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID, reas
     for r in reqs:
         parent = db.get(Application, r.application_id) if r.application_id else db.get(ProjectMembership, r.membership_id)
         if parent.expert_id != expert.id:
+            continue
+        if in_scope is not None and not in_scope(parent.job.project_id if r.application_id else parent.project_id):
             continue
         if r.application_id:
             app = get_locked(db, Application, r.application_id)

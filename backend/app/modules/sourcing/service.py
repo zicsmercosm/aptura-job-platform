@@ -331,15 +331,17 @@ def application_channel(db: Session, application_id: uuid.UUID) -> str | None:
 STAGES = ("visits", "applied", "reached_review", "accepted")
 
 
-def funnel(db: Session, job_id: uuid.UUID | None = None, job_where=None) -> dict:
+def funnel(db: Session, job_id: uuid.UUID | None = None, job_where=None, include_jobless: bool = False) -> dict:
     """Counts per channel from recorded rows only: link visits, attributed applications, and application status
     changes in the audit log (an application that reached review once counts even if later rejected).
-    `job_where` (a predicate on Job) limits the overall funnel to the caller's project scope."""
+    `job_where` (a predicate on Job) limits the overall funnel to the caller's project scope; `include_jobless` keeps
+    visits to general campaigns (no job) for callers whose view includes platform records."""
     rows = {c: dict.fromkeys(STAGES, 0) for c in CHANNELS}
     visits = select(CampaignLink.channel, func.count(LinkVisit.id)).join(LinkVisit, LinkVisit.link_id == CampaignLink.id)
     scoped_jobs = select(Job.id).where(job_where) if job_where is not None else None
     if scoped_jobs is not None:
-        visits = visits.where(CampaignLink.job_id.in_(scoped_jobs))
+        in_jobs = CampaignLink.job_id.in_(scoped_jobs)
+        visits = visits.where(in_jobs | CampaignLink.job_id.is_(None) if include_jobless else in_jobs)
     if job_id:
         visits = visits.where(CampaignLink.job_id == job_id)
     for ch, n in db.execute(visits.group_by(CampaignLink.channel)).all():

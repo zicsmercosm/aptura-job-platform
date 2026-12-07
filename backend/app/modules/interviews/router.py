@@ -11,7 +11,7 @@ from app.core.db import get_db
 from app.core.errors import DomainError, not_found
 from app.core.security import current_user, require_expert
 from app.modules.access import queues, resolve
-from app.modules.access.resolve import projects_of_session
+from app.modules.access.resolve import projects_of_session, session_in_view
 from app.modules.access.scope import Scope, load_scope, ops_scope, require_permission
 from app.integrations.storage import get_storage
 from app.modules.assessments.router import _send
@@ -133,11 +133,12 @@ def list_interviews(status: str | None = None, scope: Scope = Depends(ops_scope)
         if s is not None:
             service.finalise_if_expired(db, s)  # only acts on a session still in progress and past its deadline
     db.commit()
-    stmt = select(InterviewSession).order_by(InterviewSession.created_at.desc()).limit(1000)
+    # The scope predicate is part of the query, before the limit: other projects' sessions can't crowd these out.
+    stmt = select(InterviewSession).where(session_in_view(scope)).order_by(InterviewSession.created_at.desc()).limit(200)
     if status:
         stmt = stmt.where(InterviewSession.status == status)
     out = []
-    rows = [s for s in db.scalars(stmt).all() if queues.in_view_any(scope, projects_of_session(db, s))][:200]
+    rows = db.scalars(stmt).all()
     for s in rows:
         meta = service._version_meta(db, s)
         out.append({"id": str(s.id), "expert_name": db.get(ExpertProfile, s.expert_id).full_name, "template": meta["name"],

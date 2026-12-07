@@ -168,7 +168,7 @@ def project_workspace(project_id: uuid.UUID, user: User = Depends(require_expert
     declarations = cp.project_declarations(db, project_id)
     missing = {d.key for d in cp.declared(db, "membership", m.id, declarations)}
     r = readiness(db, e.id)
-    pp = cp.current_project_policy(db, project_id)
+    pp = cp.latest_project_policy(db, project_id)  # display: the rules are listed with the workflows they cover
     rules = cp.effective_rules(pp.rules if pp else None)
     steps = [s.model_dump(mode="json") for s in mo.steps]
     checklist = [
@@ -210,6 +210,7 @@ def project_workspace(project_id: uuid.UUID, user: User = Depends(require_expert
             "checklist": checklist, "ready_for_assignment": m.status in ("ready", "assigned"),
             "declarations": [d.out() | {"made": d.key not in missing} for d in declarations],
             "policies": [{"id": k, "label": cp.RULE_LABELS[k]} for k, v in rules.items() if v and k in cp.RULE_LABELS],
+            "policy_applies_to": list(pp.applies_to if pp.applies_to is not None else cp.WORKFLOWS) if pp else [],
         },
         "qualifications": {"assessments": steps, "interviews": mo.interview_steps},
         "resources": grouped,

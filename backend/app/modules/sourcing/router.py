@@ -91,7 +91,8 @@ def _link_scope(scope: Scope):
 def sourcing_overview(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     links = db.scalars(select(CampaignLink).where(_link_scope(scope)).order_by(CampaignLink.created_at.desc()).limit(200)).all()
     stats = service.link_stats(db, [x.id for x in links])
-    return {"funnel": service.funnel(db, job_where=scope.where_or_platform(Job.project_id, "talent.manage")),
+    return {"funnel": service.funnel(db, job_where=scope.where_or_platform(Job.project_id, "talent.manage"),
+                                     include_jobless=scope.platform("talent.manage")),
             "links": [service.link_out(db, x, stats[x.id]) for x in links]}
 
 

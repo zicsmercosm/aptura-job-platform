@@ -238,7 +238,8 @@ def test_dashboard_counts_are_scoped(world):
     da = login("a@ops.dev").ok("GET", f"{API}/ops/dashboard")
     db_ = login("b@ops.dev").ok("GET", f"{API}/ops/dashboard")
     assert da["active_projects"] == 1 and db_["active_projects"] == 1
-    assert [g["name"] for g in da["capacity_gaps"]] == ["Atlas"] if "capacity_gaps" in da else True
+    assert [g["name"] for g in da["staffing_gaps"]] == ["Atlas"]
+    assert [g["name"] for g in db_["staffing_gaps"]] == ["Borealis"]
     none = login("none@ops.dev").ok("GET", f"{API}/ops/dashboard")
     assert none["scope"]["empty"] is True
 
@@ -262,3 +263,98 @@ def test_jobs_and_applicants_are_scoped(world):
     assert ops_a.post(f"{API}/ops/jobs", json={"job_type": "project", "title": "Smuggled", "project_id": b["id"], "description": "x" * 40}).status_code in (403, 404)
     assert login("b@ops.dev").ok("GET", f"{API}/ops/jobs/{jb['id']}")["id"] == jb["id"]
     assert a  # A's ops still reach their own project's jobs list
+
+
+def test_identity_review_reasons_never_reach_project_ops(world):
+    """#48: a rejected identity review's reason leaked through readiness blockers to callers without talent.manage."""
+    admin = world["admin"]
+    from tests.conftest import make_expert
+    from tests.test_workforce import profile_body
+
+    e = make_expert("rej@test.dev", "Rejected Person")
+    e.ok("PUT", f"{API}/me/profile", json=profile_body(name="Rejected Person", phone="+44 7700 912345"))
+    eid = e.ok("GET", f"{API}/auth/me")["expert_id"]
+    o = admin.ok("POST", f"{API}/ops/offers", 201, json={"expert_id": eid})
+    e.ok("POST", f"{API}/me/offers/{o['id']}/respond", json={"accept": True})
+    idv = e.ok("POST", f"{API}/me/identity", 201, files={"file": ("id.pdf", b"%PDF-1.4 rej", "application/pdf")})
+    admin.ok("POST", f"{API}/ops/identity/{idv['id']}/review", json={"verify": False, "reason": "Name mismatch with passport"})
+    ops_a = login("a@ops.dev")
+    summary = ops_a.ok("GET", f"{API}/ops/experts/{eid}")
+    assert summary["access"] == "summary" and "passport" not in str(summary)
+    assert "Identity verification not complete" in summary["summary"]["readiness_blockers"]
+    assert all("passport" not in str(x) for x in ops_a.ok("GET", f"{API}/ops/talent"))
+    # Linked to Atlas: the project slice is redacted the same way.
+    m = admin.ok("POST", f"{API}/ops/projects/{world['A']['id']}/invitations", 201, json={"expert_id": eid, "rate": 40})
+    assert m
+    rec = ops_a.ok("GET", f"{API}/ops/experts/{eid}")
+    import json as _j
+    hits = [k for k, v in rec.items() if "passport" in _j.dumps(v)]
+    assert rec["access"] == "project" and hits == [] and rec["readiness"]["identity_reason"] is None
+    # The talent-pool owner still sees the reason.
+    assert "passport" in str(admin.ok("GET", f"{API}/ops/experts/{eid}")["readiness"])
+
+
+def test_talent_owners_without_assignments_see_project_origin_onboarding(world):
+    """#49: a talent.manage holder with no project assignments can review any identity, so the onboarding board shows
+    project-origin candidates too (in the All projects view); project ops still see only their projects'."""
+    from tests.conftest import make_expert
+    from tests.test_journey import answer_quiz, profile_body, setup_job
+
+    admin = world["admin"]
+    make_ops("talent@ops.dev", "Talent Owner")
+    assign_ops("talent@ops.dev", [], permissions=("talent.manage",))
+    _quiz, job = setup_job(admin, evergreen=False, project_id=world["B"]["id"])
+    e = make_expert("cand@test.dev", "Bee Candidate")
+    e.ok("PUT", f"{API}/me/profile", json=profile_body(name="Bee Candidate", phone="+44 7700 955555"))
+    app = e.ok("POST", f"{API}/jobs/{job['id']}/apply", 201, json={})
+    answer_quiz(e, app["steps"][0]["requirement_id"])
+    admin.ok("POST", f"{API}/ops/applications/{app['id']}/decision", json={"decision": "accept"})
+    names_on = lambda c: {r["name"] for r in c.ok("GET", f"{API}/ops/onboarding")}  # noqa: E731
+    assert "Bee Candidate" in names_on(login("talent@ops.dev"))
+    assert "Bee Candidate" in names_on(login("b@ops.dev"))
+    assert "Bee Candidate" not in names_on(login("a@ops.dev"))
+
+
+def test_legacy_notifications_and_audit_events_are_scoped_by_the_upgrade(world):
+    """#50 and #1: before 0013, project notifications went to every ops user with no project id, and support-request
+    and job-invitation audit events had no project. Migration 0015 backfills what it can and restricts the rest."""
+    import os
+
+    from alembic import command
+    from alembic.config import Config
+    from sqlalchemy import text
+
+    from app.core.db import engine
+    from app.modules.compliance.models import SupportRequest
+
+    cfg = Config(os.path.join(os.path.dirname(__file__), "..", "alembic.ini"))
+    cfg.set_main_option("script_location", os.path.join(os.path.dirname(__file__), "..", "migrations"))
+    a, b = world["A"], world["B"]
+    ua = uuid.UUID(user_id("a@ops.dev"))
+    with SessionLocal() as db:
+        sr = SupportRequest(expert_id=uuid.UUID(world["idb"]), category="project", message="Legacy question",
+                            project_id=uuid.UUID(b["id"]), status="open")
+        db.add(sr)
+        db.commit()
+        sr_id = sr.id
+    command.downgrade(cfg, "0014")
+    try:
+        with engine.begin() as conn:
+            for title, link in [("Borealis offer declined", f"/ops/projects/{b['id']}"), ("Atlas note", f"/ops/projects/{a['id']}"),
+                                ("Old policy request", "/ops/compliance"), ("Your offer", "/expert")]:
+                conn.execute(text("INSERT INTO notifications (id, user_id, kind, title, body, link, created_at, updated_at) "
+                                  "VALUES (:id, :u, 'legacy', :t, '', :l, now(), now())"),
+                             {"id": uuid.uuid4(), "u": ua, "t": title, "l": link})
+            conn.execute(text("UPDATE audit_events SET project_id = NULL WHERE entity_type = 'support_request'"))
+            conn.execute(text("INSERT INTO audit_events (id, entity_type, entity_id, action, meta, created_at, updated_at) "
+                              "VALUES (:id, 'support_request', :e, 'support_requested', '{}'::jsonb, now(), now())"),
+                         {"id": uuid.uuid4(), "e": sr_id})
+    finally:
+        command.upgrade(cfg, "head")
+    titles = {n["title"] for n in login("a@ops.dev").ok("GET", f"{API}/me/notifications")["items"]}
+    assert {"Atlas note", "Your offer"} <= titles
+    assert "Borealis offer declined" not in titles and "Old policy request" not in titles
+    with SessionLocal() as db:
+        pids = set(db.scalars(select(AuditEvent.project_id).where(AuditEvent.entity_type == "support_request",
+                                                                  AuditEvent.entity_id == sr_id)))
+    assert pids == {uuid.UUID(b["id"])}

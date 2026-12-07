@@ -88,17 +88,15 @@ def subjects(db: Session, scope, kind: str, q: str, limit: int = 20) -> list[dic
                           .order_by(ProposalForm.title, ProposalForm.version.desc()).limit(limit))
         return [{"id": str(f.id), "label": f"{f.title} v{f.version}", "detail": f.status} for f in rows]
     if kind == "attempt":
+        from app.modules.access.resolve import attempt_in_view
+
         rows = db.execute(select(AssessmentAttempt, AssessmentDefinition, ExpertProfile)
                           .join(AssessmentVersion, AssessmentAttempt.version_id == AssessmentVersion.id)
                           .join(AssessmentDefinition, AssessmentVersion.definition_id == AssessmentDefinition.id)
                           .join(ExpertProfile, AssessmentAttempt.expert_id == ExpertProfile.id)
-                          .where(AssessmentDefinition.name.ilike(like) | ExpertProfile.full_name.ilike(like))
-                          .order_by(AssessmentAttempt.started_at.desc()).limit(500))
-        from app.modules.access.queues import in_view_any
-        from app.modules.access.resolve import projects_of_attempt
-
-        visible = [(a, d, e) for a, d, e in rows if in_view_any(scope, projects_of_attempt(db, a))][:limit]
-        return [{"id": str(a.id), "label": f"{d.name}: {e.full_name}", "detail": f"attempt {a.attempt_no}, {a.status}"} for a, d, e in visible]
+                          .where(AssessmentDefinition.name.ilike(like) | ExpertProfile.full_name.ilike(like), attempt_in_view(scope))
+                          .order_by(AssessmentAttempt.started_at.desc()).limit(limit))
+        return [{"id": str(a.id), "label": f"{d.name}: {e.full_name}", "detail": f"attempt {a.attempt_no}, {a.status}"} for a, d, e in rows]
     rows = db.execute(select(Proposal, ProposalForm, ExpertProfile).join(ProposalForm, Proposal.form_id == ProposalForm.id)
                       .join(ExpertProfile, Proposal.expert_id == ExpertProfile.id)
                       .where(Proposal.status != "draft", ProposalForm.title.ilike(like) | ExpertProfile.full_name.ilike(like),
@@ -118,7 +116,7 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None) -> di
     if kind is None or sid is None:
         return {}
     if kind == "project":
-        pp = cp.current_project_policy(db, sid)
+        pp = cp.latest_project_policy(db, sid)
         return {"project_policy_version": pp.version if pp else None, "rules": cp.effective_rules(pp.rules if pp else None),
                 "declarations": [d.out() for d in cp.project_declarations(db, sid)]}
     if kind == "assessment_version":
@@ -181,7 +179,12 @@ def _project_fixture(pc: dict, q: str) -> str | None:
         reqs = pc["staffing_requests_open"]
         if not reqs:
             return f"{name} has no open staffing requests; {_hours(pc['capacity']['committed_minutes_next_week'])} committed next week."
-        bits = [f"week {r['week_start']}: {_hours(r['remaining_minutes'])} still needed of {_hours(r['required_minutes'])}, "
+        def need(r):  # task-based requests read in expected tasks, with the time beside them
+            if r.get("remaining_tasks") is not None:
+                t = r["remaining_tasks"]
+                return f"about {t['min']}-{t['max']} tasks ({_hours(r['remaining_minutes'])}) still needed"
+            return f"{_hours(r['remaining_minutes'])} still needed of {_hours(r['required_minutes'])}"
+        bits = [f"week {r['week_start']}: {need(r)}, "
                 f"{r['interest']['interested']} interested ({_hours(r['interest']['interested_minutes'])}), "
                 f"{r['interest']['awaiting']} awaiting a reply" for r in reqs[:3]]
         return f"{name}: " + "; ".join(bits) + ". Interest is not a commitment until an offer is accepted."
@@ -220,7 +223,16 @@ def _fixture(ctx: dict, message: str = "") -> OpsAnswer:
     elif ctx.get("portfolio") and not (ctx.get("subject") or {}).get("type") and any(w in q for w in ("capacity", "staff", "hours", "request", "project")):
         lines = [f"{p['project']}: {p['open_staffing_requests']} open request(s), {_hours(p['remaining_minutes'])} still needed"
                  for p in ctx["portfolio"]["projects"]]
-        return OpsAnswer(answer=("; ".join(lines) or "You have no projects assigned yet.") + ". " + ctx["portfolio"]["note"])
+        tail = ". " + ctx["portfolio"]["note"]
+        # Cap at a project boundary, so a large portfolio still answers (OpsAnswer.answer holds 2000 characters).
+        budget, kept = 2000 - len(tail) - 80, []
+        for line in lines:
+            if sum(len(x) + 2 for x in kept) + len(line) > budget:
+                break
+            kept.append(line)
+        if len(kept) < len(lines):
+            kept.append(f"and {len(lines) - len(kept)} more project(s); select one for details")
+        return OpsAnswer(answer=(("; ".join(kept) or "You have no projects assigned yet.") + tail)[:2000])
     sub = ctx.get("subject") or {}
     check = sub.get("publication_check")
     if check:
@@ -248,19 +260,31 @@ def check_subject(db: Session, scope, kind: str | None, sid: uuid.UUID | None) -
         return None
     if kind == "project":
         resolve.project(db, scope, sid)
+        if not scope.in_view(sid):
+            raise not_found("Project")
         return sid
     if kind == "assessment_version":
         return None  # shared library: readable by every ops user
+    # A subject must belong to the selected view (not just to some project the user manages), so an answer never
+    # mixes one project's findings with another project's context.
     if kind == "proposal_form":
         from app.modules.proposals.models import ProposalForm
 
-        return resolve.by_project_column(db, scope, ProposalForm, sid, "Proposal form").project_id
-    if kind == "proposal":
+        pid = resolve.by_project_column(db, scope, ProposalForm, sid, "Proposal form").project_id
+    elif kind == "proposal":
         from app.modules.proposals.models import Proposal
 
-        return resolve.by_project_column(db, scope, Proposal, sid, "Proposal").project_id
-    resolve.attempt(db, scope, sid)
-    return None
+        pid = resolve.by_project_column(db, scope, Proposal, sid, "Proposal").project_id
+    else:
+        from app.modules.access.queues import in_view_any
+
+        t = resolve.attempt(db, scope, sid)
+        if not in_view_any(scope, resolve.projects_of_attempt(db, t)):
+            raise not_found("Attempt")
+        return None
+    if not scope.in_view(pid, "talent.manage"):
+        raise not_found("Proposal form" if kind == "proposal_form" else "Proposal")
+    return pid
 
 
 def answer(db: Session, scope, message: str, subject_type: str | None, subject_id: uuid.UUID | None,

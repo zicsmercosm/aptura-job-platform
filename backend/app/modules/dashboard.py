@@ -46,7 +46,10 @@ def dashboard(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
 
     reviews = db.scalars(select(WeeklyAvailability).where(WeeklyAvailability.review_status == "needs_review")).all()
     if scope.project_ids is not None:
-        reviews = [r for r in reviews if r.expert_id in _experts_in_view(db, scope, r.week_start)]
+        in_view: dict = {}  # per request: one lookup per week, not per review; assignment changes apply next request
+        for w in {r.week_start for r in reviews}:
+            in_view[w] = _experts_in_view(db, scope, w)
+        reviews = [r for r in reviews if r.expert_id in in_view[r.week_start]]
     open_signals = db.scalars(select(SubmissionSignal).where(SubmissionSignal.status == "open")).all()
     return {
         "scope": {"selection": scope.selection, "project_id": str(scope.selected) if scope.selected else None,

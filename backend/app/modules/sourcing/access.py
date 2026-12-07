@@ -62,7 +62,8 @@ def can_view(db: Session, job: Job, user: User | None) -> bool:
         scope = load_scope(db, user)
         if scope.can_access(job.project_id) or (job.project_id is None and scope.has("talent.manage")):
             return True
-        return job.status == "published" and job.visibility == "public"
+        # Otherwise fall through to what the public or this account's expert profile may see (an expert+ops account
+        # keeps its invitations to private jobs).
     if job.status != "published":
         return False
     eid = expert_id_for(db, user)

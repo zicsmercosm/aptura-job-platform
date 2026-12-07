@@ -87,10 +87,14 @@ class PolicyDeclarationIn(BaseModel):
     text: str = Field(min_length=10, max_length=500)
 
 
+Workflow = Literal["proposals", "assessments", "interviews", "onboarding", "staffing"]
+
+
 class ProjectPolicyIn(BaseModel):
     rules: dict[str, Any] = Field(default_factory=dict)
     declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
     notes: str = Field("", max_length=2000)
+    applies_to: list[Workflow] | None = Field(default=None, min_length=1)  # None: keep the current version's workflows
 
 
 class CheckIn(BaseModel):
@@ -124,7 +128,8 @@ def save_project_policy(project_id: uuid.UUID, body: ProjectPolicyIn, scope: Sco
     approved templates in the workspace below; anything else is a custom request."""
     resolve.project(db, scope, project_id, lock=True)
     scope.require("compliance.manage")
-    pp = service.save_project_policy(db, project_id, body.rules, [d.model_dump() for d in body.declarations], body.notes, scope.user)
+    pp = service.save_project_policy(db, project_id, body.rules, [d.model_dump() for d in body.declarations], body.notes, scope.user,
+                                     list(body.applies_to) if body.applies_to is not None else None)
     db.commit()
     return service.project_policy_out(pp)
 
@@ -134,7 +139,9 @@ def dry_run(body: CheckIn, scope: Scope = Depends(ops_scope), db: Session = Depe
     """Builder preview: the same validation that runs on save and publication, without saving anything."""
     if body.project_id is not None:
         resolve.project(db, scope, body.project_id)
-    pp = cp.current_project_policy(db, body.project_id) if body.level != "project" else None
+    # A form or assessment inherits the project rules only where the project policy applies to that workflow.
+    wf = {"proposal": "proposals", "assessment": "assessments"}.get(body.level)
+    pp = cp.current_project_policy(db, body.project_id, wf) if wf else None
     return cp.validate_level(body.level, f"{body.level}:preview", "preview", body.rules, [d.model_dump() for d in body.declarations],
                              parent=pp.rules if pp else None,
                              parent_declaration_ids={d["id"] for d in (pp.declarations if pp else [])}).out()
@@ -149,7 +156,6 @@ def integrations(_: Scope = Depends(ops_scope)):
 
 # --- Project compliance workspace (tiers: platform, templates, project configuration, custom requests) -------------
 
-Workflow = Literal["proposals", "assessments", "interviews", "onboarding", "staffing"]
 
 
 class TemplateIn(BaseModel):
@@ -201,7 +207,7 @@ def compliance_workspace(project_id: uuid.UUID, scope: Scope = Depends(ops_scope
 def save_draft(project_id: uuid.UUID, body: DraftIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     from app.modules.compliance import workspace
 
-    p = resolve.project(db, scope, project_id)
+    p = resolve.project(db, scope, project_id, lock=True)  # one active draft per project, even for concurrent first saves
     workspace.ensure_defaults(db)
     d = workspace.save_draft(db, p, scope.user, body.template_ids, list(body.applies_to), body.notes)
     out = {"id": str(d.id), "preview": workspace.preview(db, p, d)}
@@ -209,12 +215,17 @@ def save_draft(project_id: uuid.UUID, body: DraftIn, scope: Scope = Depends(ops_
     return out
 
 
+class PublishIn(BaseModel):
+    revision: str | None = Field(default=None, max_length=64)  # the preview's revision: publish only what was previewed
+
+
 @router.post("/ops/projects/{project_id}/compliance/draft/{draft_id}/publish", status_code=201)
-def publish_draft(project_id: uuid.UUID, draft_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+def publish_draft(project_id: uuid.UUID, draft_id: uuid.UUID, body: PublishIn | None = None, scope: Scope = Depends(ops_scope),
+                  db: Session = Depends(get_db)):
     from app.modules.compliance import workspace
 
     p = resolve.project(db, scope, project_id)
-    pp = workspace.publish(db, p, draft_id, scope.user)
+    pp = workspace.publish(db, p, draft_id, scope.user, body.revision if body else None)
     db.commit()
     return service.project_policy_out(pp) | {"applies_to": pp.applies_to}
 

@@ -16,6 +16,8 @@ from app.modules.projects.models import Project
 from app.modules.workforce import calendar
 
 MARKER = "demo_seed_scoped_v1"
+TASK_MARKER = "demo_seed_task_based_v1"
+VELA = "Vela: per-task code review"
 ATLAS, MERIDIAN = "Atlas: AI code evaluation", "Meridian: clinical answer review"
 
 # email, name, projects (by name), delegated platform permissions
@@ -28,9 +30,59 @@ USERS: tuple[tuple[str, str, tuple[str, ...], tuple[str, ...]], ...] = (
 )
 
 
-def _done() -> bool:
+def _done(marker: str = MARKER) -> bool:
     with SessionLocal() as db:
-        return db.scalar(select(AuditEvent.id).where(AuditEvent.action == MARKER).limit(1)) is not None
+        return db.scalar(select(AuditEvent.id).where(AuditEvent.action == marker).limit(1)) is not None
+
+
+def _mark(admin_email: str, marker: str) -> None:
+    with SessionLocal() as db:
+        admin = db.scalar(select(User).where(User.email == admin_email))
+        db.add(AuditEvent(actor_id=admin.id, entity_type="system", entity_id=admin.id, action=marker, meta={}))
+        db.commit()
+
+
+def _existing_request(project_id: str, title: str) -> dict | None:
+    """The demo staffing request from an earlier, interrupted run (its endpoint commits before the seed finishes), so a
+    rerun resumes with it instead of creating a second request, opportunity cards and notifications."""
+    import uuid
+
+    from app.modules.workforce.models import StaffingRequest
+
+    with SessionLocal() as db:
+        rid = db.scalar(select(StaffingRequest.id).where(StaffingRequest.project_id == uuid.UUID(project_id),
+                                                        StaffingRequest.opportunity_title == title)
+                        .order_by(StaffingRequest.created_at).limit(1))
+    return {"id": str(rid)} if rid else None
+
+
+def task_demo(ops, *, admin_email: str) -> bool:
+    """A task-based project (paid per accepted task; ops set 8-15 minutes per task) with a staffing request given in
+    tasks, so experts see a range of tasks and earnings. Visible to admins (and Marcus); no project-ops assignment.
+    Returns whether it added anything."""
+    if _done(TASK_MARKER):
+        return False
+    print("Seeding a task-based demo project (Vela)…")
+    existing = {p["name"]: p for p in ops.get("/ops/projects")}
+    vela = existing.get(VELA) or ops.post("/ops/projects", {
+        "name": VELA, "client_name": "Northwind AI (fictional)", "capacity": 10,
+        "description": "Review short AI-written Python snippets, one task at a time. Paid per accepted review (demo data).",
+        "mandatory_skills": ["Python"], "preferred_skills": ["Code review"], "domains": ["Software"],
+        "default_rate": 4.5, "currency": "USD", "pay_basis": "task", "min_minutes_per_task": 8, "max_minutes_per_task": 15})
+    req = _existing_request(vela["id"], "Per-task Python review batch") or ops.post(f"/ops/projects/{vela['id']}/staffing-requests", {
+        "week_start": calendar.next_week().isoformat(), "mode": "incremental", "tasks": 500, "skills": ["Python"],
+        "role": "Task reviewer", "notes": "500 review tasks for next week (demo data).",
+        "opportunity_title": "Per-task Python review batch",
+        "opportunity_summary": "Short, self-contained Python reviews. Paid per accepted task; work when it suits you.",
+        "advertised_rate": 4.5, "advertised_currency": "USD", "rate_unit": "task"})
+    cands = ops.get(f"/ops/staffing-requests/{req['id']}/interest-candidates")["groups"]
+    ask = [c["expert_id"] for group in ("existing_expert", "talent_pool", "unconfirmed") for c in cands[group][:3]]
+    # Maya (the demo expert login) sees both an hourly and a per-task opportunity, when she is relevant.
+    ask += [c["expert_id"] for g in cands.values() for c in g if c["name"] == "Maya Chen" and g is not cands.get("needs_qualification")]
+    if ask:
+        ops.post(f"/ops/staffing-requests/{req['id']}/interest", {"expert_ids": list(dict.fromkeys(ask))})
+    _mark(admin_email, TASK_MARKER)
+    return True
 
 
 def ensure_access(admin_email: str, finance_email: str, password: str) -> None:
@@ -69,6 +121,8 @@ def scoped_demo(ops, *, admin_email: str, finance_email: str, password: str) -> 
     ensure_access(admin_email, finance_email, password)  # safe to repeat: fills in anything missing
     if _done():
         print("Project-scoped demo data already present (access checked).")
+        if task_demo(ops, admin_email=admin_email):
+            ensure_access(admin_email, finance_email, password)  # Marcus also gets the new project
         return
     print("Seeding project-scoped operations demo (team access, compliance templates, staffing interest)…")
     projects = {p["name"]: p for p in ops.get("/ops/projects")}
@@ -77,7 +131,7 @@ def scoped_demo(ops, *, admin_email: str, finance_email: str, password: str) -> 
     atlas = projects.get(ATLAS)
     if atlas is not None:
         week = calendar.next_week().isoformat()
-        req = ops.post(f"/ops/projects/{atlas['id']}/staffing-requests", {
+        req = _existing_request(atlas["id"], "Python code-evaluation sprint") or ops.post(f"/ops/projects/{atlas['id']}/staffing-requests", {
             "week_start": week, "mode": "incremental", "hours": 400, "skills": ["Python"], "urgency": "urgent",
             "role": "Code reviewer", "notes": "Client launch: 400 extra review hours needed next week (demo data).",
             "opportunity_title": "Python code-evaluation sprint",
@@ -87,8 +141,7 @@ def scoped_demo(ops, *, admin_email: str, finance_email: str, password: str) -> 
         ask = [c["expert_id"] for group in ("member", "existing_expert", "talent_pool", "unconfirmed") for c in cands[group][:3]]
         if ask:
             ops.post(f"/ops/staffing-requests/{req['id']}/interest", {"expert_ids": ask})
-    with SessionLocal() as db:
-        admin = db.scalar(select(User).where(User.email == admin_email))
-        db.add(AuditEvent(actor_id=admin.id, entity_type="system", entity_id=admin.id, action=MARKER, meta={}))
-        db.commit()
+    _mark(admin_email, MARKER)
+    if task_demo(ops, admin_email=admin_email):
+        ensure_access(admin_email, finance_email, password)
     print("Ops logins (password as for the other demo users): " + ", ".join(e for e, *_ in USERS))

@@ -112,11 +112,34 @@ selected project.
 - Capacity is integer minutes per Saturday–Friday operational week (Europe/London). Spare capacity is **confirmed**
   when the expert confirmed their weekly total, otherwise **indicative**. A labelled illustrative 40h is shown when
   nothing is known; 40h is never assumed in calculations.
-- Earnings estimate = interested hours × rate, with the rate snapshotted on the interest row. Per-task and fixed rates
-  show the compensation without an hourly estimate. Different currencies are never added together.
+- Earnings estimate = interested hours × rate, with the rate snapshotted on the interest row. Once the expert has
+  answered, both the expert and ops see that snapshot (live terms show only before an answer). Fixed rates show the
+  compensation without an estimate; task-based projects show a range (below). Different currencies are never added
+  together.
+- An interest's status shown on a read is derived, never written by the read: after the response deadline an open
+  interest shows as expired, but an interest with an offer always shows the offer. A replacement offer (after the
+  expert declined or withdrew) is linked to the interest, so its answer updates it. Hours that round to zero minutes
+  are refused. Candidate groups list experts not yet asked first and say how many more each group holds.
+- A project policy that covers staffing offers asks its declarations when the expert accepts the offer.
 - One response per expert, request and week (unique constraint). Statuses: awaiting response, interested, declined,
   withdrawn, offer issued, accepted, expired. Offers never exceed the expert's global capacity; acceptance reduces the
   request's open demand.
+
+## Task-based projects
+
+A project is paid per hour (default) or per task (`pay_basis`). On a task-based project ops set the range one task
+takes, `min_minutes_per_task` to `max_minutes_per_task` (1–480 minutes, both required). Capacity stays in minutes
+everywhere; tasks are derived from it.
+
+- **Demand in tasks**: a staffing request on a task-based project can give `tasks` instead of `hours`; it is planned at
+  the slowest pace (tasks × max minutes), so the plan never assumes the fast end. The request shows required and
+  remaining tasks as ranges.
+- **Expected tasks and earnings**: for spare minutes `m`, expected tasks are `m ÷ max` to `m ÷ min` (whole tasks), and
+  the earnings estimate is that range × the per-task rate. The range is snapshotted with the expert's answer.
+- **Ranking**: matches show tasks that fit next week; the filter `min_spare_tasks` uses the low end of the range.
+- **Invitations and jobs** default their rate unit to the project's pay basis.
+- Demo: `Vela: per-task code review` (8–15 minutes per task, USD 4.50 per task) with a 500-task request. Visible to
+  admins and Marcus; no project-ops assignment.
 
 ## Ranking (policy `match-v3`)
 
@@ -130,7 +153,9 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   spare hours next week, confirmed availability only, holds every required qualification (expired passes count as
   missing), hide low evidence.
 - **Sort**: fit (default; eligibility first, then fit, coverage, name), coverage, spare hours, experience, name.
-  Unknown values sort last. Paginated (50 per page).
+  Unknown values sort last, and fit keeps eligibility groups in order in both directions. Only the requested sort
+  value is computed. Paginated (50 per page). A required qualification counts while any pass of it is still valid,
+  even if a newer pass has expired.
 - **Compare**: 2–4 experts side by side with feature scores, guards, availability and qualifications.
 
 ## Implementation matrix
@@ -150,7 +175,25 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
 | Comparison | P1 | Done | `/ops/projects/{id}/compare` | Compare modal | `test_compare_side_by_side_and_scope` | Up to 4 experts |
 | Opportunity cards and staffing interest | P1 | Done | `workforce/interest.py` | Staffing panel, expert card | `test_staffing_interest.py`, e2e | Email notification is in-app only |
 | Compliance builder, templates, custom requests | P1 | Done | `compliance/workspace.py` | Compliance workspace, review queue | `test_compliance_workspace.py` | n/a |
+| Task-based projects (per-task pay, min/max minutes per task) | P1 | Done | `projects/service.py`, `workforce/*`, `intelligence/matching.py`, migration 0014 | New project form, staffing panel, ranked matches, expert opportunity card | `test_task_based.py`, `e2e/task-based.spec.ts` | Pay is per accepted task; the task count is an estimate |
+| Demo login buttons | P1 | Done | n/a | Sign-in page | `e2e/task-based.spec.ts` | Synthetic accounts only |
 | Analytics | P2 | Not done | n/a | n/a | n/a | Out of scope for this PR |
+
+## Upgrades and rollbacks
+
+- **Mixed fleets.** A backend from before PR #6 ignores the `X-Project-Scope` header and project assignments, so during a
+  rolling deploy it would answer ops requests unscoped. Drain every pre-PR #6 API instance before ops users sign in to
+  the upgraded web app (or deploy API and web together behind a maintenance window).
+- **Legacy notifications (migration 0015).** Before 0013, project events went to every ops user with no project id.
+  The upgrade sets the project from the notification's link where it can (`/ops/projects/<id>`, `/ops/jobs/<id>`);
+  the remaining pre-0013 ops notifications are marked `scope_unresolved` and shown to admins only. Experts' own
+  notifications are untouched. Support-request and job-invitation audit events get their project too.
+- **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
+  assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
+  re-upgrade.
+- The onboarding board shows a `talent.manage` holder every candidate in the All projects view, with or without
+  project assignments (they run platform onboarding and can review any identity); selecting a project narrows it.
+  Readiness blockers shown outside the talent-pool owner's view never include an identity review's reason.
 
 ## Demo logins (synthetic)
 
@@ -165,3 +208,6 @@ All use the demo password. `python -m seed --scoped --migrate` adds them to an e
 | `ops.unassigned@aptura.dev` | No projects (empty state) |
 | `compliance@aptura.dev` | `compliance.manage` (reviews templates and custom requests) |
 | `finance@aptura.dev` (Marcus Reid) | Every demo project plus `finance.manage` |
+
+The sign-in page lists these accounts (and the demo experts) as one-click buttons: pressing one fills in the email and
+password, and the person presses **Sign in**. Synthetic demo accounts only.

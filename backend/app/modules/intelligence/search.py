@@ -63,6 +63,11 @@ def search(
     return out
 
 
+GENERIC_BLOCKERS = {"offer_not_accepted": "Platform offer not accepted yet",
+                    "identity_not_verified": "Identity verification not complete",
+                    "msa_not_signed": "Services agreement not signed"}
+
+
 def summarise(db: Session, e: ExpertProfile, scope=None) -> dict:
     """A candidate summary. With a scope that isn't the talent-pool owner's, other projects are counted but not
     named, and integrity flags (platform reviews) are left out."""
@@ -99,6 +104,9 @@ def summarise(db: Session, e: ExpertProfile, scope=None) -> dict:
         "other_engagements": hidden,
         "pools": list(pools),
         "readiness": "ready_to_staff" if r.ready else "qualified_not_ready",
-        "readiness_blockers": [b.message for b in r.blockers],
+        # Outside the talent-pool owner's view, a blocker says only which step is outstanding: never an identity
+        # review's reason (or any other review detail).
+        "readiness_blockers": [b.message if full else GENERIC_BLOCKERS.get(b.code, "A platform onboarding step is outstanding")
+                               for b in r.blockers],
         "open_flags": flags if full else None,
     }

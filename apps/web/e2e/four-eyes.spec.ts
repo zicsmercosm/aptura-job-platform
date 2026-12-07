@@ -26,8 +26,15 @@ test("the person who entered a work record cannot approve it; a second person ca
   const headers = { "X-Requested-With": "fetch" };
   const existing: { membership_id: string; expert_name: string; week_start: string }[] =
     await (await ops.request.get("/api/v1/ops/work-records", { headers })).json();
+  // Finance only sees the projects it is assigned to. Specs running in parallel can add projects (and work records)
+  // that only the admin sees, so pick a membership that finance can see too.
+  const finance = await (await browser.newContext()).newPage();
+  await login(finance, "finance@aptura.dev");
+  const financeSees = new Set(
+    ((await (await finance.request.get("/api/v1/ops/work-records", { headers })).json()) as { membership_id: string }[]).map((r) => r.membership_id),
+  );
   let expertName = "";
-  for (const m of new Map(existing.map((r) => [r.membership_id, r])).values()) {
+  for (const m of new Map(existing.filter((r) => financeSees.has(r.membership_id)).map((r) => [r.membership_id, r])).values()) {
     if (existing.some((r) => r.membership_id === m.membership_id && r.week_start === week)) continue;
     const res = await ops.request.post("/api/v1/ops/work-records", { headers, data: { membership_id: m.membership_id, week_start: week, minutes: 120, units: 4, note: "Four-eyes browser test" } });
     if (res.status() === 201) { expertName = m.expert_name; break; }
@@ -40,8 +47,6 @@ test("the person who entered a work record cannot approve it; a second person ca
   await expect(ops.getByText("Someone other than the person who entered this record must approve it")).toBeVisible();
   await expect(row(ops)).toBeVisible();
 
-  const finance = await (await browser.newContext()).newPage();
-  await login(finance, "finance@aptura.dev");
   await finance.goto("/ops/earnings");
   const target = finance.getByRole("row").filter({ hasText: week }).filter({ hasText: expertName }).first();
   await target.getByRole("button", { name: /approve/i }).click();
