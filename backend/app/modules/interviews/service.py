@@ -225,8 +225,9 @@ def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: st
         # keep the stored answer and tell the client, which retries its latest text above the stored revision.
         raise conflict("stale_revision", "A newer version of this answer is already saved.")
     entry = {**prev, "text": text.strip()[:6000], "transcript_source": "typed"}
-    if revision is not None:
-        entry["revision"] = revision
+    # Every accepted change moves the revision forward (a save without one goes just above the stored one), so the
+    # snapshot submit checks always differs once the text has changed, and clients that send revisions keep working.
+    entry["revision"] = revision if revision is not None else (prev.get("revision") or 0) + 1
     s.answers = {**s.answers, qid: entry}
     s.status = "in_progress"
     return s

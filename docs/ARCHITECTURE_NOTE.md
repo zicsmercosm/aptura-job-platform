@@ -289,8 +289,10 @@ The supported procedure:
      audit entries), not the current ones. Hold those records back from decisions until this is done.
    - Existing applications and memberships the older version accepted, staffed or assigned during the window skipped
      the interview gate. Before restoring service, list every such status change (from the audit log and `updated_at`)
-     and re-check it against the record's interview requirements; anything with a requirement still pending goes back
-     to its previous status, or stays held from further decisions, until the expert passes.
+     and re-check it against the record's interview requirements as they stand now, treating every requirement that
+     isn't currently satisfied (pending, or a pass that expired during the window) as unmet. Anything with an unmet
+     requirement goes back to its previous status until the expert passes; there is no "held" assigned state, and
+     `assigned` alone grants project access, so an ungated assignment is never left in place.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

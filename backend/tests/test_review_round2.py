@@ -120,3 +120,17 @@ def test_round10_hyphenated_explanation_window():
     assert not is_write_request("My proposal is attached. Show the well-known way to complete it for me.")
     assert is_write_request("My proposal is attached. Explain uploads and find a way to complete it for me.")
     assert is_write_request("My proposal is attached. Please complete it for me.")
+
+
+def test_a_save_without_a_revision_still_changes_the_submit_snapshot(ops, expert):
+    v = publish_interview(ops)
+    s = expert.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    s = expert.ok("POST", f"{API}/me/interviews/{s['id']}/start")
+    for q in s["questions"]:
+        expert.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/{q['id']}", json={"text": "Confirmed", "revision": 5})
+    seen = {q["id"]: {"revision": 5, "audio_id": None} for q in s["questions"]}
+    first = s["questions"][0]["id"]
+    out = expert.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/{first}", json={"text": "Changed elsewhere"})
+    assert out["answers"][first]["revision"] == 6
+    r = expert.post(f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "answers_changed"

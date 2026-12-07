@@ -48,7 +48,11 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
 }
 
 // Saves anything unsaved; resolves true when the stored answer matches what the expert typed.
-type Flush = () => Promise<boolean>;
+// What this page has confirmed for a question: the stored revision and recording it saved or loaded itself.
+type Snap = { revision: number | null; audio_id: string | null };
+const snap = (a: Answer | undefined): Snap => ({ revision: a?.revision ?? null, audio_id: a?.audio_id ?? null });
+// A flush resolves to the confirmed snapshot once everything is saved, or null when something isn't.
+type Flush = () => Promise<Snap | null>;
 // The form the server stores a typed answer in (trimmed, at most 6000 characters), for "is it saved?" comparisons.
 // The server trims a typed answer and accepts at most 6000 characters (code points, so an emoji counts once). Longer
 // text is not sent at all: the expert sees the limit instead of a silently shortened answer.
@@ -80,6 +84,9 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
   const revision = useRef(a.revision ?? 0);
   revision.current = Math.max(revision.current, a.revision ?? 0);
   const lastSent = useRef(0);
+  // Only this card's own saves (and the answer it was loaded with) count as confirmed; a newer answer that reaches the
+  // shared cache from another tab or device does not, so submit reports it instead of confirming it unseen.
+  const confirmed = useRef<Snap>(snap(a));
   const pending = useRef(new Set<Promise<void>>());
   // Reactive count of saves still running, including a stale-revision recovery (re-read and retry): Submit stays
   // disabled until the recovered text is stored, not just until the first request returns.
@@ -89,6 +96,7 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
     mutationFn: (v: { quiet?: boolean; revision: number }) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current, revision: v.revision }),
     // Only the newest save's response updates the page, so a late older response can't show stale text as saved.
     onSuccess: (v, vars) => {
+      if (vars.revision === lastSent.current && v.answers[q.id]?.revision === vars.revision) confirmed.current = snap(v.answers[q.id]);
       // A response below the revision this page has already seen (e.g. from another tab via the shared cache) is older.
       if (vars.revision === lastSent.current && vars.revision >= revision.current) set(v);
       if (!vars.quiet) toast.success("Answer saved");
@@ -130,7 +138,7 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
   const markUploadFailed = (v: boolean) => { uploadFailed.current = v; setFailedUpload(v); };
   const upload = useMutation({
     mutationFn: (f: File) => { const fd = new FormData(); fd.append("file", f); return api<S>(`/me/interviews/${s.id}/answers/${q.id}/audio`, { method: "POST", form: fd }); },
-    onSuccess: (v) => { markUploadFailed(false); set(v); toast.success("Recording saved"); },
+    onSuccess: (v) => { markUploadFailed(false); confirmed.current = snap(v.answers[q.id]); set(v); toast.success("Recording saved"); },
     onError: (e) => { if (timeUp(e)) onTimeUp(); else { markUploadFailed(true); toast.error((e as Error).message); } },
   });
   const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
@@ -169,7 +177,7 @@ function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlu
       const stored = qc.getQueryData<S>(["interview", s.id])?.answers[q.id];
       const textSaved = !(formats.includes("text") && textRef.current.trim() && (stored?.text ?? "") !== stored_form(textRef.current));
       const audioSaved = !uploadFailed.current || Boolean(stored?.text);
-      return textSaved && audioSaved;
+      return textSaved && audioSaved ? confirmed.current : null;
     });
     return () => registerFlush(q.id, null);
   });
@@ -260,13 +268,17 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const onBusy = useCallback((qid: string, b: boolean) => setBusy((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
   const anyBusy = Object.values(busy).some(Boolean);
   // Submit sends the answers this page confirmed; the server refuses (409 answers_changed) if another tab or device saved
-  // since, and the page re-reads so the expert sees the newer answer before submitting again.
+  // since. The page then re-reads and reloads every answer from what is stored (the newer answer replaces this tab's
+  // text, which was already saved and then overwritten), so the expert sees it before submitting again.
+  const [resync, setResync] = useState(0);
   const submit = useMutation({
-    mutationFn: (expected: Record<string, { revision: number | null; audio_id: string | null }>) => post<S>(`/me/interviews/${id}/submit`, { expected }),
+    mutationFn: (expected: Record<string, Snap>) => post<S>(`/me/interviews/${id}/submit`, { expected }),
     onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); },
-    onError: (e) => {
-      toast.error((e as Error).message);
-      if (e instanceof ApiError && e.code === "answers_changed") qc.invalidateQueries({ queryKey: ["interview", id] });
+    onError: async (e) => {
+      if (!(e instanceof ApiError && e.code === "answers_changed")) { toast.error((e as Error).message); return; }
+      await qc.refetchQueries({ queryKey: ["interview", id] });
+      setResync((n) => n + 1);
+      toast.warning("An answer changed in another tab or device", { description: "The page now shows the saved answers. Review them and submit again." });
     },
   });
   const followup = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/followup`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
@@ -277,14 +289,9 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const submitNow = async () => {
     setFlushing(true);
     try {
-      const clean = await Promise.all([...flushes.current.values()].map((f) => f().catch(() => false)));
-      const cur = qc.getQueryData<S>(["interview", id]);
-      if (clean.every(Boolean) && cur) {
-        submit.mutate(Object.fromEntries(cur.questions.map((qq) => {
-          const a = cur.answers[qq.id] ?? {};
-          return [qq.id, { revision: a.revision ?? null, audio_id: a.audio_id ?? null }];
-        })));
-      }
+      // Each card reports the snapshot it confirmed itself, never a newer one from the shared cache.
+      const results = await Promise.all([...flushes.current.entries()].map(async ([qid, f]) => [qid, await f().catch(() => null)] as const));
+      if (results.every(([, r]) => r !== null)) submit.mutate(Object.fromEntries(results) as Record<string, Snap>);
       else toast.error("Some answers aren't saved yet (a save or recording upload failed, or an answer is too long). Fix them and try again.");
     } finally { setFlushing(false); }
   };
@@ -345,7 +352,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
             const done = !!(s.answers[qq.id]?.text || s.answers[qq.id]?.audio_id);
             return <li key={qq.id} className={`flex items-center gap-1 rounded-md px-2 py-1 ${done ? "bg-success-soft text-success" : "bg-surface-3 text-muted"}`}>{done ? <CheckCircle2 className="size-3.5" aria-hidden /> : <Circle className="size-3.5" aria-hidden />}Q{i + 1}<span className="sr-only">{done ? " answered" : " not answered"}</span></li>;
           })}</ol>
-          {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} locked={flushing || submit.isPending} onBusy={onBusy} onTimeUp={onTimeUp}
+          {s.questions.map((qq, i) => <QuestionCard key={`${qq.id}:${resync}`} s={s} q={qq} i={i} editable={editable} locked={flushing || submit.isPending} onBusy={onBusy} onTimeUp={onTimeUp}
             registerFlush={registerFlush} deadlineAt={timed ? new Date(s.deadline_at!).getTime() - (new Date(s.server_now!).getTime() - Date.now()) : null} />)}
           {editable && s.adaptive && (s.followups_left ?? 0) > 0 && (
             <Button variant="secondary" size="sm" loading={followup.isPending} onClick={() => followup.mutate()}><MessageSquarePlus className="size-4" aria-hidden />Ask me a follow-up question ({s.followups_left} left)</Button>
