@@ -26,6 +26,7 @@ from pipecat.frames.frames import (
     TranscriptionFrame,
     TTSSpeakFrame,
     UserStartedSpeakingFrame,
+    UserStoppedSpeakingFrame,
 )
 from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
 from pipecat.observers.base_observer import BaseObserver, FramePushed
@@ -127,6 +128,7 @@ class InterviewDirector(FrameProcessor):
     HOLD_SECONDS = 1.4
     # An answer that stops mid-sentence ("...and declining and not", "like,") is usually a pause to think.
     HOLD_UNFINISHED_SECONDS = 2.6
+    NO_TURN_FALLBACK_SECONDS = 5.0
 
     def __init__(self, director: Director, recorder: Recorder, confidence: ConfidenceTracker):
         super().__init__()
@@ -141,6 +143,7 @@ class InterviewDirector(FrameProcessor):
         self.answer = ""            # the candidate's answer so far for the current step
         self.answer_seq: int | None = None
         self.talked_over: Step | None = None
+        self.user_speaking = False
         self.answer_started: float | None = None
         self.answer_conf: float | None = None
         self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
@@ -170,11 +173,18 @@ class InterviewDirector(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection):
         await super().process_frame(frame, direction)
-        if isinstance(frame, UserStartedSpeakingFrame) and self.hold_task and self.held_frame is not None:
-            # They are still answering: the held fragment joins the next one. If no new turn arrives (noise), the
-            # held answer is still answered after a longer wait, so the interviewer never stalls.
-            self._cancel_hold()
-            self.hold_task = asyncio.create_task(self._release(self.held_frame, FrameDirection.DOWNSTREAM, 8.0))
+        if isinstance(frame, UserStartedSpeakingFrame):
+            # They are still answering: the held fragment joins the next one. Nothing is decided while they speak.
+            self.user_speaking = True
+            if self.held:
+                self._cancel_hold()
+        elif isinstance(frame, UserStoppedSpeakingFrame):
+            self.user_speaking = False
+            if self.held and self.hold_task is None and self.held_frame is not None:
+                # If their next turn never arrives (it was noise), answer the held turn after a pause, so the
+                # interviewer never stalls. A new turn replaces this timer.
+                self.hold_task = asyncio.create_task(self._release(self.held_frame, FrameDirection.DOWNSTREAM,
+                                                                   self.NO_TURN_FALLBACK_SECONDS))
         if not (isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM):
             await self.push_frame(frame, direction)
             return
@@ -236,6 +246,8 @@ class InterviewDirector(FrameProcessor):
     async def _release(self, frame: LLMContextFrame, direction: FrameDirection, wait: float):
         await asyncio.sleep(wait)
         self.hold_task = None
+        if self.user_speaking or not self.held:
+            return  # never decide while they are talking; their stop (or next turn) re-arms the decision
         if self.accepting:
             await self._decide(frame, direction)
 

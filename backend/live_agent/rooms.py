@@ -11,6 +11,7 @@ from datetime import timedelta
 
 from sqlalchemy import select
 
+import app.core.models_registry  # noqa: F401  (every table, so relationships resolve outside the API)
 from app.core import clock
 from app.core.db import SessionLocal
 from app.modules.ai_usage import service as ai_usage

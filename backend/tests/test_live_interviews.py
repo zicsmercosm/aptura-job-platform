@@ -176,3 +176,13 @@ def test_a_step_the_candidate_talked_over_is_never_repeated_word_for_word():
     d.restore(snap)
     short = d.after_continuation(LONG, bye)
     assert short.kind == "close" and short.say != bye.say and "Goodbye" in short.say
+
+
+def test_agent_process_loads_every_table_on_its_own():
+    """Run 5: the agent crashed saving the call summary because its process never loaded the full model registry."""
+    import subprocess
+    import sys
+
+    code = "import live_agent.rooms; from sqlalchemy.orm import configure_mappers; configure_mappers(); print('ok')"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
+    assert out.returncode == 0 and out.stdout.strip().endswith("ok"), out.stderr[-2000:]
