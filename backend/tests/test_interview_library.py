@@ -105,6 +105,10 @@ def test_qualification_reuse_version_change_and_audited_transition(ops):
     assert got["status"] == "assessing"  # back to steps, never rejected
     assert [s["version"] for s in got["interview_steps"]] == [1, 2] and got["interview_steps"][1]["passed_older_version"] is True
     assert ops.ok("GET", f"{API}/ops/jobs/{job['id']}")["interview_steps"][0]["version"] == 2
+    # Repeating the transition is harmless: nothing is added twice.
+    again = ops.ok("POST", f"{API}/ops/interview-versions/{v2['id']}/transition", json={
+        "job_ids": [job["id"]], "apply_to_open": True, "reason": "Re-running the same transition by mistake"})
+    assert again["requirements_added"] == 0 and len(ops.ok("GET", f"{API}/ops/jobs/{job['id']}")["interview_steps"]) == 1
     # Acceptance is enforced on the backend.
     r = ops.post(f"{API}/ops/applications/{app_['id']}/decision", json={"decision": "accept"})
     assert r.status_code == 409 and any(b["code"] == "interview_required" for b in r.json()["error"]["blocked_by"])

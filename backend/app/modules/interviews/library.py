@@ -443,15 +443,15 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
     same_def = {x.id for x in v.definition.versions}
     changed, added, kept_assigned = [], 0, []
 
-    def swap(links, make):
-        kept = [link for link in links if link.interview_version_id not in same_def]
-        return kept + [make(len(kept))]
+    def swap(owner, make):
+        ids = [link.interview_version_id for link in owner.interviews if link.interview_version_id not in same_def] + [v.id]
+        replace_links(db, owner, "interviews", "interview_version_id", ids, make)
 
     for jid in job_ids:
         job = db.get(Job, jid)
         if job is None:
             raise not_found("Job")
-        job.interviews = swap(job.interviews, lambda i: JobInterview(interview_version_id=v.id, position=i))
+        swap(job, lambda vid: JobInterview(interview_version_id=vid))
         changed.append({"type": "job", "id": str(job.id), "name": job.title})
         if apply_to_open:
             for app_ in db.scalars(select(Application).where(Application.job_id == job.id,
@@ -471,7 +471,7 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
         p = db.get(Project, pid)
         if p is None:
             raise not_found("Project")
-        p.interviews = swap(p.interviews, lambda i: ProjectInterview(interview_version_id=v.id, position=i))
+        swap(p, lambda vid: ProjectInterview(interview_version_id=vid))
         changed.append({"type": "project", "id": str(p.id), "name": p.name})
         if apply_to_open:
             for m in db.scalars(select(ProjectMembership).where(ProjectMembership.project_id == p.id,

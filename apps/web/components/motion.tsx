@@ -21,8 +21,25 @@ export const transitions = {
   layout: { type: "spring", stiffness: 520, damping: 42, mass: 0.9 } satisfies Transition,
 };
 
+// Account preference (Settings → Appearance), kept in localStorage so it applies before the account loads:
+// "system" follows the OS setting, "reduce" always reduces motion, "full" never does.
+export const MOTION_PREF_KEY = "aptura-motion";
+const MOTION_EVENT = "aptura-motion-change";
+export function setMotionPreference(pref: "system" | "reduce" | "full") {
+  localStorage.setItem(MOTION_PREF_KEY, pref);
+  window.dispatchEvent(new Event(MOTION_EVENT));
+}
+
 export function MotionProvider({ children }: { children: React.ReactNode }) {
-  return <MotionConfig reducedMotion="user" transition={transitions.base}>{children}</MotionConfig>;
+  const [pref, setPref] = React.useState<"user" | "always" | "never">("user");
+  React.useEffect(() => {
+    const read = () => { const v = localStorage.getItem(MOTION_PREF_KEY); setPref(v === "reduce" ? "always" : v === "full" ? "never" : "user"); };
+    read();
+    window.addEventListener(MOTION_EVENT, read);
+    window.addEventListener("storage", read);
+    return () => { window.removeEventListener(MOTION_EVENT, read); window.removeEventListener("storage", read); };
+  }, []);
+  return <MotionConfig reducedMotion={pref} transition={transitions.base}>{children}</MotionConfig>;
 }
 
 /** Fades content in once with a small upward offset. */

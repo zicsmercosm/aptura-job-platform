@@ -222,6 +222,7 @@ export function ProposalFormsPanel({ projectId }: { projectId: string }) {
               <Button size="sm" loading={act.isPending} disabled={f.policy_check?.outcome === "blocked"} onClick={() => act.mutate({ id: f.id, action: "publish" })}>Publish</Button></>}
             {f.status === "published" && <Button size="sm" variant="secondary" onClick={() => act.mutate({ id: f.id, action: "close" })}>Close</Button>}
             {f.status !== "draft" && !forms.some((x) => x.status === "draft") && <Button size="sm" variant="secondary" onClick={() => act.mutate({ id: f.id, action: "versions" })}>New version</Button>}
+            <a className="self-center text-xs text-primary hover:underline" href={`/ops/compliance?subject_type=proposal_form&subject_id=${f.id}&label=${encodeURIComponent(`${f.title} v${f.version}`)}`}>Ask the compliance assistant</a>
           </div>
         </Card>
       ))}

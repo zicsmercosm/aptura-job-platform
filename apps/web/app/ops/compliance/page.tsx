@@ -1,27 +1,37 @@
 "use client";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useSearchParams } from "next/navigation";
+import { Suspense, useState } from "react";
 import { AiOriginBadge, AiWorking } from "@/components/ai";
-import { Badge, Button, Callout, Card, ErrorBox, FindingList, Input, PageHeader, SectionHeader, Select, Spinner, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, ErrorBox, FindingList, PageHeader, SectionHeader, Select, Spinner, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
+import { SubjectPicker, type Subject } from "@/components/subject-picker";
 
 type Platform = { id: string; version: string; title: string; text: string; declaration: string | null };
 type Policies = { levels: string[]; outcomes: string[]; platform: Platform[] };
 type Integration = { provider: string; enabled: boolean; note: string };
 type Answer = { provider: string; model: string | null; answer: string; cited_policy_ids: string[]; suggestions: string[]; note: string;
+  links?: { label: string; href: string }[]; escalation?: string;
   binding_findings: { code: string; policy_id: string; policy_version: string; severity: string; field: string | null; explanation: string; resolution: string }[] };
 
 const SUBJECTS = [["", "No specific item"], ["project", "Project"], ["assessment_version", "Assessment version"], ["proposal_form", "Proposal form"],
   ["attempt", "Assessment attempt"], ["proposal", "Proposal"]] as const;
 
-export default function Compliance() {
+export default function CompliancePage() {
+  return <Suspense><Compliance /></Suspense>;
+}
+
+function Compliance() {
+  // Other pages link here with the item preselected (?subject_type=…&subject_id=…&label=…).
+  const params = useSearchParams();
+  const pre = params.get("subject_type") && params.get("subject_id") ? { type: params.get("subject_type")!, id: params.get("subject_id")!, label: params.get("label") ?? "Selected item" } : null;
   const pol = useQuery({ queryKey: ["policies"], queryFn: () => api<Policies>("/compliance/policies") });
   const integ = useQuery({ queryKey: ["integrations"], queryFn: () => api<Integration[]>("/ops/integrations") });
   const [message, setMessage] = useState("");
-  const [subjectType, setSubjectType] = useState("");
-  const [subjectId, setSubjectId] = useState("");
+  const [subjectType, setSubjectType] = useState(pre?.type ?? "");
+  const [subject, setSubject] = useState<Subject | null>(pre ? { id: pre.id, label: pre.label, detail: "" } : null);
   const ask = useMutation({
-    mutationFn: () => post<Answer>("/ops/assistant", { message, ...(subjectType && subjectId ? { subject_type: subjectType, subject_id: subjectId.trim() } : {}) }),
+    mutationFn: () => post<Answer>("/ops/assistant", { message, page: "compliance", ...(subjectType && subject ? { subject_type: subjectType, subject_id: subject.id } : {}) }),
   });
   return (
     <>
@@ -50,8 +60,9 @@ export default function Compliance() {
         <Card className="space-y-3 self-start">
           <SectionHeader title="Compliance assistant" />
           <p className="text-xs leading-relaxed text-muted">Explains policies and the backend&apos;s findings. It can&apos;t change a policy or waive a finding; suggestions are only suggestions.</p>
-          <Select aria-label="About" value={subjectType} onChange={(e) => setSubjectType(e.target.value)}>{SUBJECTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
-          {subjectType && <Input aria-label="Item id" placeholder="Paste the id from the page URL" value={subjectId} onChange={(e) => setSubjectId(e.target.value)} />}
+          <Select aria-label="About" value={subjectType} onChange={(e) => { setSubjectType(e.target.value); setSubject(null); }}>{SUBJECTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
+          {subject && <p className="text-xs">About: <Badge tone="info">{subject.label}</Badge></p>}
+          <SubjectPicker type={subjectType} value={subject} onChange={setSubject} />
           <Textarea rows={3} aria-label="Question" placeholder="e.g. Why can't this form be published?" value={message} onChange={(e) => setMessage(e.target.value)} />
           <Button loading={ask.isPending} disabled={message.trim().length < 2} onClick={() => ask.mutate()}>Ask</Button>
           <AiWorking running={ask.isPending} title="Checking policies" detail="Reading the policy hierarchy and the backend's findings for this item." />
@@ -63,6 +74,8 @@ export default function Compliance() {
               {ask.data.binding_findings.length > 0 && <div><p className="font-medium">Binding findings (from the backend)</p><p className="text-xs text-muted">These come from the policy service, not the AI, and decide what is blocked.</p><FindingList findings={ask.data.binding_findings} /></div>}
               {ask.data.suggestions.length > 0 && <Callout tone="neutral" title="AI suggestions (not binding)"><ul className="list-disc pl-5">{ask.data.suggestions.map((s) => <li key={s}>{s}</li>)}</ul></Callout>}
               {ask.data.cited_policy_ids.length > 0 && <p className="text-xs text-muted">Cited: {ask.data.cited_policy_ids.join(", ")}</p>}
+              {!!ask.data.links?.length && <p className="flex flex-wrap gap-2 text-xs">{ask.data.links.map((l) => <a key={l.href} className="text-primary hover:underline" href={l.href}>{l.label}</a>)}</p>}
+              {ask.data.escalation && <p className="text-xs text-muted">{ask.data.escalation}</p>}
               <p className="text-xs text-muted">{ask.data.note}</p>
             </div>
           )}
