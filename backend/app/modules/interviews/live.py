@@ -422,7 +422,10 @@ def finalise(db: Session, s: InterviewSession, reason: str, room: LiveInterviewR
     e = db.get(ExpertProfile, s.expert_id)
     title = (f"Live interview ended by a technical problem: {e.full_name} (review or void; never counted as a fail)"
              if technical else f"Live interview submitted: {e.full_name}")
-    notify_ops(db, "interview_submitted", title, "", f"/ops/interviews/{s.id}")
+    from app.modules.access.resolve import projects_of_session
+    from app.modules.notifications.service import notify_ops_projects
+
+    notify_ops_projects(db, "interview_submitted", title, "", f"/ops/interviews/{s.id}", projects_of_session(db, s))
 
 
 def on_adjusted(db: Session, s: InterviewSession) -> None:

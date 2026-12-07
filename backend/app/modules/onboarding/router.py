@@ -7,7 +7,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.security import require_expert, require_ops
+from app.core.errors import DomainError, not_found
+from app.core.security import require_expert
+from app.modules.access import resolve
+from app.modules.access.scope import Scope, ops_scope, require_permission
 from app.modules.applications.models import Application
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
@@ -100,31 +103,55 @@ def sign(body: SignIn, request: Request, user: User = Depends(require_expert), d
 # --- Ops ------------------------------------------------------------------------------------------
 
 @router.post("/ops/offers", status_code=201)
-def send_offer(body: OfferIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    o = service.send_offer(db, body.expert_id, body.application_id, body.rate, body.currency, body.terms, body.expires_in_days, user)
+def send_offer(body: OfferIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """An offer from a project job's application needs access to that project; a pool offer (no application or an
+    evergreen job) is platform onboarding and needs talent.manage."""
+    if body.application_id is not None:
+        a = resolve.application(db, scope, body.application_id)
+        if a.expert_id != body.expert_id:
+            raise DomainError("application_mismatch", "That application belongs to a different expert", 422)
+    else:
+        scope.require("talent.manage")
+    o = service.send_offer(db, body.expert_id, body.application_id, body.rate, body.currency, body.terms, body.expires_in_days, scope.user)
     db.commit()
     return _offer_out(o)
 
 
 @router.post("/ops/offers/{offer_id}/withdraw")
-def withdraw(offer_id: uuid.UUID, reason: str = "", user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    o = service.withdraw_offer(db, offer_id, reason, user)
+def withdraw(offer_id: uuid.UUID, reason: str = "", scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    offer = db.get(Offer, offer_id)
+    if offer is None:
+        raise not_found("Offer")
+    scope.check(resolve.offer_project(db, offer), "talent.manage", "Offer")
+    o = service.withdraw_offer(db, offer_id, reason, scope.user)
     db.commit()
     return _offer_out(o)
 
 
 @router.post("/ops/identity/{idv_id}/review")
-def review_identity(idv_id: uuid.UUID, body: IdentityReviewIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    idv = service.review_identity(db, idv_id, body.verify, body.reason, user)
+def review_identity(idv_id: uuid.UUID, body: IdentityReviewIn, scope: Scope = Depends(require_permission("talent.manage")),
+                    db: Session = Depends(get_db)):
+    idv = service.review_identity(db, idv_id, body.verify, body.reason, scope.user)
     db.commit()
     return {"id": str(idv.id), "status": idv.status}
 
 
 @router.get("/ops/onboarding")
-def onboarding_board(_: User = Depends(require_ops), db: Session = Depends(get_db)):
-    """Everyone accepted into the pool but not yet staffable, with exactly what each is waiting on."""
-    accepted = db.scalars(select(Application.expert_id).where(Application.status == "accepted").distinct()).all()
-    with_offer = db.scalars(select(Offer.expert_id).distinct()).all()
+def onboarding_board(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Everyone accepted into the pool but not yet staffable, with exactly what each is waiting on. Talent-pool
+    owners see everyone; project ops see experts accepted for (or offered from) their projects' jobs, without the
+    identity documents, which stay with platform onboarding."""
+    from app.modules.jobs.models import Job
+
+    platform = scope.platform("talent.manage")
+    acc = select(Application.expert_id).join(Job, Job.id == Application.job_id).where(Application.status == "accepted")
+    offers = select(Offer.expert_id).outerjoin(Application, Application.id == Offer.application_id).outerjoin(
+        Job, Job.id == Application.job_id)
+    if not (platform and scope.project_ids is None):
+        acc = acc.where(scope.where_or_platform(Job.project_id, "talent.manage"))
+        offers = offers.where(scope.where_or_platform(Job.project_id, "talent.manage"))
+    accepted = db.scalars(acc.distinct()).all()
+    with_offer = db.scalars(offers.distinct()).all()
     pending_ids = db.scalars(select(IdentityVerification).where(IdentityVerification.status == "pending")).all()
     rows = []
     for eid in dict.fromkeys([*accepted, *with_offer]):
@@ -134,7 +161,7 @@ def onboarding_board(_: User = Depends(require_ops), db: Session = Depends(get_d
         idv = next((i for i in pending_ids if i.expert_id == eid), None)
         rows.append({"expert_id": str(eid), "name": e.full_name, "headline": e.headline, "stage": stage, "ready": r.ready,
                      "offer": r.offer, "identity": r.identity, "msa": r.msa,
-                     "pending_identity": {"id": str(idv.id), "document_id": str(idv.document_id), "document_type": idv.document_type} if idv else None,
+                     "pending_identity": {"id": str(idv.id), "document_id": str(idv.document_id), "document_type": idv.document_type} if idv and platform else None,
                      "blockers": [{"code": b.code, "message": b.message} for b in r.blockers]})
     order = {"offer": 0, "identity": 1, "msa": 2, "ready": 3}
     rows.sort(key=lambda x: (order[x["stage"]], x["name"]))
@@ -142,14 +169,14 @@ def onboarding_board(_: User = Depends(require_ops), db: Session = Depends(get_d
 
 
 @router.get("/ops/contracts")
-def templates(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+def templates(_: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     ts = db.scalars(select(ContractTemplate).order_by(ContractTemplate.version.desc())).all()
     return [{"id": str(t.id), "name": t.name, "version": t.version, "is_current": t.is_current, "sha256": t.sha256,
              "created_at": t.created_at.isoformat(), "body": t.body} for t in ts]
 
 
 @router.post("/ops/contracts", status_code=201)
-def publish_template(body: TemplateIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    t = service.publish_msa(db, body.name, body.body, user)
+def publish_template(body: TemplateIn, scope: Scope = Depends(require_permission("talent.manage")), db: Session = Depends(get_db)):
+    t = service.publish_msa(db, body.name, body.body, scope.user)
     db.commit()
     return {"id": str(t.id), "version": t.version}

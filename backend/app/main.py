@@ -26,12 +26,13 @@ from app.modules.interviews.router import router as interviews
 from app.modules.proposals.router import router as proposals
 from app.modules.integrity.router import router as integrity
 from app.modules.workspaces import router as workspaces
+from app.modules.access.router import router as access
 
 app = FastAPI(title="Expert Sourcing Platform API", version="0.1.0")
 register_error_handlers(app)
 
 for r in (interviews, earnings, workforce, sourcing, hub, assistant, expert_dashboard.router, auth, jobs, applications, experts, assessments, onboarding, projects, talent, notifications, dashboard.router,
-          compliance, proposals, integrity, workspaces):
+          compliance, proposals, integrity, workspaces, access):
     app.include_router(r)
 
 

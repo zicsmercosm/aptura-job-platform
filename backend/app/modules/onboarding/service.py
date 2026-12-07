@@ -107,7 +107,10 @@ def respond_offer(db: Session, expert: ExpertProfile, offer_id: uuid.UUID, accep
     OFFER.assert_can(offer.status, target)
     offer.status, offer.responded_at = target, clock.now()
     audit.record(db, actor_id=actor.id, entity_type="offer", entity_id=offer.id, expert_id=expert.id, action=f"offer_{target}", from_state="sent", to_state=target)
-    notify_ops(db, "offer_response", f"Offer {target}: {expert.full_name}", "", f"/ops/experts/{expert.id}")
+    from app.modules.access.resolve import offer_project
+
+    notify_ops(db, "offer_response", f"Offer {target}: {expert.full_name}", "", f"/ops/experts/{expert.id}",
+               project_id=offer_project(db, offer))
     return offer
 
 
@@ -146,7 +149,7 @@ def submit_identity(db: Session, expert: ExpertProfile, filename: str, data: byt
     db.add(idv)
     db.flush()
     audit.record(db, actor_id=actor.id, entity_type="identity", entity_id=idv.id, expert_id=expert.id, action="identity_submitted", to_state="pending")
-    notify_ops(db, "identity_review", f"ID to review: {expert.full_name}", "", "/ops/onboarding")
+    notify_ops(db, "identity_review", f"ID to review: {expert.full_name}", "", "/ops/onboarding", project_id=None)
     return idv
 
 
@@ -206,7 +209,7 @@ def sign_msa(db: Session, expert: ExpertProfile, template_id: uuid.UUID, typed_n
     db.flush()
     audit.record(db, actor_id=actor.id, entity_type="contract", entity_id=sc.id, expert_id=expert.id, action="msa_signed",
                  meta={"template_version": t.version, "sha256": t.sha256})
-    notify_ops(db, "msa_signed", f"MSA signed: {expert.full_name}", "", f"/ops/experts/{expert.id}")
+    notify_ops(db, "msa_signed", f"MSA signed: {expert.full_name}", "", f"/ops/experts/{expert.id}", project_id=None)
     return sc
 
 

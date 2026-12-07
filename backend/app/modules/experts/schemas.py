@@ -108,3 +108,4 @@ class ProfileOut(BaseModel):
 
 class NoteIn(BaseModel):
     body: str = Field(min_length=1, max_length=5000)
+    project_id: uuid.UUID | None = None  # the project the note is for (defaults to the selected project)

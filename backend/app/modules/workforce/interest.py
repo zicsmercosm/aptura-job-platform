@@ -1,0 +1,513 @@
+"""Demand-driven staffing interest: after raising a staffing request, ops ask relevant experts whether they'd like
+extra work that week, and experts answer from their dashboard.
+
+What this module never does:
+* reserve or allocate capacity (interest is not an offer; offers and acceptances stay in staffing.py);
+* assume availability (no expert is treated as having 40 hours: unknown capacity stays unknown, and the illustrative
+  target is only ever a labelled hint);
+* turn indicative capacity into confirmed capacity (only the expert's own confirmation, through
+  service.confirm, does that);
+* tell an expert outside the project which project it is (they see the opportunity title only).
+
+Capacity for one expert and week (integer minutes, Saturday-to-Friday week):
+    confirmed spare  = max(0, declared capacity - commitments - active reservations)      (confirmed declaration)
+    indicative spare = max(0, preferred or last-known weekly capacity - commitments - reservations)   (otherwise)
+
+Lock order matches staffing.py: staffing request row, then the expert row, then the expert/week availability row,
+then the interest row."""
+from __future__ import annotations
+
+import uuid
+from decimal import Decimal
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core import clock
+from app.core.config import get_settings
+from app.core.db import get_locked
+from app.core.errors import Blocker, DomainError, conflict, not_found
+from app.modules.audit import service as audit
+from app.modules.auth.models import User
+from app.modules.experts.models import ExpertProfile
+from app.modules.notifications.models import Notification
+from app.modules.notifications.service import notify, notify_ops
+from app.modules.projects.models import Project, ProjectMembership
+from app.modules.workforce import calendar, service
+from app.modules.workforce.models import AllocationReservation, StaffingInterest, StaffingRequest, WeeklyAvailability
+
+STATUSES = ("awaiting_response", "interested", "declined", "withdrawn", "offer_issued", "accepted", "expired")
+LIVE = ("awaiting_response", "interested", "offer_issued")
+COHORTS = ("member", "existing_expert", "talent_pool", "unconfirmed", "needs_qualification")
+COHORT_LABELS = {
+    "member": "Current project members who may add hours",
+    "existing_expert": "Existing experts outside the project",
+    "talent_pool": "Qualified talent-pool experts",
+    "unconfirmed": "Suitable experts with unconfirmed availability",
+    "needs_qualification": "Need further qualification or onboarding first",
+}
+NOTICE = ("Expressing interest is not an assignment or a promise of work or payment. The team may offer you hours "
+          "based on demand; nothing is committed until you accept an offer.")
+
+
+# --- Opportunity on the staffing request -------------------------------------------------------------------------
+
+def set_opportunity(db: Session, r: StaffingRequest, title: str | None, summary: str | None, rate: float | None,
+                    currency: str | None, unit: str | None, deadline) -> None:
+    if rate is not None and not currency:
+        raise DomainError("currency_required", "Give the currency of the advertised rate", 422)
+    if deadline is not None:
+        if deadline.tzinfo is None:
+            raise DomainError("invalid_time", "Give a timezone with the response deadline", 422)
+        if deadline > calendar.bounds(r.week_start)[0]:
+            raise DomainError("deadline_after_week_start", "The response deadline must be before the week starts", 422)
+    r.opportunity_title = (title or "").strip()[:160] or None
+    r.opportunity_summary = (summary or "").strip()[:1000] or None
+    r.advertised_rate = Decimal(str(rate)) if rate is not None else None
+    r.advertised_currency = currency.upper() if currency else None
+    r.rate_unit = unit or ("hour" if rate is not None else None)
+    r.response_deadline = deadline
+
+
+def opportunity_out(r: StaffingRequest) -> dict:
+    return {"opportunity_title": r.opportunity_title, "opportunity_summary": r.opportunity_summary,
+            "advertised_rate": str(r.advertised_rate) if r.advertised_rate is not None else None,
+            "advertised_currency": r.advertised_currency, "rate_unit": r.rate_unit,
+            "response_deadline": r.response_deadline.isoformat() if r.response_deadline else None}
+
+
+def deadline(r: StaffingRequest):
+    """Responses close at the request's deadline, or when the week starts, whichever is first."""
+    start = calendar.bounds(r.week_start)[0]
+    return min(r.response_deadline, start) if r.response_deadline else start
+
+
+def accepting_responses(r: StaffingRequest) -> bool:
+    from app.modules.workforce.staffing import OPEN
+
+    return r.status in OPEN and clock.now() < deadline(r) and r.project.status != "closed"
+
+
+# --- Capacity and compensation -------------------------------------------------------------------------------------
+
+def last_known_minutes(db: Session, expert_id: uuid.UUID, week) -> int | None:
+    """The most recent capacity the expert confirmed themselves (never a carried-forward or unknown row)."""
+    return db.scalar(select(WeeklyAvailability.declared_minutes).where(
+        WeeklyAvailability.expert_id == expert_id, WeeklyAvailability.week_start < week,
+        WeeklyAvailability.source.like("confirmed_%")).order_by(WeeklyAvailability.week_start.desc()).limit(1))
+
+
+def potential(db: Session, expert: ExpertProfile, week) -> dict:
+    """Confirmed or indicative spare capacity, with its basis. Unknown stays None."""
+    cap = service.capacity(db, expert.id, week)
+    committed, reserved = cap["committed_minutes"], cap["reserved_minutes"]
+    out = {"committed_minutes": committed, "reserved_minutes": reserved, "confirmed": cap["confirmed"],
+           "declared_minutes": cap["total_minutes"] if cap["confirmed"] else None,
+           "confirmed_spare_minutes": None, "indicative_spare_minutes": None, "indicative_basis": None,
+           "illustrative_target_minutes": None}
+    if cap["confirmed"]:
+        out["confirmed_spare_minutes"] = max(0, cap["total_minutes"] - committed - reserved)
+        return out
+    if expert.weekly_availability_hours:
+        base, basis = expert.weekly_availability_hours * 60, "profile_preference"
+    else:
+        base, basis = last_known_minutes(db, expert.id, week), "last_confirmed_week"
+    if base is not None:
+        out["indicative_spare_minutes"] = max(0, base - committed - reserved)
+        out["indicative_basis"] = basis
+    else:
+        # Unknown: ask the expert. The illustrative target is a labelled hint for the form, never a capacity.
+        out["illustrative_target_minutes"] = get_settings().staffing_illustrative_weekly_hours * 60
+    return out
+
+
+def compensation(db: Session, r: StaffingRequest, expert_id: uuid.UUID) -> dict:
+    """The rate that would apply: the member's accepted engagement terms, else the request's advertised rate (or the
+    project's default rate), labelled indicative."""
+    m = db.scalar(select(ProjectMembership).where(ProjectMembership.project_id == r.project_id,
+                                                  ProjectMembership.expert_id == expert_id,
+                                                  ProjectMembership.status == "assigned"))
+    terms = next((t for t in reversed(m.terms) if t.accepted_at is not None), None) if m else None
+    if terms is not None:
+        return {"rate": terms.rate, "currency": terms.currency, "rate_unit": terms.rate_unit, "basis": "engagement_terms",
+                "indicative": False}
+    if r.advertised_rate is not None:
+        return {"rate": r.advertised_rate, "currency": r.advertised_currency, "rate_unit": r.rate_unit or "hour",
+                "basis": "advertised", "indicative": True}
+    p = r.project
+    if p.default_rate is not None:
+        return {"rate": p.default_rate, "currency": p.currency, "rate_unit": "hour", "basis": "project_default",
+                "indicative": True}
+    return {"rate": None, "currency": None, "rate_unit": None, "basis": "none", "indicative": True}
+
+
+def earnings(comp: dict, minutes: int | None) -> dict:
+    """Potential additional gross earnings = interested hours x hourly rate. Per-task or fixed compensation is shown
+    as is, with no estimate (there's no supported way to turn hours into tasks). Never a total across currencies."""
+    if comp["rate"] is None:
+        return {"amount": None, "currency": None, "method": "no_rate", "note": "Compensation will be confirmed in any offer"}
+    if comp["rate_unit"] != "hour":
+        return {"amount": None, "currency": comp["currency"], "method": f"per_{comp['rate_unit']}",
+                "note": f"Paid {comp['rate']} {comp['currency']} per {comp['rate_unit']}; no hourly estimate"}
+    if not minutes:
+        return {"amount": None, "currency": comp["currency"], "method": "hourly", "note": "Enter hours to see an estimate"}
+    amount = (Decimal(minutes) / 60 * Decimal(str(comp["rate"]))).quantize(Decimal("0.01"))
+    return {"amount": str(amount), "currency": comp["currency"], "method": "hourly",
+            "note": "Potential gross earnings, before any deductions. Not guaranteed." +
+                    (" Indicative rate." if comp["indicative"] else "")}
+
+
+# --- Ops: who to ask ---------------------------------------------------------------------------------------------
+
+def _requirements(db: Session, r: StaffingRequest, e: ExpertProfile, member: bool) -> list[dict]:
+    """Qualification and onboarding still needed before this expert could be offered hours on the project."""
+    from app.modules.intelligence.eligibility import evaluate
+    from app.modules.onboarding.service import readiness
+
+    out = []
+    if not member:
+        out += [{"code": b.code, "message": b.message} for b in evaluate(r.project, e).blockers]
+        out += [{"code": b.code, "message": b.message} for b in readiness(db, e.id).blockers]
+        out.append({"code": "project_invitation", "message": "Join the project through its invitation first"})
+    return out
+
+
+def _skills(e: ExpertProfile) -> set[str]:
+    from app.modules.intelligence.eligibility import skill_index
+
+    return set(skill_index(e))
+
+
+def _candidate(db: Session, r: StaffingRequest, e: ExpertProfile, cohort: str, member_id=None) -> dict:
+    pot = potential(db, e, r.week_start)
+    reqs = _requirements(db, r, e, member_id is not None)
+    existing = db.scalar(select(StaffingInterest).where(StaffingInterest.staffing_request_id == r.id,
+                                                        StaffingInterest.expert_id == e.id,
+                                                        StaffingInterest.week_start == r.week_start))
+    return {"expert_id": str(e.id), "name": e.full_name, "headline": e.headline, "cohort": cohort,
+            "membership_id": str(member_id) if member_id else None,
+            "matched_skills": sorted(set(r.skills) & _skills(e)), "capacity": pot,
+            "requirements": reqs, "interest_status": existing.status if existing else None}
+
+
+def classify(db: Session, r: StaffingRequest, e: ExpertProfile) -> str | None:
+    """Why an expert is relevant to this request (None: not relevant or already fully engaged here)."""
+    from app.modules.intelligence.eligibility import evaluate
+    from app.modules.onboarding.service import readiness
+    from app.modules.sourcing.access import is_internal
+
+    m = db.scalar(select(ProjectMembership.status).where(ProjectMembership.project_id == r.project_id,
+                                                         ProjectMembership.expert_id == e.id,
+                                                         ProjectMembership.status.in_(("invited", "requirements_pending",
+                                                                                       "ready", "assigned"))))
+    if m == "assigned":
+        return "member"
+    if m is not None or e.profile_confirmed_at is None:
+        return None  # already in this project's invitation flow, or no confirmed profile yet
+    if r.skills and not (set(r.skills) & _skills(e)):
+        return None
+    elig = evaluate(r.project, e)
+    if elig.status == "ineligible" or not readiness(db, e.id).ready:
+        return "needs_qualification"
+    if not service.capacity(db, e.id, r.week_start)["confirmed"]:
+        return "unconfirmed"
+    return "existing_expert" if is_internal(db, e.id) else "talent_pool"
+
+
+def candidates(db: Session, r: StaffingRequest, per_group: int = 25) -> dict:
+    groups: dict[str, list[dict]] = {c: [] for c in COHORTS}
+    members = db.scalars(select(ProjectMembership).where(ProjectMembership.project_id == r.project_id,
+                                                         ProjectMembership.status == "assigned")).all()
+    member_ids = {m.expert_id for m in members}
+    for m in members:
+        groups["member"].append(_candidate(db, r, db.get(ExpertProfile, m.expert_id), "member", m.id))
+    others = db.scalars(select(ExpertProfile).where(ExpertProfile.profile_confirmed_at.is_not(None),
+                                                    ExpertProfile.id.not_in(member_ids or [uuid.uuid4()]))
+                        .order_by(ExpertProfile.full_name)).all()
+    for e in others:
+        cohort = classify(db, r, e)
+        if cohort and cohort != "member":
+            groups[cohort].append(_candidate(db, r, e, cohort))
+
+    def spare(c):
+        cap = c["capacity"]
+        return cap["confirmed_spare_minutes"] if cap["confirmed"] else (cap["indicative_spare_minutes"] or 0)
+
+    for k in groups:
+        groups[k].sort(key=lambda c: (-len(c["matched_skills"]), -(spare(c) or 0), c["name"]))
+        groups[k] = groups[k][:per_group]
+    return {"week_start": r.week_start.isoformat(), "labels": COHORT_LABELS, "groups": groups,
+            "accepting_responses": accepting_responses(r), "notice": NOTICE}
+
+
+def target(db: Session, r: StaffingRequest, expert_ids: list[uuid.UUID], actor: User) -> list[StaffingInterest]:
+    """Ask experts for interest. Idempotent per expert, request and week: asking again never creates a second card or
+    notification. Only experts relevant to the request (see classify) can be asked."""
+    r = get_locked(db, StaffingRequest, r.id)
+    service.week_or_error(r.week_start)
+    if not accepting_responses(r):
+        raise conflict("request_closed", "This staffing request is no longer taking responses")
+    out = []
+    for eid in dict.fromkeys(expert_ids):
+        e = db.get(ExpertProfile, eid)
+        cohort = classify(db, r, e) if e is not None else None
+        if cohort is None:
+            raise DomainError("not_relevant", "One or more experts can't be asked about this request (not found, "
+                              "already in the project's invitation flow, or no confirmed profile / matching skills)", 422)
+        row = db.scalar(select(StaffingInterest).where(StaffingInterest.staffing_request_id == r.id,
+                                                       StaffingInterest.expert_id == e.id,
+                                                       StaffingInterest.week_start == r.week_start))
+        if row is not None:
+            out.append(row)
+            continue
+        comp = compensation(db, r, e.id)
+        m_id = db.scalar(select(ProjectMembership.id).where(ProjectMembership.project_id == r.project_id,
+                                                            ProjectMembership.expert_id == e.id,
+                                                            ProjectMembership.status == "assigned"))
+        row = StaffingInterest(staffing_request_id=r.id, expert_id=e.id, week_start=r.week_start, cohort=cohort,
+                               membership_id=m_id, status="awaiting_response", targeted_by=actor.id,
+                               notified_at=clock.now(), status_changed_at=clock.now(), rate=comp["rate"],
+                               currency=comp["currency"], rate_unit=comp["rate_unit"], rate_basis=comp["basis"],
+                               history=[])
+        db.add(row)
+        db.flush()
+        _notify_expert(db, e, r)
+        audit.record(db, actor_id=actor.id, entity_type="staffing_interest", entity_id=row.id, expert_id=e.id,
+                     action="staffing_interest_requested", project_id=r.project_id,
+                     meta={"request_id": str(r.id), "cohort": cohort, "week_start": r.week_start.isoformat()})
+        out.append(row)
+    return out
+
+
+def _notify_expert(db: Session, e: ExpertProfile, r: StaffingRequest) -> None:
+    """One unread 'additional work' notification per expert and week: a second project asking for the same week
+    updates it instead of adding another."""
+    week = r.week_start.isoformat()
+    n = db.scalar(select(Notification).where(Notification.user_id == e.user_id, Notification.kind == "staffing_opportunity",
+                                             Notification.read_at.is_(None), Notification.body.contains(week))
+                  .order_by(Notification.created_at.desc()).limit(1))
+    count = db.scalar(select(func.count()).where(StaffingInterest.expert_id == e.id,
+                                                 StaffingInterest.week_start == r.week_start,
+                                                 StaffingInterest.status.in_(LIVE))) or 1
+    body = f"{count} opportunit{'y' if count == 1 else 'ies'} for the week of {week}. {NOTICE}"
+    if n is not None:
+        n.title, n.body = "Additional work opportunities", body
+    else:
+        notify(db, e.user_id, "staffing_opportunity", "Additional work opportunity", body, "/expert")
+
+
+def responses(db: Session, r: StaffingRequest) -> list[dict]:
+    rows = db.scalars(select(StaffingInterest).where(StaffingInterest.staffing_request_id == r.id)
+                      .order_by(StaffingInterest.created_at)).all()
+    out = []
+    for i in rows:
+        _expire_if_closed(db, i)
+        e = db.get(ExpertProfile, i.expert_id)
+        comp = {"rate": i.rate, "currency": i.currency, "rate_unit": i.rate_unit, "basis": i.rate_basis,
+                "indicative": i.rate_basis != "engagement_terms"}
+        out.append({"id": str(i.id), "expert_id": str(i.expert_id), "name": e.full_name, "cohort": i.cohort,
+                    "status": i.status, "interested_minutes": i.interested_minutes,
+                    "confirmed_total_minutes": i.confirmed_total_minutes,
+                    "capacity": potential(db, e, i.week_start),
+                    "rate": str(i.rate) if i.rate is not None else None, "currency": i.currency,
+                    "rate_unit": i.rate_unit, "rate_basis": i.rate_basis,
+                    "potential_earnings": earnings(comp, i.interested_minutes),
+                    "membership_id": str(i.membership_id) if i.membership_id else None,
+                    "next_step": _next_step(db, i, r),
+                    "responded_at": i.responded_at.isoformat() if i.responded_at else None,
+                    "reservation_id": str(i.reservation_id) if i.reservation_id else None})
+    return out
+
+
+def _next_step(db: Session, i: StaffingInterest, r: StaffingRequest) -> str | None:
+    if i.status != "interested":
+        return None
+    member = db.scalar(select(ProjectMembership.id).where(ProjectMembership.project_id == r.project_id,
+                                                          ProjectMembership.expert_id == i.expert_id,
+                                                          ProjectMembership.status == "assigned"))
+    if member is None:
+        return "invite_to_project"  # the existing invitation and assignment flow comes first
+    if not service.capacity(db, i.expert_id, i.week_start)["confirmed"]:
+        return "await_availability_confirmation"
+    return "make_offer"
+
+
+def counts(db: Session, r: StaffingRequest) -> dict:
+    rows = db.execute(select(StaffingInterest.status, func.count(), func.coalesce(func.sum(StaffingInterest.interested_minutes), 0))
+                      .where(StaffingInterest.staffing_request_id == r.id).group_by(StaffingInterest.status)).all()
+    by = {s: (n, m) for s, n, m in rows}
+    return {"interest": {"asked": sum(n for n, _ in by.values()),
+                         "interested": by.get("interested", (0, 0))[0],
+                         "interested_minutes": int(by.get("interested", (0, 0))[1]),
+                         "declined": by.get("declined", (0, 0))[0],
+                         "awaiting": by.get("awaiting_response", (0, 0))[0]},
+            **opportunity_out(r)}
+
+
+# --- Expert ------------------------------------------------------------------------------------------------------
+
+def _expire_if_closed(db: Session, i: StaffingInterest) -> None:
+    if i.status in ("awaiting_response", "interested") and not accepting_responses(i.request):
+        _set(i, "expired", None)
+
+
+def _set(i: StaffingInterest, status: str, actor_id, **extra) -> None:
+    i.history = [*(i.history or []), {"status": i.status, "interested_minutes": i.interested_minutes,
+                                      "at": (i.status_changed_at or i.created_at or clock.now()).isoformat()}]
+    i.status, i.status_changed_at = status, clock.now()
+    for k, v in extra.items():
+        setattr(i, k, v)
+
+
+def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
+    """One card per request and week, grouped by week, with the expert's capacity for that week shown once."""
+    current = calendar.current_week()
+    rows = db.scalars(select(StaffingInterest).where(StaffingInterest.expert_id == expert.id,
+                                                     StaffingInterest.week_start >= current)
+                      .order_by(StaffingInterest.week_start, StaffingInterest.created_at)).all()
+    weeks: dict = {}
+    for i in rows:
+        _expire_if_closed(db, i)
+        r = i.request
+        member = i.membership_id is not None or db.scalar(select(ProjectMembership.id).where(
+            ProjectMembership.project_id == r.project_id, ProjectMembership.expert_id == expert.id,
+            ProjectMembership.status.in_(("assigned", "ready", "requirements_pending")))) is not None
+        w = weeks.setdefault(i.week_start, {"week_start": i.week_start.isoformat(),
+                                            "starts_at": calendar.bounds(i.week_start)[0].isoformat(),
+                                            "capacity": potential(db, expert, i.week_start), "opportunities": []})
+        comp = compensation(db, r, expert.id) if i.status in ("awaiting_response", "interested") else \
+            {"rate": i.rate, "currency": i.currency, "rate_unit": i.rate_unit, "basis": i.rate_basis,
+             "indicative": i.rate_basis != "engagement_terms"}
+        from app.modules.workforce.staffing import summary
+
+        w["opportunities"].append({
+            "id": str(i.id),
+            # Members see their project; anyone else sees only the opportunity's own title.
+            "title": r.project.name if member else (r.opportunity_title or "Additional work opportunity"),
+            "summary": r.opportunity_summary if not member else (r.opportunity_summary or r.notes or None),
+            "is_member": member, "role": r.role, "skills": r.skills, "urgency": r.urgency,
+            "remaining_demand_minutes": summary(db, r)["remaining_minutes"],
+            "status": i.status, "interested_minutes": i.interested_minutes,
+            "rate": str(comp["rate"]) if comp["rate"] is not None else None, "currency": comp["currency"],
+            "rate_unit": comp["rate_unit"], "rate_indicative": comp["indicative"], "rate_basis": comp["basis"],
+            "potential_earnings": earnings(comp, i.interested_minutes),
+            "requirements": _requirements(db, r, expert, member),
+            "deadline": deadline(r).isoformat(), "accepting_responses": accepting_responses(r),
+            "can_update": i.status in ("awaiting_response", "interested", "declined", "withdrawn") and accepting_responses(r),
+            "can_withdraw": i.status in ("interested", "offer_issued") and accepting_responses(r),
+        })
+    out = list(weeks.values())
+    # Totals per currency only: different currencies are never added together.
+    for w in out:
+        by_cur: dict[str, Decimal] = {}
+        for o in w["opportunities"]:
+            pe = o["potential_earnings"]
+            if pe["amount"] and o["status"] in ("interested", "offer_issued", "accepted"):
+                by_cur[pe["currency"]] = by_cur.get(pe["currency"], Decimal(0)) + Decimal(pe["amount"])
+        w["potential_earnings_by_currency"] = {k: str(v) for k, v in sorted(by_cur.items())}
+    db.flush()
+    return {"weeks": out, "notice": NOTICE,
+            "illustrative_weekly_hours": get_settings().staffing_illustrative_weekly_hours}
+
+
+def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: str, hours: float | None,
+            total_hours: float | None, actor: User) -> StaffingInterest:
+    peek = db.get(StaffingInterest, interest_id)
+    if peek is None or peek.expert_id != expert.id:
+        raise not_found("Opportunity")
+    r = get_locked(db, StaffingRequest, peek.staffing_request_id)
+    get_locked(db, ExpertProfile, expert.id)
+    service.lock_row(db, expert.id, peek.week_start)
+    i = get_locked(db, StaffingInterest, interest_id)
+    if not accepting_responses(r):
+        if i.status in ("awaiting_response", "interested"):
+            _set(i, "expired", actor.id)
+            db.commit()
+        raise conflict("request_closed", "This opportunity is no longer taking responses")
+    if i.status in ("accepted", "expired"):
+        raise conflict("interest_closed", f"This opportunity is already {i.status.replace('_', ' ')}")
+    if action == "withdrawn":
+        if i.status not in ("interested", "offer_issued"):
+            raise conflict("nothing_to_withdraw", "There's no interest to withdraw")
+        if i.status == "offer_issued" and i.reservation_id:
+            from app.modules.workforce import staffing
+
+            res = db.get(AllocationReservation, i.reservation_id)
+            if res is not None and res.status == "offered":
+                staffing.respond(db, expert, res.id, False, actor)
+        _set(i, "withdrawn", actor.id, responded_at=clock.now())
+    elif action == "declined":
+        if i.status == "offer_issued":
+            raise conflict("offer_outstanding", "An offer is waiting for you: decline the offer itself, or withdraw")
+        _set(i, "declined", actor.id, responded_at=clock.now(), interested_minutes=None)
+    else:
+        if i.status == "offer_issued":
+            raise conflict("offer_outstanding", "An offer has already been made for this opportunity; respond to it instead")
+        if hours is None:
+            raise DomainError("hours_required", "Say how many extra hours you could provide", 422)
+        minutes = round(hours * 60)
+        confirmed_total = None
+        if total_hours is not None:
+            # The expert confirms their total weekly availability: the existing validated service records it (review
+            # rules, history and late-change handling included). Recurring commitments are untouched.
+            service.confirm(db, expert, i.week_start, total_hours, actor)
+            confirmed_total = round(total_hours * 60)
+        pot = potential(db, expert, i.week_start)
+        if pot["confirmed"]:
+            if minutes > (pot["confirmed_spare_minutes"] or 0):
+                raise conflict("exceeds_spare", "That's more than your confirmed spare time this week",
+                               [Blocker("exceeds_spare", f"{(pot['confirmed_spare_minutes'] or 0) / 60:g}h spare after "
+                                                         "your commitments and pending offers")])
+        else:
+            room = service.MAX_WEEKLY_MINUTES - pot["committed_minutes"] - pot["reserved_minutes"]
+            if minutes > room:
+                raise conflict("exceeds_weekly_limit", "That would take you over the weekly limit",
+                               [Blocker("exceeds_weekly_limit", f"At most {max(0, room) / 60:g}h more this week")])
+        comp = compensation(db, r, expert.id)
+        _set(i, "interested", actor.id, interested_minutes=minutes, responded_at=clock.now(),
+             confirmed_total_minutes=confirmed_total if confirmed_total is not None else i.confirmed_total_minutes,
+             rate=comp["rate"], currency=comp["currency"], rate_unit=comp["rate_unit"], rate_basis=comp["basis"])
+    audit.record(db, actor_id=actor.id, entity_type="staffing_interest", entity_id=i.id, expert_id=expert.id,
+                 action=f"staffing_interest_{i.status}", project_id=r.project_id,
+                 meta={"request_id": str(r.id), "minutes": i.interested_minutes, "week_start": i.week_start.isoformat()})
+    if i.status in ("interested", "withdrawn"):
+        notify_ops(db, f"staffing_interest_{i.status}", f"{expert.full_name}: {i.status} "
+                   f"({(i.interested_minutes or 0) / 60:g}h)" if i.status == "interested" else f"{expert.full_name} withdrew interest",
+                   r.project.name, f"/ops/capacity?request={r.id}", project_id=r.project_id)
+    return i
+
+
+# --- Hooks from the offer flow ----------------------------------------------------------------------------------
+
+def _for_reservation(db: Session, res: AllocationReservation) -> StaffingInterest | None:
+    return db.scalar(select(StaffingInterest).where(StaffingInterest.staffing_request_id == res.staffing_request_id,
+                                                    StaffingInterest.expert_id == res.expert_id,
+                                                    StaffingInterest.week_start == res.week_start))
+
+
+def offer_issued(db: Session, res: AllocationReservation) -> None:
+    i = _for_reservation(db, res)
+    if i is not None and i.status in ("awaiting_response", "interested"):
+        _set(i, "offer_issued", res.offered_by, reservation_id=res.id)
+
+
+def offer_answered(db: Session, res: AllocationReservation) -> None:
+    """Called after an expert accepts or declines an offer (and when an offer is released)."""
+    i = _for_reservation(db, res)
+    if i is None or i.reservation_id != res.id:
+        return
+    if res.status == "accepted":
+        _set(i, "accepted", None)
+    elif res.status == "declined" and i.status == "offer_issued":
+        _set(i, "declined", None)
+    elif res.status in ("released", "expired") and i.status == "offer_issued":
+        _set(i, "interested", None, reservation_id=None)  # still interested; ops may offer again
+
+
+def close_request(db: Session, r: StaffingRequest) -> None:
+    for i in db.scalars(select(StaffingInterest).where(StaffingInterest.staffing_request_id == r.id,
+                                                       StaffingInterest.status.in_(LIVE))).all():
+        _set(i, "expired", None)
+
+
+__all__ = ["Project"]

@@ -17,6 +17,8 @@ from app.core import clock  # noqa: E402
 from app.core.db import Base, SessionLocal, engine  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.main import app  # noqa: E402
+from app.modules.access.models import OpsPermission  # noqa: E402
+from app.modules.access.scope import PERMISSIONS  # noqa: E402
 from app.modules.auth.models import User, UserRole  # noqa: E402
 from app.modules.experts.models import Skill  # noqa: E402
 from app.modules.onboarding.service import publish_msa  # noqa: E402
@@ -43,6 +45,12 @@ def clean_db(migrated):
         ops = User(email="ops@test.dev", password_hash=hash_password("password123"), full_name="Olivia Ops")
         ops.roles.append(UserRole(role="ops"))
         db.add(ops)
+        db.flush()
+        # The default test operator is an ordinary ops user (not an admin) holding every delegated platform permission,
+        # so it can create projects (and is assigned to the ones it creates) and manage shared resources. Scoped,
+        # undelegated ops users are created explicitly by the project-scope tests.
+        for perm in PERMISSIONS:
+            db.add(OpsPermission(user_id=ops.id, permission=perm, granted_at=clock.now()))
         for name, aliases in [("Python", ["py"]), ("SQL", []), ("Clinical medicine", ["medicine"]), ("RLHF", []), ("React", ["react.js"])]:
             db.add(Skill(name=name, aliases=aliases))
         db.flush()
@@ -104,3 +112,40 @@ def decl(client: Api, attempt_id: str) -> list[str]:
 def accept_invitation(client: Api, membership_id: str) -> dict:
     keys = [d["key"] for d in client.ok("GET", f"/api/v1/me/memberships/{membership_id}/declarations")]
     return client.ok("POST", f"/api/v1/me/invitations/{membership_id}/respond", json={"accept": True, "declarations": keys})
+
+
+def assign_ops(email: str, project_ids=None, permissions=()) -> None:
+    """Give an existing ops user explicit project assignments (default: every project that exists now) and delegated
+    platform permissions, as an admin would on the Team access page."""
+    from sqlalchemy import select
+
+    from app.modules.access import service as access
+    from app.modules.projects.models import Project
+
+    with SessionLocal() as db:
+        u = db.scalar(select(User).where(User.email == email))
+        actor = db.scalar(select(User).where(User.email == "ops@test.dev"))
+        ids = project_ids if project_ids is not None else db.scalars(select(Project.id)).all()
+        for pid in ids:
+            if access.active_assignment(db, u.id, pid) is None:
+                access.assign(db, u.id, pid, actor, note="test")
+        held = set(db.scalars(select(OpsPermission.permission).where(OpsPermission.user_id == u.id,
+                                                                     OpsPermission.revoked_at.is_(None))))
+        for perm in set(permissions) - held:
+            access.grant_permission(db, u.id, perm, actor)
+        db.commit()
+
+
+def admin_api() -> Api:
+    """A signed-in admin (created on first use)."""
+    from sqlalchemy import select
+
+    with SessionLocal() as db:
+        if db.scalar(select(User.id).where(User.email == "admin@test.dev")) is None:
+            u = User(email="admin@test.dev", password_hash=hash_password("password123"), full_name="Ada Admin")
+            u.roles += [UserRole(role="ops"), UserRole(role="admin")]
+            db.add(u)
+            db.commit()
+    a = Api()
+    a.ok("POST", "/api/v1/auth/login", json={"email": "admin@test.dev", "password": "password123"})
+    return a

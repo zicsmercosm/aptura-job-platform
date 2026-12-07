@@ -4,7 +4,7 @@ public      : anyone, signed in or not.
 internal    : experts already in the Aptura workforce (an accepted platform offer, or a current or past project
               engagement), plus anyone explicitly invited.
 invite_only : only experts holding a live invitation.
-Ops see everything. Campaign and referral links never change this; they only record attribution."""
+Ops see the jobs of projects they manage (see app.modules.access). Campaign and referral links never change this; they only record attribution."""
 import uuid
 
 from sqlalchemy import exists, or_, select
@@ -56,7 +56,13 @@ def visible_clause(expert_id: uuid.UUID | None):
 
 def can_view(db: Session, job: Job, user: User | None) -> bool:
     if user is not None and user.has_role("ops", "admin"):
-        return True
+        # Ops preview any job of a project they manage (drafts included); otherwise what the public sees.
+        from app.modules.access.scope import load_scope
+
+        scope = load_scope(db, user)
+        if scope.can_access(job.project_id) or (job.project_id is None and scope.has("talent.manage")):
+            return True
+        return job.status == "published" and job.visibility == "public"
     if job.status != "published":
         return False
     eid = expert_id_for(db, user)

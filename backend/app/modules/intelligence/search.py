@@ -25,6 +25,7 @@ def search(
     pool_id: uuid.UUID | None = None,
     ready_only: bool = False,
     limit: int = 100,
+    scope=None,
 ) -> list[dict]:
     stmt = select(ExpertProfile)
     order = [ExpertProfile.full_name]
@@ -56,13 +57,15 @@ def search(
     if pool_id:
         stmt = stmt.where(exists().where(and_(PoolMembership.expert_id == ExpertProfile.id, PoolMembership.pool_id == pool_id)))
     experts = db.scalars(stmt.order_by(*order).limit(limit)).all()
-    out = [summarise(db, e) for e in experts]
+    out = [summarise(db, e, scope) for e in experts]
     if ready_only:
         out = [e for e in out if e["readiness"] == "ready_to_staff"]
     return out
 
 
-def summarise(db: Session, e: ExpertProfile) -> dict:
+def summarise(db: Session, e: ExpertProfile, scope=None) -> dict:
+    """A candidate summary. With a scope that isn't the talent-pool owner's, other projects are counted but not
+    named, and integrity flags (platform reviews) are left out."""
     scores = db.execute(
         select(AssessmentAttempt.final_score, AssessmentAttempt.status, AssessmentVersion.definition_id)
         .join(AssessmentVersion, AssessmentVersion.id == AssessmentAttempt.version_id)
@@ -72,13 +75,16 @@ def summarise(db: Session, e: ExpertProfile) -> dict:
     from app.modules.assessments.models import AssessmentDefinition
 
     names = dict(db.execute(select(AssessmentDefinition.id, AssessmentDefinition.name)).all())
-    projects = db.execute(
-        select(Project.name, ProjectMembership.status).join(Project, Project.id == ProjectMembership.project_id)
-        .where(ProjectMembership.expert_id == e.id, ProjectMembership.status.in_(["assigned", "completed", "removed"]))
-    ).all()
     pools = db.scalars(select(TalentPool.name).join(PoolMembership, PoolMembership.pool_id == TalentPool.id).where(PoolMembership.expert_id == e.id)).all()
     flags = db.scalar(select(func.count()).where(IntegritySignal.expert_id == e.id, IntegritySignal.status == "open")) or 0
     r = readiness(db, e.id)
+    full = scope is None or scope.has("talent.manage")
+    projects = db.execute(
+        select(Project.id, Project.name, ProjectMembership.status).join(Project, Project.id == ProjectMembership.project_id)
+        .where(ProjectMembership.expert_id == e.id, ProjectMembership.status.in_(["assigned", "completed", "removed"]))
+    ).all()
+    named = [{"name": n, "status": st} for pid, n, st in projects if full or scope.can_access(pid)]
+    hidden = len(projects) - len(named)
     return {
         "id": str(e.id),
         "full_name": e.full_name,
@@ -89,9 +95,10 @@ def summarise(db: Session, e: ExpertProfile) -> dict:
         "domains": [d.domain for d in e.domains],
         "profile_confirmed": e.profile_confirmed_at is not None,
         "scores": [{"assessment": names.get(d), "score": s, "status": st} for s, st, d in scores[:4]],
-        "projects": [{"name": n, "status": st} for n, st in projects],
+        "projects": named,
+        "other_engagements": hidden,
         "pools": list(pools),
         "readiness": "ready_to_staff" if r.ready else "qualified_not_ready",
         "readiness_blockers": [b.message for b in r.blockers],
-        "open_flags": flags,
+        "open_flags": flags if full else None,
     }

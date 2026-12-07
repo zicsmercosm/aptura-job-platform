@@ -6,7 +6,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
-from app.core.security import require_expert, require_ops
+from app.core.security import require_expert
+from app.modules.access.scope import Scope, ops_scope
 from app.modules.assistant import service
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
@@ -49,21 +50,23 @@ class OpsAskIn(BaseModel):
     message: str = Field(min_length=2, max_length=1000)
     subject_type: Literal["project", "assessment_version", "proposal_form", "attempt", "proposal"] | None = None
     subject_id: uuid.UUID | None = None
-    page: Literal["compliance", "integrity", "assessments", "proposals", "projects", "jobs", "interviews"] | None = None
+    page: Literal["compliance", "integrity", "assessments", "proposals", "projects", "jobs", "interviews", "dashboard",
+                  "capacity", "talent", "earnings", "hub"] | None = None
 
 
 @router.get("/ops/assistant/subjects")
 def ops_subjects(type: Literal["project", "assessment_version", "proposal_form", "attempt", "proposal"], q: str = "",
-                 user: User = Depends(require_ops), db: Session = Depends(get_db)):
+                 scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     from app.modules.assistant import ops
 
-    return ops.subjects(db, type, q)
+    return ops.subjects(db, scope, type, q)
 
 
 @router.post("/ops/assistant")
-def ask_ops(body: OpsAskIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def ask_ops(body: OpsAskIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """The project comes from the validated X-Project-Scope selection; the body can't name one."""
     from app.modules.assistant import ops
 
-    out = ops.answer(db, body.message, body.subject_type, body.subject_id, user.id, body.page)
+    out = ops.answer(db, scope, body.message, body.subject_type, body.subject_id, body.page)
     db.commit()  # usage row only
     return out

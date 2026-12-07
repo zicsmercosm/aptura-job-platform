@@ -18,10 +18,25 @@ from app.modules.projects.models import ProjectMembership
 from app.modules.projects.service import to_membership_out
 
 
-def expert_record(db: Session, expert_id: uuid.UUID) -> dict:
+def expert_record(db: Session, expert_id: uuid.UUID, scope=None) -> dict:
+    """The full record for the talent-pool owner (scope None, an admin, or talent.manage). An ops user whose project
+    the expert is linked to gets that project's slice (see _project_slice); anyone else gets the purpose-limited
+    candidate summary used for talent discovery."""
+    from app.modules.access.resolve import expert_access
+
     e = db.get(ExpertProfile, expert_id)
     if e is None:
         raise not_found("Expert")
+    if scope is not None:
+        level = expert_access(db, scope, expert_id)
+        if level == "summary":
+            return candidate_summary(db, e, scope)
+        if level == "project":
+            return _project_slice(db, e, scope, _full(db, e))
+    return {**_full(db, e), "access": "full"}
+
+
+def _full(db: Session, e: ExpertProfile) -> dict:
     users = dict(db.execute(select(User.id, User.full_name)).all())
     apps = db.scalars(select(Application).where(Application.expert_id == e.id).order_by(Application.submitted_at.desc())).all()
     attempts = db.scalars(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == e.id).order_by(AssessmentAttempt.started_at.desc())).all()
@@ -77,3 +92,58 @@ def expert_record(db: Session, expert_id: uuid.UUID) -> dict:
                       "action": ev.action, "entity_type": ev.entity_type, "from_state": ev.from_state, "to_state": ev.to_state,
                       "reason": ev.reason} for ev in timeline],
     }
+
+
+def _project_slice(db: Session, e: ExpertProfile, scope, rec: dict) -> dict:
+    """What an ops user may see about an expert who works with (or applied to) one of their projects: that project's
+    applications, memberships, offers, notes and history; qualification results as evidence (scores and validity, no
+    reviewer notes unless the attempt counts for their project); CVs but no identity documents, integrity signals or
+    other projects' names, terms or documents."""
+    from app.modules.access.resolve import offer_project, projects_of_attempt
+
+    mine = scope.assigned
+    apps = {a.id: a for a in db.scalars(select(Application).where(Application.expert_id == e.id)).all()}
+    rec["applications"] = [a for a in rec["applications"] if apps[uuid.UUID(a["id"])].job.project_id in mine]
+    attempts = {t.id: t for t in db.scalars(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == e.id)).all()}
+    out = []
+    for a in rec["attempts"]:
+        t = attempts[uuid.UUID(a["id"])]
+        if projects_of_attempt(db, t) & mine:
+            out.append(a)
+        elif t.status in ("passed", "failed"):
+            out.append({k: a[k] for k in ("id", "assessment", "version", "status", "final_score", "valid_until")}
+                       | {"evidence_only": True})
+    rec["attempts"] = out
+    offers = {o.id: o for o in db.scalars(select(Offer).where(Offer.expert_id == e.id)).all()}
+    rec["offers"] = [o for o in rec["offers"] if offer_project(db, offers[uuid.UUID(o["id"])]) in mine]
+    rec["identity"] = []
+    rec["contracts"] = [{"name": c["name"], "version": c["version"], "signed_at": c["signed_at"]} for c in rec["contracts"]]
+    other = [m for m in rec["memberships"] if uuid.UUID(str(m["project_id"])) not in mine]
+    rec["memberships"] = [m for m in rec["memberships"] if uuid.UUID(str(m["project_id"])) in mine]
+    rec["other_engagements"] = sum(1 for m in other if m["status"] in ("assigned", "ready", "requirements_pending", "invited"))
+    rec["documents"] = [d for d in rec["documents"] if d["kind"] == "cv"]
+    notes = {n.id: n for n in db.scalars(select(ExpertNote).where(ExpertNote.expert_id == e.id)).all()}
+    rec["notes"] = [n for n in rec["notes"] if notes[uuid.UUID(n["id"])].project_id in mine]
+    rec["integrity_signals"] = []
+    users = dict(db.execute(select(User.id, User.full_name)).all())
+    timeline = db.scalars(select(AuditEvent).where(AuditEvent.expert_id == e.id, AuditEvent.project_id.in_(mine or [uuid.uuid4()]))
+                          .order_by(AuditEvent.created_at.desc()).limit(200)).all()
+    rec["timeline"] = [{"at": ev.created_at.isoformat(), "actor": users.get(ev.actor_id, "System") if ev.actor_id else "System",
+                        "action": ev.action, "entity_type": ev.entity_type, "from_state": ev.from_state, "to_state": ev.to_state,
+                        "reason": ev.reason} for ev in timeline]
+    rec["access"] = "project"
+    return rec
+
+
+def candidate_summary(db: Session, e: ExpertProfile, scope) -> dict:
+    """Purpose-limited summary for talent discovery: professional profile, skills and qualification evidence, and
+    aggregate availability. No contact details, CV file, notes, history, identity or other projects' names."""
+    from app.modules.intelligence.search import summarise
+
+    s = summarise(db, e, scope)
+    return {"access": "summary", "summary": s,
+            "profile": {"id": str(e.id), "full_name": e.full_name, "headline": e.headline, "summary": e.summary,
+                        "country": e.country, "years_experience": e.years_experience,
+                        "skills": [{"name": x.skill.name, "evidence": x.evidence, "source": x.source} for x in e.skills],
+                        "domains": [{"name": d.domain, "evidence": d.evidence} for d in e.domains],
+                        "profile_confirmed_at": e.profile_confirmed_at.isoformat() if e.profile_confirmed_at else None}}

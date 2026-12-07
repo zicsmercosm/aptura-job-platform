@@ -27,7 +27,8 @@ from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.interviews.models import InterviewAudio, InterviewSession, InterviewTemplate
-from app.modules.notifications.service import notify, notify_ops
+from app.modules.access.resolve import projects_of_attempt, projects_of_session
+from app.modules.notifications.service import notify, notify_ops, notify_ops_projects
 
 PROMPT_VERSION = "interview-eval-v1"
 DIMENSIONS = {
@@ -178,7 +179,8 @@ def finalise_if_expired(db: Session, s: InterviewSession) -> bool:
     audit.record(db, actor_id=None, entity_type="interview", entity_id=s.id, expert_id=s.expert_id, action="interview_time_up",
                  meta={"unanswered": unanswered})
     e = db.get(ExpertProfile, s.expert_id)
-    notify_ops(db, "interview_submitted", f"Interview finalised at its deadline: {e.full_name}", "", f"/ops/interviews/{s.id}")
+    notify_ops_projects(db, "interview_submitted", f"Interview finalised at its deadline: {e.full_name}", "",
+                        f"/ops/interviews/{s.id}", projects_of_session(db, s))
     return True
 
 
@@ -324,7 +326,8 @@ def submit(db: Session, expert: ExpertProfile, session_id: uuid.UUID,
         s.timing = {**(s.timing or {}), "finalised_by": "expert",
                     "seconds_left": max(int((s.deadline_at - s.submitted_at).total_seconds()), 0)}
     audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id, action="interview_submitted")
-    notify_ops(db, "interview_submitted", f"Interview submitted: {expert.full_name}", "", f"/ops/interviews/{s.id}")
+    notify_ops_projects(db, "interview_submitted", f"Interview submitted: {expert.full_name}", "", f"/ops/interviews/{s.id}",
+                        projects_of_session(db, s))
     return s
 
 

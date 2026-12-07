@@ -201,8 +201,10 @@ def confirm(db: Session, expert: ExpertProfile, week: date, hours: float, actor:
         reasons.append(f"Reduced from {previous / 60:g}h to {minutes / 60:g}h after the week started")
     if reasons:
         row.review_status, row.review_reason, row.review_note, row.reviewed_by = "needs_review", "; ".join(reasons), None, None
-        notify_ops(db, "availability_review", f"Availability review: {expert.full_name}",
-                   f"Week of {week}: {row.review_reason}", "/ops/capacity")
+        # Told to the teams of the projects the expert is committed to that week (platform owners otherwise).
+        for pid in sorted({m.project_id for m, _ in _valid_memberships(db, week, expert.id)}) or [None]:
+            notify_ops(db, "availability_review", f"Availability review: {expert.full_name}",
+                       f"Week of {week}: {row.review_reason}", "/ops/capacity", project_id=pid)
     audit.record(db, actor_id=actor.id, entity_type="weekly_availability", entity_id=row.id, expert_id=expert.id,
                  action="availability_confirmed", to_state=source,
                  meta={"week_start": week.isoformat(), "declared_minutes": minutes, "committed_minutes": committed,

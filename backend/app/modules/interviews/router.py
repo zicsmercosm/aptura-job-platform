@@ -8,8 +8,11 @@ from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.core.db import get_db
-from app.core.errors import not_found
-from app.core.security import current_user, require_expert, require_ops
+from app.core.errors import DomainError, not_found
+from app.core.security import current_user, require_expert
+from app.modules.access import queues, resolve
+from app.modules.access.resolve import projects_of_session
+from app.modules.access.scope import Scope, load_scope, ops_scope, require_permission
 from app.integrations.storage import get_storage
 from app.modules.assessments.router import _send
 from app.modules.auth.models import User
@@ -19,6 +22,7 @@ from app.modules.interviews import library, live, service
 from app.modules.interviews.models import InterviewAudio, InterviewSession, InterviewTemplate
 
 router = APIRouter(prefix="/api/v1", tags=["interviews"])
+_LIB = require_permission("library.manage")  # changing the shared interview library is a delegated platform task
 
 
 class QuestionIn(BaseModel):
@@ -91,26 +95,35 @@ def _tpl(t: InterviewTemplate) -> dict:
 
 
 @router.get("/ops/interview-templates")
-def templates(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+def templates(_: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     return [_tpl(t) for t in db.scalars(select(InterviewTemplate).order_by(InterviewTemplate.created_at.desc())).all()]
 
 
 @router.post("/ops/interview-templates", status_code=201)
-def create_template(body: TemplateIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    t = service.create_template(db, body.name, body.description, [q.model_dump() for q in body.questions], user)
+def create_template(body: TemplateIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    t = service.create_template(db, body.name, body.description, [q.model_dump() for q in body.questions], scope.user)
     db.commit()
     return _tpl(t)
 
 
 @router.post("/ops/interviews", status_code=201)
-def invite(body: InviteIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    s = service.invite(db, body.template_id, body.expert_id, body.application_id, body.due_days, user, version_id=body.version_id)
+def invite(body: InviteIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """For an application: the application's project must be one the user manages. Without one, the interview is a
+    platform qualification for the talent-pool owner."""
+    if body.application_id:
+        a = resolve.application(db, scope, body.application_id)
+        if a.expert_id != body.expert_id:
+            raise DomainError("expert_mismatch", "That application belongs to another expert", 422)
+    else:
+        scope.require("talent.manage")
+    s = service.invite(db, body.template_id, body.expert_id, body.application_id, body.due_days, scope.user,
+                       version_id=body.version_id)
     db.commit()
     return service.ops_view(db, s)
 
 
 @router.get("/ops/interviews")
-def list_interviews(status: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+def list_interviews(status: str | None = None, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     from app.core.db import get_locked
 
     expired = db.scalars(select(InterviewSession.id).where(InterviewSession.status == "in_progress",
@@ -120,11 +133,12 @@ def list_interviews(status: str | None = None, _: User = Depends(require_ops), d
         if s is not None:
             service.finalise_if_expired(db, s)  # only acts on a session still in progress and past its deadline
     db.commit()
-    stmt = select(InterviewSession).order_by(InterviewSession.created_at.desc()).limit(200)
+    stmt = select(InterviewSession).order_by(InterviewSession.created_at.desc()).limit(1000)
     if status:
         stmt = stmt.where(InterviewSession.status == status)
     out = []
-    for s in db.scalars(stmt).all():
+    rows = [s for s in db.scalars(stmt).all() if queues.in_view_any(scope, projects_of_session(db, s))][:200]
+    for s in rows:
         meta = service._version_meta(db, s)
         out.append({"id": str(s.id), "expert_name": db.get(ExpertProfile, s.expert_id).full_name, "template": meta["name"],
                     "version": meta["version"], "source": s.source, "attempt_no": s.attempt_no, "status": s.status,
@@ -135,12 +149,10 @@ def list_interviews(status: str | None = None, _: User = Depends(require_ops), d
 
 
 @router.get("/ops/interviews/{session_id}")
-def ops_detail(session_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+def ops_detail(session_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     from app.core.db import get_locked
 
-    s = db.get(InterviewSession, session_id)
-    if s is None:
-        raise not_found("Interview")
+    s = resolve.interview_session(db, scope, session_id)
     if s.status == "in_progress" and s.deadline_at is not None and s.deadline_at < clock.now():
         s = get_locked(db, InterviewSession, session_id)  # re-read under lock, as the list sweep does
         if service.finalise_if_expired(db, s):
@@ -149,15 +161,17 @@ def ops_detail(session_id: uuid.UUID, _: User = Depends(require_ops), db: Sessio
 
 
 @router.post("/ops/interviews/{session_id}/evaluate")
-def evaluate(session_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    s = service.evaluate(db, session_id, user)
+def evaluate(session_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.interview_session(db, scope, session_id)
+    s = service.evaluate(db, session_id, scope.user)
     db.commit()
     return service.ops_view(db, s)
 
 
 @router.post("/ops/interviews/{session_id}/decide")
-def decide(session_id: uuid.UUID, body: DecideIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    s = service.decide(db, session_id, body.outcome, body.reason, body.scores, user)
+def decide(session_id: uuid.UUID, body: DecideIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.interview_session(db, scope, session_id)
+    s = service.decide(db, session_id, body.outcome, body.reason, body.scores, scope.user)
     db.commit()
     return service.ops_view(db, s)
 
@@ -173,6 +187,11 @@ def audio(audio_id: uuid.UUID, user: User = Depends(current_user), db: Session =
         e = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user.id))
         if e is None or s.expert_id != e.id:
             raise not_found("Recording")
+    else:
+        try:
+            resolve.interview_session(db, load_scope(db, user), a.session_id)
+        except DomainError:
+            raise not_found("Recording") from None
     return _send(get_storage().get(a.storage_key), a.content_type, a.filename)
 
 
@@ -273,15 +292,15 @@ def choose_written(session_id: uuid.UUID, user: User = Depends(require_expert), 
 # --- Library (ops) ----------------------------------------------------------------------------------------------------
 
 @router.post("/ops/interview-library/draft")
-def draft_interview(body: library.InterviewDraftIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def draft_interview(body: library.InterviewDraftIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
     """AI (or template) draft for the builder; nothing is saved."""
-    out = library.draft_interview(db, body, user.id)
+    out = library.draft_interview(db, body, scope.user.id)
     db.commit()  # usage row only
     return out
 
 
 @router.get("/ops/interview-library")
-def library_list(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+def library_list(_: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     from app.modules.interviews.models import InterviewDefinition
 
     return [library.definition_out(db, d, full=False) | {"latest": library.version_out(db, d.latest_published) if d.latest_published else None}
@@ -289,47 +308,47 @@ def library_list(_: User = Depends(require_ops), db: Session = Depends(get_db)):
 
 
 @router.post("/ops/interview-library", status_code=201)
-def library_create(body: library.DefinitionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    d = library.create_definition(db, body, user)
+def library_create(body: library.DefinitionIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    d = library.create_definition(db, body, scope.user)
     db.commit()
-    return library.definition_out(db, d)
+    return library.definition_out(db, d, scope=scope)
 
 
 @router.get("/ops/interview-library/{definition_id}")
-def library_detail(definition_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    return library.definition_out(db, library.get_definition(db, definition_id))
+def library_detail(definition_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    return library.definition_out(db, library.get_definition(db, definition_id), scope=scope)
 
 
 @router.put("/ops/interview-library/{definition_id}")
-def library_update(definition_id: uuid.UUID, body: library.DefinitionMetaIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    d = library.update_definition(db, definition_id, body, user)
+def library_update(definition_id: uuid.UUID, body: library.DefinitionMetaIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    d = library.update_definition(db, definition_id, body, scope.user)
     db.commit()
-    return library.definition_out(db, d)
+    return library.definition_out(db, d, scope=scope)
 
 
 @router.post("/ops/interview-library/{definition_id}/drafts", status_code=201)
-def library_new_draft(definition_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    v = library.new_draft(db, definition_id, user)
+def library_new_draft(definition_id: uuid.UUID, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    v = library.new_draft(db, definition_id, scope.user)
     db.commit()
     return library.version_out(db, v)
 
 
 @router.put("/ops/interview-versions/{version_id}")
-def version_update(version_id: uuid.UUID, body: library.VersionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    v = library.update_draft(db, version_id, body, user)
+def version_update(version_id: uuid.UUID, body: library.VersionIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    v = library.update_draft(db, version_id, body, scope.user)
     db.commit()
     return library.version_out(db, v)
 
 
 @router.post("/ops/interview-versions/{version_id}/publish")
-def version_publish(version_id: uuid.UUID, body: PublishIn | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    v = library.publish(db, version_id, user, body.change_note if body else None)
+def version_publish(version_id: uuid.UUID, body: PublishIn | None = None, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    v = library.publish(db, version_id, scope.user, body.change_note if body else None)
     db.commit()
-    return library.version_out(db, v, usage=True)
+    return library.version_out(db, v, usage=True, scope=scope)
 
 
 @router.get("/ops/interview-versions/{version_id}/preview")
-def version_preview(version_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+def version_preview(version_id: uuid.UUID, _: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     """Exactly what a candidate would see: no rubric, reviewer guidance or example questions."""
     v = library.get_version(db, version_id)
     return {"name": v.definition.name, "description": v.definition.description, "version": v.version, "status": v.status,
@@ -340,30 +359,46 @@ def version_preview(version_id: uuid.UUID, _: User = Depends(require_ops), db: S
 
 
 @router.post("/ops/interview-versions/{version_id}/transition")
-def version_transition(version_id: uuid.UUID, body: TransitionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    out = library.transition(db, version_id, body.job_ids, body.project_ids, body.apply_to_open, body.reason, user)
+def version_transition(version_id: uuid.UUID, body: TransitionIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Adopt a published version on the user's own jobs and projects (the shared version itself doesn't change)."""
+    for jid in body.job_ids:
+        resolve.job(db, scope, jid)
+    for pid in body.project_ids:
+        scope.check(pid, None, "Project")
+    out = library.transition(db, version_id, body.job_ids, body.project_ids, body.apply_to_open, body.reason, scope.user)
     db.commit()
     return out
 
 
 @router.post("/ops/interview-requirements/{requirement_id}/withdraw")
-def requirement_withdraw(requirement_id: uuid.UUID, body: WithdrawIn, user: User = Depends(require_ops),
+def requirement_withdraw(requirement_id: uuid.UUID, body: WithdrawIn, scope: Scope = Depends(ops_scope),
                          db: Session = Depends(get_db)):
-    r = library.withdraw_requirement(db, requirement_id, body.reason, user)
+    from app.modules.interviews.models import InterviewRequirement
+
+    req = db.get(InterviewRequirement, requirement_id)
+    if req is None:
+        raise not_found("Requirement")
+    if req.application_id:
+        resolve.application(db, scope, req.application_id)
+    else:
+        resolve.membership(db, scope, req.membership_id)
+    r = library.withdraw_requirement(db, requirement_id, body.reason, scope.user)
     db.commit()
     return {"requirement_id": str(r.id), "status": r.status}
 
 
 @router.post("/ops/interviews/{session_id}/adjust")
-def adjust(session_id: uuid.UUID, body: AdjustIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    s = service.adjust(db, session_id, body.extra_minutes, body.extend_days, body.reason, user)
+def adjust(session_id: uuid.UUID, body: AdjustIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.interview_session(db, scope, session_id)
+    s = service.adjust(db, session_id, body.extra_minutes, body.extend_days, body.reason, scope.user)
     db.commit()
     return service.ops_view(db, s)
 
 
 @router.post("/ops/interviews/{session_id}/void")
-def void(session_id: uuid.UUID, body: VoidIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    s = service.void(db, session_id, body.reason, user)
+def void(session_id: uuid.UUID, body: VoidIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.interview_session(db, scope, session_id)
+    s = service.void(db, session_id, body.reason, scope.user)
     db.commit()
     return service.ops_view(db, s)
 

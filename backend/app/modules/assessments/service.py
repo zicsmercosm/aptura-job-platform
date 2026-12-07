@@ -21,7 +21,8 @@ from app.modules.ai_usage import service as ai_usage
 from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
-from app.modules.notifications.service import notify, notify_ops
+from app.modules.access.resolve import projects_of_attempt, projects_of_session
+from app.modules.notifications.service import notify, notify_ops, notify_ops_projects
 from app.modules.outbox.service import enqueue
 
 GRACE = timedelta(minutes=2)
@@ -353,7 +354,8 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
         ATTEMPT.assert_can("submitted", "awaiting_review")
         attempt.status = "awaiting_review"
         attempt.grading_source = "manual"
-        notify_ops(db, "attempt_review", "Practical submission ready for review", attempt.version.definition.name, "/ops/reviews")
+        notify_ops_projects(db, "attempt_review", "Practical submission ready for review", attempt.version.definition.name,
+                            "/ops/reviews", projects_of_attempt(db, attempt))
     else:
         attempt.auto_score = total_percent(breakdown)
         attempt.grading_source = "deterministic"
@@ -370,7 +372,8 @@ def submit_attempt(db: Session, expert: ExpertProfile, attempt_id: uuid.UUID, an
         passed = attempt.auto_score >= attempt.version.passing_score
         _decide(db, attempt, "passed" if passed else "failed", attempt.auto_score, None, None)
     elif attempt.status == "auto_graded":
-        notify_ops(db, "attempt_review", "Assessment ready for review", attempt.version.definition.name, "/ops/reviews")
+        notify_ops_projects(db, "attempt_review", "Assessment ready for review", attempt.version.definition.name, "/ops/reviews",
+                            projects_of_attempt(db, attempt))
     return attempt
 
 
@@ -493,7 +496,8 @@ def grade_attempt(db: Session, attempt_id: str) -> None:
         title = "AI-graded assessment ready for review"
     audit.record(db, actor_id=None, entity_type="attempt", entity_id=attempt.id, expert_id=attempt.expert_id,
                  action="attempt_graded", to_state=attempt.status, meta={"auto_score": attempt.auto_score})
-    notify_ops(db, "attempt_review", title, attempt.version.definition.name, "/ops/reviews")
+    notify_ops_projects(db, "attempt_review", title, attempt.version.definition.name, "/ops/reviews",
+                        projects_of_attempt(db, attempt))
 
 
 def review_attempt(db: Session, attempt_id: uuid.UUID, outcome: str, final_score: int | None, reason: str | None, actor: User) -> AssessmentAttempt:

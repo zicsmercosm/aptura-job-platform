@@ -206,7 +206,7 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
     if not accept:
         res.status = "declined"
         notify_ops(db, "staffing_offer_declined", f"{expert.full_name} declined extra hours", r.project.name,
-                   f"/ops/projects/{r.project_id}")
+                   f"/ops/projects/{r.project_id}", project_id=r.project_id)
     else:
         if m is None or m.status != "assigned":
             raise conflict("not_on_project", "You are no longer on this project")
@@ -242,7 +242,10 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
                          action="staffing_offer_released", reason="A new integrity violation needs review first")
             notify_ops(db, "staffing_offer_released", f"Offer to {expert.full_name} released",
                        "An integrity violation was confirmed after the offer; review it before offering again",
-                       f"/ops/projects/{r.project_id}")
+                       f"/ops/projects/{r.project_id}", project_id=r.project_id)
+            from app.modules.workforce import interest
+
+            interest.offer_answered(db, res)
             _refresh_status(db, r)
             db.commit()
             raise cp.policy_error(decision, "This offer needs a compliance check before it can be accepted. Contact the ops team.")
@@ -254,7 +257,10 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         db.flush()
         _refresh_status(db, r)
         notify_ops(db, "staffing_offer_accepted", f"{expert.full_name} accepted {res.minutes / 60:g}h", r.project.name,
-                   f"/ops/projects/{r.project_id}")
+                   f"/ops/projects/{r.project_id}", project_id=r.project_id)
+    from app.modules.workforce import interest
+
+    interest.offer_answered(db, res)
     audit.record(db, actor_id=actor.id, entity_type="allocation_reservation", entity_id=res.id, expert_id=expert.id,
                  action="staffing_offer_accepted" if accept else "staffing_offer_declined")
     return res
@@ -281,8 +287,11 @@ def expire_offers(db: Session, now=None) -> int:
     rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered",
                                                           AllocationReservation.expires_at <= (now or clock.now()))
                       .with_for_update(skip_locked=True, of=AllocationReservation)).all()
+    from app.modules.workforce import interest
+
     for res in rows:
         res.status = "expired"
+        interest.offer_answered(db, res)
     return len(rows)
 
 

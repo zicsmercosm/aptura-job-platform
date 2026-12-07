@@ -19,7 +19,8 @@ from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.integrity.detector import get_detector
 from app.modules.integrity.models import SubmissionSignal
-from app.modules.notifications.service import notify, notify_ops
+from app.modules.access.resolve import subject_projects
+from app.modules.notifications.service import notify, notify_ops, notify_ops_projects
 
 SIMILARITY_THRESHOLD = 0.6
 MIN_WORDS_FOR_SIMILARITY = 40
@@ -217,7 +218,8 @@ def subject_context(db: Session, s: SubmissionSignal, cache: dict | None = None)
 
 
 def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None = None, subject_type: str | None = None,
-              action: str | None = None, since=None, until=None, limit: int | None = 200) -> list[SubmissionSignal]:
+              action: str | None = None, since=None, until=None, limit: int | None = 200,
+              keep=None) -> list[SubmissionSignal]:
     """Newest first. Every filter applies before the limit: status, type, dates and action in SQL; the project in
     Python (an attempt's projects are derived), scanning in batches until `limit` matches are found. limit=None
     returns every match (used for the filter facets)."""
@@ -242,7 +244,7 @@ def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None =
     elif action == "review":
         stmt = stmt.where(~closed, SubmissionSignal.responded_at.is_(None),
                           or_(SubmissionSignal.visible_to_expert.is_(False), SubmissionSignal.visible_to_expert.is_(None)))
-    if not project_id:
+    if not project_id and keep is None:
         return list(db.scalars(stmt.limit(limit) if limit else stmt))
     from sqlalchemy import tuple_
 
@@ -256,7 +258,8 @@ def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None =
         rows = list(db.scalars(page.limit(batch)))
         if not rows:
             break
-        out += [r for r in rows if any(p["id"] == str(project_id) for p in subject_context(db, r, cache)["projects"])]
+        out += [r for r in rows if (keep is None or keep(r)) and (
+            not project_id or any(p["id"] == str(project_id) for p in subject_context(db, r, cache)["projects"]))]
         last = (rows[-1].created_at, rows[-1].id)
     return out[:limit] if limit else out
 
@@ -323,8 +326,9 @@ def respond(db: Session, expert: ExpertProfile, signal_id: uuid.UUID, text: str,
     s.status, s.expert_response, s.responded_at = "responded", text.strip()[:4000], clock.now()
     audit.record(db, actor_id=actor.id, entity_type="integrity_signal", entity_id=s.id, expert_id=s.expert_id,
                  action="integrity_signal_responded", from_state="shared", to_state="responded")
-    notify_ops(db, "integrity_response", "An expert responded to an integrity review", s.summary[:120],
-               f"/ops/reviews/{s.subject_id}" if s.subject_type == "attempt" else f"/ops/proposals/{s.subject_id}")
+    notify_ops_projects(db, "integrity_response", "An expert responded to an integrity review", s.summary[:120],
+                        f"/ops/reviews/{s.subject_id}" if s.subject_type == "attempt" else f"/ops/proposals/{s.subject_id}",
+                        subject_projects(db, s.subject_type, s.subject_id))
     return s
 
 

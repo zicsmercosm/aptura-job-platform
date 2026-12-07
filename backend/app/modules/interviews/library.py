@@ -900,7 +900,7 @@ def next_followup(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> 
 
 # --- Views -----------------------------------------------------------------------------------------------------------
 
-def version_out(db: Session, v: InterviewVersion, usage: bool = False) -> dict:
+def version_out(db: Session, v: InterviewVersion, usage: bool = False, scope=None) -> dict:
     out = {"id": str(v.id), "definition_id": str(v.definition_id), "version": v.version, "status": v.status,
            "instructions": v.instructions, "questions": v.questions, "example_questions": v.example_questions,
            "rubric": v.rubric, "reviewer_guidance": v.reviewer_guidance, "answer_formats": list(v.answer_formats),
@@ -913,26 +913,31 @@ def version_out(db: Session, v: InterviewVersion, usage: bool = False) -> dict:
         from app.modules.jobs.models import Job
         from app.modules.projects.models import Project
 
+        # A shared interview names only the jobs and projects the viewer manages; other uses are just counted.
+        def visible(project_id) -> bool:
+            return scope is None or scope.can_access(project_id) or (project_id is None and scope.has("talent.manage"))
+
+        jobs = db.execute(select(JobInterview.job_id, Job.title, Job.project_id).join(Job, Job.id == JobInterview.job_id)
+                          .where(JobInterview.interview_version_id == v.id)).all()
+        projects = db.execute(select(ProjectInterview.project_id, Project.name).join(Project, Project.id == ProjectInterview.project_id)
+                              .where(ProjectInterview.interview_version_id == v.id)).all()
         out["used_by"] = {
-            "jobs": [{"id": str(j), "name": n} for j, n in db.execute(
-                select(JobInterview.job_id, Job.title).join(Job, Job.id == JobInterview.job_id)
-                .where(JobInterview.interview_version_id == v.id))],
-            "projects": [{"id": str(p), "name": n} for p, n in db.execute(
-                select(ProjectInterview.project_id, Project.name).join(Project, Project.id == ProjectInterview.project_id)
-                .where(ProjectInterview.interview_version_id == v.id))],
+            "jobs": [{"id": str(j), "name": n} for j, n, pid in jobs if visible(pid)],
+            "projects": [{"id": str(p), "name": n} for p, n in projects if visible(p)],
+            "other_uses": sum(1 for *_, pid in jobs if not visible(pid)) + sum(1 for p, _ in projects if not visible(p)),
             "sessions": db.scalar(select(func.count()).where(InterviewSession.version_id == v.id)) or 0,
         }
     return out
 
 
-def definition_out(db: Session, d: InterviewDefinition, full: bool = True) -> dict:
+def definition_out(db: Session, d: InterviewDefinition, full: bool = True, scope=None) -> dict:
     latest = d.latest_published
     return {"id": str(d.id), "name": d.name, "description": d.description, "domain": d.domain,
             "competencies": d.competencies, "visibility": d.visibility,
             "latest_published_version_id": str(latest.id) if latest else None,
             "latest_published_version": latest.version if latest else None,
             "has_draft": any(v.status == "draft" for v in d.versions),
-            "versions": [version_out(db, v, usage=full) for v in d.versions] if full else
+            "versions": [version_out(db, v, usage=full, scope=scope) for v in d.versions] if full else
                         [{"id": str(v.id), "version": v.version, "status": v.status} for v in d.versions]}
 
 

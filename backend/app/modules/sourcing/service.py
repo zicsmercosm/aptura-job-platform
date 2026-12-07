@@ -331,16 +331,22 @@ def application_channel(db: Session, application_id: uuid.UUID) -> str | None:
 STAGES = ("visits", "applied", "reached_review", "accepted")
 
 
-def funnel(db: Session, job_id: uuid.UUID | None = None) -> dict:
+def funnel(db: Session, job_id: uuid.UUID | None = None, job_where=None) -> dict:
     """Counts per channel from recorded rows only: link visits, attributed applications, and application status
-    changes in the audit log (an application that reached review once counts even if later rejected)."""
+    changes in the audit log (an application that reached review once counts even if later rejected).
+    `job_where` (a predicate on Job) limits the overall funnel to the caller's project scope."""
     rows = {c: dict.fromkeys(STAGES, 0) for c in CHANNELS}
     visits = select(CampaignLink.channel, func.count(LinkVisit.id)).join(LinkVisit, LinkVisit.link_id == CampaignLink.id)
+    scoped_jobs = select(Job.id).where(job_where) if job_where is not None else None
+    if scoped_jobs is not None:
+        visits = visits.where(CampaignLink.job_id.in_(scoped_jobs))
     if job_id:
         visits = visits.where(CampaignLink.job_id == job_id)
     for ch, n in db.execute(visits.group_by(CampaignLink.channel)).all():
         rows[ch]["visits"] = n
     att = select(Attribution.channel, Attribution.application_id).where(Attribution.application_id.is_not(None))
+    if scoped_jobs is not None:
+        att = att.where(Attribution.job_id.in_(scoped_jobs))
     if job_id:
         att = att.where(Attribution.job_id == job_id)
     by_app = dict((a, c) for c, a in db.execute(att).all())
@@ -354,6 +360,8 @@ def funnel(db: Session, job_id: uuid.UUID | None = None) -> dict:
             for a in ids:
                 rows[by_app[a]][stage] += 1
     inv = select(func.count(JobInvitation.id)).where(JobInvitation.status != "revoked")
+    if scoped_jobs is not None:
+        inv = inv.where(JobInvitation.job_id.in_(scoped_jobs))
     if job_id:
         inv = inv.where(JobInvitation.job_id == job_id)
     total = {s: sum(r[s] for r in rows.values()) for s in STAGES}

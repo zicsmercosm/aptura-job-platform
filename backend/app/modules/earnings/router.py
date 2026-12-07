@@ -10,15 +10,18 @@ from sqlalchemy.orm import Session
 from app.core.config import get_settings
 from app.core.db import get_db
 from app.core.errors import DomainError, forbidden
-from app.core.security import require_expert, require_ops
+from app.core.security import require_expert
+from app.modules.access import resolve
+from app.modules.access.scope import Scope, ops_scope, require_permission
+from app.modules.projects.models import ProjectMembership
 from app.modules.auth.models import User
 from app.modules.earnings import service
 from app.modules.earnings.models import Payout, PerformanceFeedback, WorkRecord
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile
-from app.modules.projects.service import get_project
 
 router = APIRouter(prefix="/api/v1", tags=["earnings"])
+_FIN = require_permission("finance.manage")
 
 
 class PolicyIn(BaseModel):
@@ -68,9 +71,10 @@ class FeedbackIn(BaseModel):
 
 
 @router.put("/ops/projects/{project_id}/payment-policy")
-def payment_policy(project_id: uuid.UUID, body: PolicyIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def payment_policy(project_id: uuid.UUID, body: PolicyIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     """Applies to work recorded from now on; existing records keep the policy they were created under."""
-    p = get_project(db, project_id, lock=True)
+    user = scope.user
+    p = resolve.project(db, scope, project_id, lock=True)
     p.payment_frequency, p.monthly_cutoff_day = body.payment_frequency, body.monthly_cutoff_day
     from app.modules.audit import service as audit
 
@@ -80,8 +84,12 @@ def payment_policy(project_id: uuid.UUID, body: PolicyIn, user: User = Depends(r
 
 
 @router.get("/ops/work-records")
-def list_records(status: str | None = None, project_id: uuid.UUID | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    stmt = select(WorkRecord).order_by(WorkRecord.week_start.desc(), WorkRecord.created_at.desc()).limit(300)
+def list_records(status: str | None = None, project_id: uuid.UUID | None = None, scope: Scope = Depends(ops_scope),
+                 db: Session = Depends(get_db)):
+    if project_id:
+        scope.check(project_id, None, "Project")
+    stmt = select(WorkRecord).where(scope.where(WorkRecord.project_id)).order_by(
+        WorkRecord.week_start.desc(), WorkRecord.created_at.desc()).limit(300)
     if status:
         stmt = stmt.where(WorkRecord.status == status)
     if project_id:
@@ -94,35 +102,43 @@ def list_records(status: str | None = None, project_id: uuid.UUID | None = None,
 
 
 @router.post("/ops/work-records", status_code=201)
-def create_record(body: RecordIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    r = service.record_manual(db, body.membership_id, body.week_start, body.minutes, body.units, body.note, user)
+def create_record(body: RecordIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.membership(db, scope, body.membership_id)
+    r = service.record_manual(db, body.membership_id, body.week_start, body.minutes, body.units, body.note, scope.user)
     db.commit()
     return service.record_out(db, r)
 
 
 @router.post("/ops/work-records/{record_id}/correct")
-def correct(record_id: uuid.UUID, body: CorrectIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    r = service.correct(db, record_id, body.minutes, body.units, body.reason, user)
+def correct(record_id: uuid.UUID, body: CorrectIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.by_project_column(db, scope, WorkRecord, record_id, "Work record")
+    r = service.correct(db, record_id, body.minutes, body.units, body.reason, scope.user)
     db.commit()
     return service.record_out(db, r)
 
 
 @router.post("/ops/work-records/{record_id}/decide")
-def decide(record_id: uuid.UUID, body: DecideIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    r = service.decide(db, record_id, body.approve, body.reason, user, body.confirm_hours)
+def decide(record_id: uuid.UUID, body: DecideIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Project access is needed to see the record; the four-eyes rule (the approver can't be whoever entered or
+    corrected it) applies regardless of access, in the service."""
+    resolve.by_project_column(db, scope, WorkRecord, record_id, "Work record")
+    r = service.decide(db, record_id, body.approve, body.reason, scope.user, body.confirm_hours)
     db.commit()
     return service.record_out(db, r)
 
 
 @router.post("/ops/task-platform/import")
-def import_week(body: ImportIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    out = service.import_week(db, body.week_start, user)
+def import_week(body: ImportIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Imports the week for the projects in the current view only."""
+    out = service.import_week(db, body.week_start, scope.user, where=scope.where(ProjectMembership.project_id))
     db.commit()
     return out
 
 
 @router.post("/ops/payouts/prepare")
-def prepare(body: PrepareIn | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def prepare(body: PrepareIn | None = None, scope: Scope = Depends(_FIN), db: Session = Depends(get_db)):
+    """Payouts combine an expert's approved work across projects, so they are a finance task (finance.manage)."""
+    user = scope.user
     as_of = body.as_of if body else None
     if as_of is not None and get_settings().environment not in ("local", "test", "demo"):
         raise forbidden("Simulated preparation time is only available in local and demo environments")
@@ -132,7 +148,7 @@ def prepare(body: PrepareIn | None = None, user: User = Depends(require_ops), db
 
 
 @router.get("/ops/payouts")
-def payouts(status: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+def payouts(status: str | None = None, _: Scope = Depends(_FIN), db: Session = Depends(get_db)):
     stmt = select(Payout).order_by(Payout.created_at.desc()).limit(300)
     if status:
         stmt = stmt.where(Payout.status == status)
@@ -141,14 +157,16 @@ def payouts(status: str | None = None, _: User = Depends(require_ops), db: Sessi
 
 
 @router.post("/ops/payouts/{payout_id}/advance")
-def advance(payout_id: uuid.UUID, body: AdvanceIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.advance_payout(db, payout_id, body.status, body.payment_reference, user)
+def advance(payout_id: uuid.UUID, body: AdvanceIn, scope: Scope = Depends(_FIN), db: Session = Depends(get_db)):
+    p = service.advance_payout(db, payout_id, body.status, body.payment_reference, scope.user)
     db.commit()
     return service.payout_out(p)
 
 
 @router.post("/ops/performance-feedback", status_code=201)
-def add_feedback(body: FeedbackIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def add_feedback(body: FeedbackIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    user = scope.user
+    resolve.membership(db, scope, body.membership_id)
     if body.rating is None and not body.comments.strip():
         raise DomainError("empty_feedback", "Give a rating or a comment", 422)
     f = service.add_feedback(db, body.membership_id, body.week_start, body.rating, body.comments, body.visible_to_expert, user)
@@ -157,8 +175,9 @@ def add_feedback(body: FeedbackIn, user: User = Depends(require_ops), db: Sessio
 
 
 @router.get("/ops/performance-feedback")
-def list_feedback(status: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    stmt = select(PerformanceFeedback).order_by(PerformanceFeedback.created_at.desc()).limit(300)
+def list_feedback(status: str | None = None, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    stmt = select(PerformanceFeedback).where(scope.where(PerformanceFeedback.project_id)).order_by(
+        PerformanceFeedback.created_at.desc()).limit(300)
     if status:
         stmt = stmt.where(PerformanceFeedback.status == status)
     return [{"id": str(f.id), "expert_name": db.get(ExpertProfile, f.expert_id).full_name, "week_start": f.week_start.isoformat() if f.week_start else None,
@@ -168,8 +187,9 @@ def list_feedback(status: str | None = None, _: User = Depends(require_ops), db:
 
 
 @router.post("/ops/performance-feedback/{feedback_id}/publish")
-def publish_feedback(feedback_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    f = service.publish_feedback(db, feedback_id, user)
+def publish_feedback(feedback_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.by_project_column(db, scope, PerformanceFeedback, feedback_id, "Feedback")
+    f = service.publish_feedback(db, feedback_id, scope.user)
     db.commit()
     return {"id": str(f.id), "status": f.status}
 

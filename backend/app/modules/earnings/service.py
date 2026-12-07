@@ -97,13 +97,17 @@ def record_manual(db: Session, membership_id: uuid.UUID, week: date, minutes: in
                    {"entered_by": str(actor.id), "entered_at": clock.now().isoformat(), "simulated": False}, note, actor)
 
 
-def import_week(db: Session, week: date, actor: User) -> dict:
-    """Pull one week from the task platform for every membership assigned during it. Idempotent: weeks already
-    recorded (from any source) are skipped, and missing data is reported, not stored as zero."""
+def import_week(db: Session, week: date, actor: User, where=None) -> dict:
+    """Pull one week from the task platform for every membership assigned during it (limited to the caller's projects
+    by `where`). Idempotent: weeks already recorded (from any source) are skipped, and missing data is reported, not
+    stored as zero."""
     provider = get_provider()
     start, end = calendar.bounds(week)
-    ms = db.scalars(select(ProjectMembership).where(ProjectMembership.assigned_at.is_not(None), ProjectMembership.assigned_at < end,
-                                                    (ProjectMembership.ended_at.is_(None)) | (ProjectMembership.ended_at >= start))).all()
+    stmt = select(ProjectMembership).where(ProjectMembership.assigned_at.is_not(None), ProjectMembership.assigned_at < end,
+                                           (ProjectMembership.ended_at.is_(None)) | (ProjectMembership.ended_at >= start))
+    if where is not None:
+        stmt = stmt.where(where)
+    ms = db.scalars(stmt).all()
     created, skipped, unavailable, failed = [], [], [], []
     for m in ms:
         if db.scalar(select(WorkRecord.id).where(WorkRecord.membership_id == m.id, WorkRecord.week_start == week)):

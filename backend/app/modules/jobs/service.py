@@ -110,9 +110,12 @@ def set_status(db: Session, job: Job, target: str, actor: User) -> Job:
 
 
 def list_jobs(db: Session, *, published_only: bool, q: str | None = None, job_type: str | None = None, status: str | None = None,
-              viewer_expert_id: uuid.UUID | None = None) -> list[Job]:
-    """published_only=True is the public/expert listing: it also applies visibility for the viewer (None = guest)."""
+              viewer_expert_id: uuid.UUID | None = None, where=None) -> list[Job]:
+    """published_only=True is the public/expert listing: it also applies visibility for the viewer (None = guest).
+    `where` narrows an ops listing to the caller's project scope."""
     stmt = select(Job).order_by(Job.published_at.desc().nulls_last(), Job.created_at.desc())
+    if where is not None:
+        stmt = stmt.where(where)
     if published_only:
         from app.modules.sourcing.access import visible_clause
 

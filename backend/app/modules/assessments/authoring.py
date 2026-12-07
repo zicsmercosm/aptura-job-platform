@@ -215,7 +215,7 @@ def submit_pilot(db: Session, review_id: uuid.UUID, expert: ExpertProfile, clari
     from app.modules.notifications.service import notify_ops
 
     notify_ops(db, "pilot_feedback", f"Pilot feedback: {r.version.definition.name}", expert.full_name,
-               f"/ops/assessments/{r.version.definition_id}")
+               f"/ops/assessments/{r.version.definition_id}", project_id=None, permission="library.manage")
     return r
 
 

@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.errors import DomainError, not_found
-from app.core.security import require_expert, require_ops
+from app.core.security import require_expert
+from app.modules.access import resolve
+from app.modules.access import service as access
+from app.modules.access.scope import Scope, ops_scope, require_permission
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.integrations.ai import get_embedder
@@ -24,39 +27,57 @@ class StatusIn(BaseModel):
 
 
 @router.get("/ops/projects", response_model=list[ProjectOut])
-def list_projects(_: User = Depends(require_ops), db: Session = Depends(get_db)):
-    return [service.to_project_out(db, p) for p in db.scalars(select(Project).order_by(Project.created_at.desc())).unique()]
+def list_projects(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Projects in the current view: an ops user's assigned projects (or the one selected), every project for an admin
+    in the All projects view. An ops user with no assignments gets an empty list, never the whole platform."""
+    stmt = select(Project).where(scope.where(Project.id)).order_by(Project.created_at.desc())
+    return [service.to_project_out(db, p) for p in db.scalars(stmt).unique()]
 
 
 @router.post("/ops/projects", response_model=ProjectOut, status_code=201)
-def create(body: ProjectIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.create_project(db, body, user)
+def create(body: ProjectIn, scope: Scope = Depends(require_permission("projects.create")), db: Session = Depends(get_db)):
+    p = service.create_project(db, body, scope.user)
+    if not scope.is_admin:
+        # The creator manages what they created (an explicit, audited assignment), nothing else.
+        access.assign(db, scope.user.id, p.id, scope.user, "Created this project", reason="creator")
     db.commit()
     return service.to_project_out(db, p)
 
 
 @router.get("/ops/projects/{project_id}", response_model=ProjectOut)
-def detail(project_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    return service.to_project_out(db, service.get_project(db, project_id), with_members=True)
+def detail(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    return service.to_project_out(db, resolve.project(db, scope, project_id), with_members=True)
 
 
 @router.put("/ops/projects/{project_id}", response_model=ProjectOut)
-def update(project_id: uuid.UUID, body: ProjectIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.update_project(db, service.get_project(db, project_id), body, user)
+def update(project_id: uuid.UUID, body: ProjectIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    p = service.update_project(db, resolve.project(db, scope, project_id), body, scope.user)
     db.commit()
     return service.to_project_out(db, p, with_members=True)
 
 
 @router.post("/ops/projects/{project_id}/status", response_model=ProjectOut)
-def set_status(project_id: uuid.UUID, body: StatusIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.set_project_status(db, service.get_project(db, project_id), body.status, user)
+def set_status(project_id: uuid.UUID, body: StatusIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    p = service.set_project_status(db, resolve.project(db, scope, project_id), body.status, scope.user)
     db.commit()
     return service.to_project_out(db, p, with_members=True)
 
 
+@router.get("/ops/projects/{project_id}/ops-team")
+def ops_team(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Who manages this project (names only); admins manage assignments on the Team access page."""
+    from app.modules.access.models import OpsProjectAssignment
+
+    resolve.project(db, scope, project_id)
+    rows = db.execute(select(OpsProjectAssignment, User.full_name).join(User, User.id == OpsProjectAssignment.user_id)
+                      .where(OpsProjectAssignment.project_id == project_id, OpsProjectAssignment.revoked_at.is_(None))
+                      .order_by(User.full_name)).all()
+    return [{"user_id": str(a.user_id), "name": n, "since": a.granted_at.isoformat()} for a, n in rows]
+
+
 @router.get("/ops/projects/{project_id}/matches")
-def matches(project_id: uuid.UUID, min_coverage: float = 0.0, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.get_project(db, project_id)
+def matches(project_id: uuid.UUID, min_coverage: float = 0.0, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    p = resolve.project(db, scope, project_id)
     results = rank(db, p, min_coverage=min_coverage)
     return {
         "policy_version": POLICY_VERSION,
@@ -75,8 +96,9 @@ def matches(project_id: uuid.UUID, min_coverage: float = 0.0, _: User = Depends(
 
 
 @router.post("/ops/projects/{project_id}/invitations", response_model=MembershipOut, status_code=201)
-def invite(project_id: uuid.UUID, body: InviteIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.get_project(db, project_id)
+def invite(project_id: uuid.UUID, body: InviteIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    user = scope.user
+    p = resolve.project(db, scope, project_id)
     snapshot = next(({"policy_version": POLICY_VERSION, "fit": r.fit, "coverage": r.coverage, "features": r.features}
                      for r in rank(db, p) if r.expert_id == body.expert_id), None)
     m = service.invite(db, p, body, user, snapshot)
@@ -85,15 +107,17 @@ def invite(project_id: uuid.UUID, body: InviteIn, user: User = Depends(require_o
 
 
 @router.post("/ops/memberships/{membership_id}/assign", response_model=MembershipOut)
-def assign(membership_id: uuid.UUID, body: AssignIn | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    m = service.assign(db, membership_id, user, body.override if body else None)
+def assign(membership_id: uuid.UUID, body: AssignIn | None = None, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.membership(db, scope, membership_id)
+    m = service.assign(db, membership_id, scope.user, body.override if body else None)
     db.commit()
     return service.to_membership_out(db, m)
 
 
 @router.post("/ops/memberships/{membership_id}/end", response_model=MembershipOut)
-def end(membership_id: uuid.UUID, body: EndIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    m = service.end_membership(db, membership_id, body.action, body.reason, body.rating, user)
+def end(membership_id: uuid.UUID, body: EndIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.membership(db, scope, membership_id)
+    m = service.end_membership(db, membership_id, body.action, body.reason, body.rating, scope.user)
     db.commit()
     return service.to_membership_out(db, m)
 

@@ -59,10 +59,12 @@ def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str
     carried = sum(r.carried_over for r in reqs) + sum(r.carried_over for r in ireqs)
     if all(r.status == "satisfied" for r in reqs) and all(r.status == "satisfied" for r in ireqs):
         _transition(db, app, "under_review", None)
-        notify_ops(db, "application_review", f"New application ready for review: {job.title}", expert.full_name, f"/ops/jobs/{job.id}")
+        notify_ops(db, "application_review", f"New application ready for review: {job.title}", expert.full_name,
+                   f"/ops/jobs/{job.id}", project_id=job.project_id)
     else:
         _transition(db, app, "assessing", None)
-        notify_ops(db, "application_new", f"New applicant: {job.title}", expert.full_name, f"/ops/jobs/{job.id}")
+        notify_ops(db, "application_new", f"New applicant: {job.title}", expert.full_name, f"/ops/jobs/{job.id}",
+                   project_id=job.project_id)
     notify(db, actor.id, "application_submitted", f"Application submitted: {job.title}",
            f"{carried} step(s) carried over from earlier assessments." if carried else "Complete the assessment steps to continue.",
            f"/expert/applications/{app.id}")
@@ -98,7 +100,8 @@ def refresh_application(db: Session, app_id: uuid.UUID) -> None:
         _transition(db, app, "assessing", None, "A required step is not complete")
     elif app.status == "assessing" and _all_met(db, app):
         _transition(db, app, "under_review", None)
-        notify_ops(db, "application_review", f"Ready for review: {app.job.title}", expert.full_name, f"/ops/jobs/{app.job_id}")
+        notify_ops(db, "application_review", f"Ready for review: {app.job.title}", expert.full_name, f"/ops/jobs/{app.job_id}",
+                   project_id=app.job.project_id)
         notify(db, expert.user_id, "application_review", f"All steps complete: {app.job.title}",
                "Our team is reviewing your application.", f"/expert/applications/{app.id}")
 

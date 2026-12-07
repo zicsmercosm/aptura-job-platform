@@ -196,7 +196,7 @@ def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept
         reqs = _requirements(db, m)
         _transition(db, m, "ready" if _all_met(db, m, reqs) else "requirements_pending", actor.id)
     m.responded_at = clock.now()
-    notify_ops(db, "invite_response", f"{expert.full_name} {'accepted' if accept else 'declined'} {m.project.name}", "", f"/ops/projects/{m.project_id}")
+    notify_ops(db, "invite_response", f"{expert.full_name} {'accepted' if accept else 'declined'} {m.project.name}", "", f"/ops/projects/{m.project_id}", project_id=m.project_id)
     return m
 
 
@@ -219,7 +219,8 @@ def refresh_membership(db: Session, membership_id: uuid.UUID) -> None:
     reqs = _requirements(db, m)
     if m.status == "requirements_pending" and _all_met(db, m, reqs):
         _transition(db, m, "ready", None)
-        notify_ops(db, "membership_ready", f"Ready to assign: {m.project.name}", "", f"/ops/projects/{m.project_id}")
+        notify_ops(db, "membership_ready", f"Ready to assign: {m.project.name}", "", f"/ops/projects/{m.project_id}",
+                   project_id=m.project_id)
     elif m.status == "ready" and not _all_met(db, m, reqs):
         _transition(db, m, "requirements_pending", None, "Project test result changed")
 

@@ -443,7 +443,8 @@ def submit(db: Session, expert: ExpertProfile, proposal_id: uuid.UUID, answers: 
     from app.modules.integrity import service as integrity
 
     integrity.check_proposal(db, p)
-    notify_ops(db, "proposal_submitted", f"Proposal submitted: {f.title}", expert.full_name, f"/ops/proposals/{p.id}")
+    notify_ops(db, "proposal_submitted", f"Proposal submitted: {f.title}", expert.full_name, f"/ops/proposals/{p.id}",
+               project_id=p.project_id)
     return p
 
 
@@ -495,9 +496,11 @@ def mine(db: Session, expert: ExpertProfile) -> list[Proposal]:
     return list(db.scalars(select(Proposal).where(Proposal.expert_id == expert.id).order_by(Proposal.created_at.desc())))
 
 
-def ops_list(db: Session, status: str | None, form_id: uuid.UUID | None) -> list[Proposal]:
+def ops_list(db: Session, status: str | None, form_id: uuid.UUID | None, where=None) -> list[Proposal]:
     # Only proposals that were submitted at some point: a draft withdrawn before submission stays private.
     stmt = select(Proposal).where(Proposal.status != "draft", Proposal.submitted_at.is_not(None)).order_by(Proposal.submitted_at.desc()).limit(300)
+    if where is not None:
+        stmt = stmt.where(where)
     if status:
         stmt = stmt.where(Proposal.status == status)
     if form_id:
