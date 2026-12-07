@@ -61,14 +61,19 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
   const [total, setTotal] = useState("");
   const respond = useMutation({
     mutationFn: (action: "interested" | "declined" | "withdrawn") => post(`/me/staffing-opportunities/${o.id}/respond`, {
-      action, ...(action === "interested" ? { hours: Number(hours), ...(total ? { total_hours: Number(total) } : {}) } : {}) }),
+      action, ...(action === "interested" ? { hours: Number(hours), ...(total ? { total_hours: Number(total) } : {}) } : {}),
+      // The terms on screen: a first answer is refused if they changed meanwhile, so what's saved is what was shown.
+      shown_terms: { rate: o.rate, currency: o.currency, rate_unit: o.rate_unit, rate_basis: o.rate_basis, task_minutes: o.task_minutes } }),
     onSuccess: (_, action) => {
       qc.invalidateQueries({ queryKey: ["my-opportunities"] });
       qc.invalidateQueries({ queryKey: ["availability-next"] });
       qc.invalidateQueries({ queryKey: ["staffing-offers"] });
       toast.success(action === "interested" ? "Interest sent. Nothing is committed until you accept an offer." : action === "declined" ? "Declined" : "Interest withdrawn");
     },
-    onError: (e) => toast.error(e instanceof ApiError && e.blockedBy.length ? `${e.message}: ${e.blockedBy[0]!.message}` : (e as Error).message),
+    onError: (e) => {
+      if (e instanceof ApiError && e.code === "terms_changed") void qc.invalidateQueries({ queryKey: ["my-opportunities"] });
+      toast.error(e instanceof ApiError && e.blockedBy.length ? `${e.message}: ${e.blockedBy[0]!.message}` : (e as Error).message);
+    },
   });
   const est = estimate(o, Number(hours));
   const tEst = taskEstimate(o, Number(hours));

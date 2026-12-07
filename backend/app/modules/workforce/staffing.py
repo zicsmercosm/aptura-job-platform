@@ -369,6 +369,7 @@ def expire_offers(db: Session, now=None) -> int:
     for res in rows:
         res.status = "expired"
         interest.offer_answered(db, res)
+    interest.repair_lapsed_links(db)
     return len(rows)
 
 

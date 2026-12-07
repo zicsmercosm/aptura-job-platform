@@ -126,7 +126,14 @@ selected project.
 - Compensation is fixed by the expert's first answer (interested, declined or withdrawn; `responded_at` marks it):
   any later answer keeps the rate, basis and task range saved then. Before a first answer the card shows live terms,
   even if an unanswered offer was made and lapsed meanwhile.
+- The card sends the terms it showed; a first answer is refused with `409 terms_changed` if the live terms changed
+  since the card loaded (the card reloads), so the saved snapshot is always what the expert saw.
+- An offer that expires unanswered or is released isn't an answer: the card returns to what the expert last said
+  (interested, declined, withdrawn, or not answered yet), so it never counts as new interest.
 - Withdrawing just after the linked offer's deadline (before the sweep) expires the offer and records the withdrawal.
+  Withdrawing with an offer locks the membership, then the offer, as the offer flow does.
+- Rolling deploys: the expiry sweep also repairs interests still showing an offer that another writer (for example an
+  older worker) already closed, so cutover or rollback leaves no stale "offer issued" cards.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so

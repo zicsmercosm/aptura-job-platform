@@ -53,11 +53,28 @@ class TargetIn(BaseModel):
     expert_ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
 
 
+class TaskRangeIn(BaseModel):
+    min: int
+    max: int
+
+
+class ShownTermsIn(BaseModel):
+    """The terms the card showed when the expert answered (as my_opportunities returned them)."""
+    rate: str | None = Field(default=None, max_length=40)
+    currency: str | None = Field(default=None, max_length=8)
+    rate_unit: str | None = Field(default=None, max_length=16)
+    rate_basis: str | None = Field(default=None, max_length=32)
+    task_minutes: TaskRangeIn | None = None
+
+
 class InterestIn(BaseModel):
     action: Literal["interested", "declined", "withdrawn"]
     hours: float | None = Field(default=None, gt=0, le=80)
     # Optional: the expert also confirms their total availability for the week (goes through the validated service).
     total_hours: float | None = Field(default=None, ge=0, le=80)
+    # The terms on screen: a first answer is refused if the live terms changed meanwhile, so the snapshot saved with it
+    # is always what the expert saw. The web client always sends them.
+    shown_terms: ShownTermsIn | None = None
 
 
 class OfferIn(BaseModel):
@@ -136,7 +153,8 @@ def my_opportunities(user: User = Depends(require_expert), db: Session = Depends
 def respond_opportunity(interest_id: uuid.UUID, body: InterestIn, user: User = Depends(require_expert),
                         db: Session = Depends(get_db)):
     e = experts.profile_for_user(db, user)
-    interest.respond(db, e, interest_id, body.action, body.hours, body.total_hours, user)
+    interest.respond(db, e, interest_id, body.action, body.hours, body.total_hours, user,
+                     shown_terms=body.shown_terms.model_dump() if body.shown_terms else None)
     db.commit()
     return interest.my_opportunities(db, e)
 

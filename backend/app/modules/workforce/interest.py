@@ -471,8 +471,16 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
             "illustrative_weekly_hours": get_settings().staffing_illustrative_weekly_hours}
 
 
+def _shown(comp: dict) -> dict:
+    """Terms as the opportunity card shows them (the same strings my_opportunities returns)."""
+    tm = comp.get("task_minutes")
+    return {"rate": str(comp["rate"]) if comp["rate"] is not None else None, "currency": comp["currency"],
+            "rate_unit": comp["rate_unit"], "rate_basis": comp["basis"],
+            "task_minutes": {"min": tm[0], "max": tm[1]} if tm else None}
+
+
 def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: str, hours: float | None,
-            total_hours: float | None, actor: User) -> StaffingInterest:
+            total_hours: float | None, actor: User, shown_terms: dict | None = None) -> StaffingInterest:
     peek = db.get(StaffingInterest, interest_id)
     if peek is None or peek.expert_id != expert.id:
         raise not_found("Opportunity")
@@ -490,13 +498,24 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
     # Compensation is fixed by the expert's first answer (interested, declined or withdrawn), at the rate (and task
     # range) shown to them then; responded_at marks that an answer exists. Later answers keep the saved terms, so ops
     # never see a rate the expert didn't, and an expert who declined and comes back later keeps what they were shown.
-    terms = _terms(compensation(db, r, expert.id)) if i.responded_at is None else {}
+    terms = {}
+    if i.responded_at is None:
+        live = compensation(db, r, expert.id)
+        # The card the expert answered from may predate a rate change: refuse rather than save terms they didn't see.
+        if shown_terms is not None and shown_terms != _shown(live):
+            raise conflict("terms_changed", "The pay for this opportunity changed since the page loaded. Check the new "
+                           "terms and answer again", [Blocker("terms_changed", "Pay or task range updated")])
+        terms = _terms(live)
     if action == "withdrawn":
         if i.status not in ("interested", "offer_issued"):
             raise conflict("nothing_to_withdraw", "There's no interest to withdraw")
         if i.status == "offer_issued" and i.reservation_id:
             from app.modules.workforce import staffing
 
+            # Lock order as in the offer flow: membership, then reservation.
+            peek_res = db.get(AllocationReservation, i.reservation_id)
+            if peek_res is not None:
+                get_locked(db, ProjectMembership, peek_res.membership_id)
             res = get_locked(db, AllocationReservation, i.reservation_id)
             if res is not None and res.status == "offered":
                 if res.expires_at <= clock.now():
@@ -575,6 +594,24 @@ def offer_issued(db: Session, res: AllocationReservation) -> None:
         _set(i, "offer_issued", res.offered_by, reservation_id=res.id)
 
 
+def _before_offer(i: StaffingInterest) -> str:
+    for h in reversed(i.history or []):
+        if h.get("status") in ("awaiting_response", "interested", "declined", "withdrawn"):
+            return h["status"]
+    return "interested"
+
+
+def repair_lapsed_links(db: Session) -> int:
+    """Interests still showing an offer whose reservation was closed by a writer that didn't update them (e.g. an older
+    worker during a rolling deploy): give them the same transition offer_answered would have."""
+    rows = db.scalars(select(StaffingInterest).join(AllocationReservation, AllocationReservation.id == StaffingInterest.reservation_id)
+                      .where(StaffingInterest.status == "offer_issued", AllocationReservation.status != "offered")
+                      .with_for_update(skip_locked=True, of=StaffingInterest)).all()
+    for i in rows:
+        offer_answered(db, db.get(AllocationReservation, i.reservation_id))
+    return len(rows)
+
+
 def offer_answered(db: Session, res: AllocationReservation) -> None:
     """Called after an expert accepts or declines an offer (and when an offer is released or expires)."""
     i = _for_reservation(db, res)
@@ -585,7 +622,9 @@ def offer_answered(db: Session, res: AllocationReservation) -> None:
     elif res.status == "declined" and i.status == "offer_issued":
         _set(i, "declined", None)
     elif res.status in ("released", "expired") and i.status == "offer_issued":
-        _set(i, "interested", None, reservation_id=None)  # still interested; ops may offer again
+        # An offer that lapses or is released isn't an answer: the card goes back to what the expert last said
+        # (still interested, declined, withdrawn, or not answered yet), so it never counts as new interest.
+        _set(i, _before_offer(i), None, reservation_id=None)
 
 
 def close_request(db: Session, r: StaffingRequest) -> None:
