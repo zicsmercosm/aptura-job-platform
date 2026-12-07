@@ -235,3 +235,21 @@ def test_proposal_guidance_labels_progress_and_file_fields(ops, expert):
     assert got["answers"]["cv_file"] == up["id"] and got["files"][0]["filename"] == "sample.pdf"
     assert expert.get(up["download"]).content.startswith(b"%PDF")
     assert ops.get(up["download"]).status_code == 404  # ops don't read drafts
+
+
+def test_proposal_deadline_blocks_new_drafts_and_submission(ops, expert):
+    from datetime import timedelta
+
+    from app.core import clock
+
+    today = clock.now()
+    form = {**FORM, "guidance": {"purpose": "Short brief", "deadline": today.date().isoformat()}}
+    _, f = _published_form(ops, "Deadline form", form=form)
+    expert.ok("PUT", f"{API}/me/profile", json=profile_body())
+    p = expert.ok("POST", f"{API}/me/proposal-forms/{f['id']}/proposals", 201, json={"role": "writer", "category": "med"})
+    clock.set_now(today + timedelta(days=1))
+    listed = next(x for x in expert.ok("GET", f"{API}/me/proposal-forms") if x["id"] == f["id"])
+    assert listed["deadline_passed"] is True
+    r = expert.post(f"{API}/me/proposals/{p['id']}/submit", json={"answers": {}, "declarations": []})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "deadline_passed"
+    assert expert.ok("GET", f"{API}/me/proposals/{p['id']}")["status"] == "draft"  # draft kept

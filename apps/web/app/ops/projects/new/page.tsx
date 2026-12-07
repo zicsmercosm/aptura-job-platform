@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AssessmentPicker } from "@/components/assessment-picker";
+import { InterviewPicker } from "@/components/interview-picker";
 import { Button, Card, ErrorBox, Field, Input, PageHeader, TagInput, Textarea } from "@/components/ui";
 import { post } from "@/lib/api";
 import type { Project } from "@/lib/types";
@@ -13,7 +14,7 @@ export default function NewProject() {
   const [f, setF] = useState({
     name: "", client_name: "", description: "", capacity: "5", mandatory_skills: [] as string[], preferred_skills: [] as string[],
     domains: [] as string[], min_years_experience: "", default_rate: "", currency: "USD", weekly_hours: "", start_date: "", end_date: "",
-    assessment_version_ids: [] as string[],
+    assessment_version_ids: [] as string[], interview_version_ids: [] as string[],
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const create = useMutation({
@@ -57,6 +58,9 @@ export default function NewProject() {
           </div>
           <Field label="Project-specific tests" hint="Invited experts must pass these before they can be assigned. Earlier passes of the same version carry over.">
             <AssessmentPicker value={f.assessment_version_ids} onChange={(v) => set({ assessment_version_ids: v })} />
+          </Field>
+          <Field label="Required interviews" hint="Separate from tests. Invited experts complete these (or reuse a pass of the same version) before assignment.">
+            <InterviewPicker value={f.interview_version_ids} onChange={(v) => set({ interview_version_ids: v })} />
           </Field>
         </Card>
         {create.error && <ErrorBox error={create.error} />}

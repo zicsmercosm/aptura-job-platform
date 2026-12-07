@@ -1,10 +1,12 @@
 "use client";
-import { FindingList, Input, Textarea } from "@/components/ui";
-import type { Answer, Finding, FormField } from "@/lib/proposals";
+import { Paperclip, Upload } from "lucide-react";
+import { Button, FindingList, Input, Textarea } from "@/components/ui";
+import type { Answer, Finding, FormField, ProposalFile } from "@/lib/proposals";
 
 /** Renders one typed proposal field. Structure comes from the form schema; nothing in it is executed. */
-export function ProposalField({ f, value, onChange, prefilled, findings, disabled }: {
+export function ProposalField({ f, value, onChange, prefilled, findings, disabled, files, onUpload, uploading }: {
   f: FormField; value: Answer | undefined; onChange: (v: Answer) => void; prefilled?: boolean; findings?: Finding[]; disabled?: boolean;
+  files?: ProposalFile[]; onUpload?: (file: File) => void; uploading?: boolean;
 }) {
   const id = `field-${f.id}`;
   const select = f.type === "single_select" || f.type === "multi_select";
@@ -23,6 +25,25 @@ export function ProposalField({ f, value, onChange, prefilled, findings, disable
       )}
       {f.type === "numeric" && <Input id={id} type="number" step="any" disabled={disabled} min={f.min ?? undefined} max={f.max ?? undefined}
         value={value === null || value === undefined ? "" : String(value)} onChange={(e) => onChange(e.target.value === "" ? null : Number(e.target.value))} />}
+      {f.type === "file" && (() => {
+        const mine = (files ?? []).filter((x) => x.field_id === f.id);
+        const latest = mine.find((x) => x.id === value) ?? mine[mine.length - 1];
+        const accept = (f.allowed_types ?? []).map((t) => `.${t}`).join(",") || undefined;
+        return (
+          <div className="space-y-2">
+            {latest && <a className="flex items-center gap-1.5 text-sm text-primary hover:underline" href={latest.download}><Paperclip className="size-4" aria-hidden />{latest.filename} ({Math.ceil(latest.size_bytes / 1024)} KB)</a>}
+            <label className="inline-flex">
+              <input id={id} type="file" className="sr-only" accept={accept} disabled={disabled || uploading || !onUpload}
+                onChange={(e) => { const file = e.target.files?.[0]; if (file && onUpload) onUpload(file); e.target.value = ""; }} />
+              <Button type="button" size="sm" variant="secondary" loading={uploading} disabled={disabled || !onUpload}
+                onClick={(e) => (e.currentTarget.previousElementSibling as HTMLInputElement | null)?.click()}>
+                <Upload className="size-4" aria-hidden />{latest ? "Replace file" : "Upload file"}
+              </Button>
+            </label>
+            <p className="text-xs text-muted">{f.allowed_types?.length ? `Accepted: ${f.allowed_types.join(", ").toUpperCase()}. ` : ""}Up to 3 uploads; the latest one is submitted.</p>
+          </div>
+        );
+      })()}
       {f.type === "url" && <Input id={id} type="url" placeholder="https://" disabled={disabled} value={(value as string) ?? ""} onChange={(e) => onChange(e.target.value)} />}
       {f.type === "single_select" && (
         <div role="radiogroup" aria-labelledby={`${id}-label`} className="space-y-1">
@@ -53,6 +74,7 @@ export function ProposalField({ f, value, onChange, prefilled, findings, disable
 export function answerText(f: FormField, v: Answer | undefined): string {
   if (v === null || v === undefined || v === "" || (Array.isArray(v) && !v.length)) return "—";
   if (f.type === "single_select") return f.options?.find((o) => o.id === v)?.text ?? String(v);
+  if (f.type === "file") return "File uploaded";
   if (f.type === "multi_select" && Array.isArray(v)) return v.map((x) => f.options?.find((o) => o.id === x)?.text ?? x).join(", ");
   return String(v);
 }

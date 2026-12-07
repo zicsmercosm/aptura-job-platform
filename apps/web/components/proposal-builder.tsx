@@ -6,11 +6,43 @@ import { AssessmentPicker } from "@/components/assessment-picker";
 import { Badge, Button, Card, Empty, ErrorBox, Field, FindingList, Input, Select, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
 import { dateTime } from "@/lib/format";
-import { FIELD_TYPES, PREFILLS, type Category, type FieldType, type FormField, type ProposalForm, type Role, type Section } from "@/lib/proposals";
+import { FIELD_TYPES, FILE_TYPES, PREFILLS, type Category, type FieldType, type FileType, type FormField, type Guidance, type ProposalForm, type Role, type Section } from "@/lib/proposals";
 
 type FormBody = Pick<ProposalForm, "title" | "instructions" | "sections" | "categories" | "max_open_per_expert"> & {
-  roles: Role[]; policy: { rules: Record<string, boolean>; declarations: { id: string; text: string }[] };
+  roles: Role[]; policy: { rules: Record<string, boolean>; declarations: { id: string; text: string }[] }; guidance: Guidance;
 };
+
+const lines = (s: string) => s.split("\n").map((x) => x.trim()).filter(Boolean);
+
+/** Ops-written guidance shown beside every step of the form (and given to the help assistant as approved text). */
+function GuidanceEditor({ g, onChange }: { g: Guidance; onChange: (g: Guidance) => void }) {
+  const ex = g.examples ?? [];
+  return (
+    <div className="space-y-3 rounded-xl border border-border p-3" data-testid="guidance-editor">
+      <h3 className="font-semibold">Guidance for experts</h3>
+      <Field label="Purpose" htmlFor="g-purpose"><Textarea id="g-purpose" rows={2} value={g.purpose ?? ""} onChange={(e) => onChange({ ...g, purpose: e.target.value })} /></Field>
+      <div className="grid gap-3 md:grid-cols-2">
+        <Field label="Deliverables (one per line)" htmlFor="g-deliv"><Textarea id="g-deliv" rows={3} defaultValue={(g.deliverables ?? []).join("\n")} onBlur={(e) => onChange({ ...g, deliverables: lines(e.target.value) })} /></Field>
+        <Field label="Submission requirements (one per line)" htmlFor="g-req"><Textarea id="g-req" rows={3} defaultValue={(g.submission_requirements ?? []).join("\n")} onBlur={(e) => onChange({ ...g, submission_requirements: lines(e.target.value) })} /></Field>
+      </div>
+      <div className="grid gap-3 md:grid-cols-[1fr_200px]">
+        <Field label="Permitted tools" htmlFor="g-tools"><Input id="g-tools" value={g.permitted_tools ?? ""} onChange={(e) => onChange({ ...g, permitted_tools: e.target.value })} /></Field>
+        <Field label="Deadline" htmlFor="g-deadline"><Input id="g-deadline" type="date" value={g.deadline ?? ""} onChange={(e) => onChange({ ...g, deadline: e.target.value || null })} /></Field>
+      </div>
+      <div className="space-y-2">
+        <p className="text-sm font-medium">Approved examples <span className="font-normal text-muted">(general, never a model answer; up to 5)</span></p>
+        {ex.map((x, i) => (
+          <div key={i} className="space-y-1.5 rounded-lg border border-border p-2">
+            <div className="flex gap-2"><Input aria-label="Example title" value={x.title} onChange={(e) => onChange({ ...g, examples: ex.map((y, j) => (j === i ? { ...y, title: e.target.value } : y)) })} />
+              <Button variant="ghost" size="sm" onClick={() => onChange({ ...g, examples: ex.filter((_, j) => j !== i) })}>Remove</Button></div>
+            <Textarea aria-label="Example text" rows={3} value={x.body} onChange={(e) => onChange({ ...g, examples: ex.map((y, j) => (j === i ? { ...y, body: e.target.value } : y)) })} />
+          </div>
+        ))}
+        {ex.length < 5 && <Button variant="secondary" size="sm" onClick={() => onChange({ ...g, examples: [...ex, { title: "Example", body: "" }] })}>Add example</Button>}
+      </div>
+    </div>
+  );
+}
 
 const slug = (s: string, fallback: string) => (s.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").replace(/^(\d)/, "x$1").slice(0, 40) || fallback);
 
@@ -21,14 +53,14 @@ const STARTER: FormBody = {
     { id: "proposal", title: "Your proposal", fields: [{ id: "outline", type: "long_text", label: "Outline", required: true, max_words: 400 }] },
   ],
   roles: [{ id: "writer", label: "Writer", required_assessment_version_ids: [] }],
-  categories: [], policy: { rules: {}, declarations: [] },
+  categories: [], policy: { rules: {}, declarations: [] }, guidance: {},
 };
 
 function toBody(f: ProposalForm): FormBody {
   return {
     title: f.title, instructions: f.instructions, sections: f.sections, categories: f.categories, max_open_per_expert: f.max_open_per_expert,
     roles: f.roles.map((r) => ({ id: r.id, label: r.label, required_assessment_version_ids: r.required_assessment_version_ids ?? [] })),
-    policy: { rules: f.policy?.rules ?? {}, declarations: f.policy?.declarations ?? [] },
+    policy: { rules: f.policy?.rules ?? {}, declarations: f.policy?.declarations ?? [] }, guidance: f.guidance ?? {},
   };
 }
 
@@ -44,7 +76,7 @@ function FieldEditor({ f, onChange, onRemove }: { f: FormField; onChange: (f: Fo
           const type = e.target.value as FieldType;
           onChange({ ...f, type, options: type.endsWith("select") ? (f.options?.length ? f.options : [{ id: "a", text: "Option A" }, { id: "b", text: "Option B" }]) : [],
             min: type === "numeric" ? f.min : null, max: type === "numeric" ? f.max : null,
-            max_words: type.endsWith("text") ? f.max_words : null, prefill: PREFILLS.find((p) => p.value === f.prefill)?.types.includes(type) ? f.prefill : null });
+            max_words: type.endsWith("text") ? f.max_words : null, allowed_types: type === "file" ? (f.allowed_types?.length ? f.allowed_types : ["pdf"]) : [], prefill: PREFILLS.find((p) => p.value === f.prefill)?.types.includes(type) ? f.prefill : null });
         }}>{FIELD_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}</Select>
         <Button variant="ghost" size="sm" onClick={onRemove}>Remove</Button>
       </div>
@@ -58,6 +90,14 @@ function FieldEditor({ f, onChange, onRemove }: { f: FormField; onChange: (f: Fo
           </label>
         )}
         {text && <label className="flex items-center gap-2">Word limit <Input aria-label="Word limit" className="w-24" type="number" min={10} value={f.max_words ?? ""} onChange={(e) => onChange({ ...f, max_words: e.target.value ? Number(e.target.value) : null })} /></label>}
+        {f.type === "file" && (
+          <fieldset className="flex flex-wrap items-center gap-2"><legend className="sr-only">Accepted file types</legend>Accepts
+            {FILE_TYPES.map((t) => (
+              <label key={t} className="flex items-center gap-1 text-xs uppercase"><input type="checkbox" checked={(f.allowed_types ?? []).includes(t)}
+                onChange={(e) => onChange({ ...f, allowed_types: e.target.checked ? [...(f.allowed_types ?? []), t] : (f.allowed_types ?? []).filter((x: FileType) => x !== t) })} />{t}</label>
+            ))}
+          </fieldset>
+        )}
         {f.type === "numeric" && (
           <>
             <label className="flex items-center gap-2">Min <Input aria-label="Minimum" className="w-24" type="number" value={f.min ?? ""} onChange={(e) => onChange({ ...f, min: e.target.value === "" ? null : Number(e.target.value) })} /></label>
@@ -91,6 +131,7 @@ function FormEditor({ projectId, form, onDone }: { projectId: string; form: Prop
         <Field label="Open proposals per expert" htmlFor="fopen"><Input id="fopen" type="number" min={1} max={5} value={b.max_open_per_expert} onChange={(e) => setB({ ...b, max_open_per_expert: Number(e.target.value) })} /></Field>
       </div>
       <Field label="Instructions" htmlFor="finstr"><Textarea id="finstr" rows={3} value={b.instructions} onChange={(e) => setB({ ...b, instructions: e.target.value })} /></Field>
+      <GuidanceEditor g={b.guidance} onChange={(guidance) => setB({ ...b, guidance })} />
 
       <div className="space-y-3">
         <h3 className="font-semibold">Steps</h3>

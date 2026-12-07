@@ -288,6 +288,8 @@ def start(db: Session, expert: ExpertProfile, form_id: uuid.UUID, role_id: str, 
                                                 Proposal.status == "draft"))
     if existing:
         return existing  # resume the saved draft
+    if _deadline_passed(f):
+        raise conflict("deadline_passed", "The deadline for this proposal form has passed")
     role = _role(f, role_id)
     if f.categories and category not in {c["id"] for c in f.categories}:
         raise DomainError("unknown_category", "Choose one of the categories listed for this project", 422)
@@ -423,6 +425,8 @@ def submit(db: Session, expert: ExpertProfile, proposal_id: uuid.UUID, answers: 
     f = get_locked(db, ProposalForm, p.form_id)  # quota counts are taken under the form lock
     if f.status != "published":
         raise conflict("form_closed", "This proposal form is closed; your draft is kept")
+    if _deadline_passed(f):
+        raise conflict("deadline_passed", "The deadline for this proposal form has passed; your draft is kept")
     if answers is not None:
         p.answers = {**p.answers, **_known(f, answers)}
         p.draft_saved_at = clock.now()

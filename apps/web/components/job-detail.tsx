@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { CheckCircle2, CircleDashed } from "lucide-react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
+import { JobDescription } from "@/components/job-description";
 import { Badge, Button, Card, ErrorBox, LinkButton, PageSkeleton, SectionHeader, StatusBadge } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { useMe } from "@/lib/auth";
@@ -52,13 +53,7 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
           <h1 className="mt-3 text-[26px] font-semibold leading-tight tracking-tight">{job.title}</h1>
           <p className="mt-2 leading-relaxed text-muted">{job.summary}</p>
         </div>
-        {job.description && <Card><SectionHeader className="mb-2" title="About the work" /><p className="whitespace-pre-line text-sm leading-relaxed">{job.description}</p></Card>}
-        {job.requirements.length > 0 && (
-          <Card>
-            <SectionHeader className="mb-2" title="Requirements" />
-            <ul className="list-disc space-y-1 pl-5 text-sm">{job.requirements.map((r) => <li key={r}>{r}</li>)}</ul>
-          </Card>
-        )}
+        <JobDescription job={job} />
         <Card>
           <SectionHeader className="mb-4" title="Application steps" description="What happens after you apply." />
           <ol className="space-y-3 text-sm">
@@ -72,6 +67,15 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
                     {s.kind === "quiz" ? "Quiz" : s.kind === "written" ? "Written answers" : "Quiz and written answers"} · {s.question_count} questions
                     {s.time_limit_minutes ? ` · ${s.time_limit_minutes} min` : ""} · pass mark {s.passing_score}% · {s.max_attempts} attempt{s.max_attempts > 1 ? "s" : ""}
                   </p>
+                </div>
+              </li>
+            ))}
+            {(job.interview_steps ?? []).map((i) => (
+              <li key={i.version_id} className="flex gap-3">
+                {i.carried_over ? <CheckCircle2 className="size-5 shrink-0 text-success" /> : <CircleDashed className="size-5 shrink-0 text-muted" />}
+                <div>
+                  <p className="font-medium">Interview: {i.name} <span className="font-normal text-muted">v{i.version}</span> {i.carried_over && <Badge tone="success">Already passed: reused</Badge>}</p>
+                  <p className="text-muted">{i.question_count} questions{i.duration_minutes ? ` · ${i.duration_minutes} min` : ""} · {i.answer_formats.join(" or ")} answers · reviewed by a person</p>
                 </div>
               </li>
             ))}

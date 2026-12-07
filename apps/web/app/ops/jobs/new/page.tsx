@@ -3,10 +3,12 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 import { AssessmentPicker } from "@/components/assessment-picker";
+import { InterviewPicker } from "@/components/interview-picker";
+import { JdEditor } from "@/components/jd-editor";
 import { Button, Card, ErrorBox, Field, Input, PageHeader, Select, TagInput, Textarea } from "@/components/ui";
 import { post } from "@/lib/api";
 import { usePools, useProjects } from "@/lib/ops-queries";
-import type { Job } from "@/lib/types";
+import type { Job, JobDetails } from "@/lib/types";
 
 export default function NewJob() {
   const router = useRouter();
@@ -17,6 +19,7 @@ export default function NewJob() {
     job_type: "evergreen", project_id: "", pool_id: "", title: "", summary: "", description: "", domain: "",
     pay_min: "", pay_max: "", pay_unit: "hour", currency: "USD", location: "Remote", weekly_hours: "",
     requirements: [] as string[], skills: [] as string[], assessment_version_ids: [] as string[], visibility: "public",
+    interview_version_ids: [] as string[], details: {} as JobDetails,
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const create = useMutation({
@@ -69,6 +72,11 @@ export default function NewJob() {
           </div>
           <Field label="Requirements" htmlFor="reqs" hint="Press Enter after each"><TagInput id="reqs" value={f.requirements} onChange={(requirements) => set({ requirements })} placeholder="e.g. 3+ years clinical practice" /></Field>
         </Card>
+        <Card className="space-y-3">
+          <h2 className="font-semibold">Structured job description</h2>
+          <JdEditor value={f.details} onChange={(details) => set({ details })}
+            draftInput={() => ({ ...f, pay_min: f.pay_min ? Number(f.pay_min) : null, pay_max: f.pay_max ? Number(f.pay_max) : null, weekly_hours: null, domain: f.domain || null })} />
+        </Card>
         <Card className="space-y-4">
           <h2 className="font-semibold">Pay and hours</h2>
           <div className="grid gap-4 sm:grid-cols-5">
@@ -90,6 +98,11 @@ export default function NewJob() {
           <h2 className="font-semibold">Assessment steps</h2>
           <p className="text-sm text-muted">Experts who already passed the same assessment version skip that step.</p>
           <AssessmentPicker value={f.assessment_version_ids} onChange={(assessment_version_ids) => set({ assessment_version_ids })} />
+        </Card>
+        <Card className="space-y-3">
+          <h2 className="font-semibold">Required interviews</h2>
+          <p className="text-sm text-muted">Separate from quizzes and written assessments. A human-approved pass of the same version is reused.</p>
+          <InterviewPicker value={f.interview_version_ids} onChange={(interview_version_ids) => set({ interview_version_ids })} />
         </Card>
         <ErrorBox error={create.error} />
         <div className="flex justify-end gap-2">

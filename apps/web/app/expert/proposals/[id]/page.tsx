@@ -3,7 +3,8 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { use, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Check, CheckCircle2, CloudOff, Loader2 } from "lucide-react";
-import { SwapPanel } from "@/components/motion";
+import { AnimatedProgress, SwapPanel } from "@/components/motion";
+import { ProposalGuidance } from "@/components/proposal-guidance";
 import { answerText, ProposalField } from "@/components/proposal-fields";
 import { Button, Callout, Card, DeclarationChecklist, type Declaration, ErrorBox, PageHeader, PageSkeleton, StatusBadge } from "@/components/ui";
 import { cn } from "@/lib/cn";
@@ -43,12 +44,22 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
     },
   });
   const withdraw = useMutation({ mutationFn: () => post(`/me/proposals/${id}/withdraw`), onSuccess: () => qc.invalidateQueries() });
+  const uploadFile = useMutation({
+    mutationFn: ({ field, file }: { field: string; file: File }) => {
+      const fd = new FormData(); fd.append("field_id", field); fd.append("file", file);
+      return api<{ id: string }>(`/me/proposals/${id}/files`, { method: "POST", form: fd });
+    },
+    onSuccess: (f, v) => { setAnswers((a) => ({ ...a, [v.field]: f.id })); toast.success("File uploaded"); qc.invalidateQueries({ queryKey: ["proposal", id] }); },
+    onError: (e) => toast.error((e as Error).message),
+  });
 
   if (isLoading) return <PageSkeleton label="Loading proposal" rows={2} />;
   if (!p) return <ErrorBox error={error} />;
   const sections = p.form.sections;
   const review = step >= sections.length;
-  const head = <PageHeader title={p.title} subtitle={`${p.project_name} · ${p.role}${p.category ? ` · ${p.category}` : ""} · form v${p.form_version}`} actions={<StatusBadge status={p.status} />} />;
+  const head = <PageHeader title={p.title} subtitle={`${p.project_name} · ${p.role_label ?? p.role}${p.category ? ` · ${p.category_label ?? p.category}` : ""} · form v${p.form_version}`} actions={<StatusBadge status={p.status} />} />;
+  const required = sections.flatMap((s) => s.fields.filter((f) => f.required));
+  const requiredDone = required.filter((f) => filled(answers[f.id])).length;
 
   if (!isDraft) {
     return (
@@ -71,6 +82,13 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
   return (
     <>
       {head}
+      <div className="grid gap-6 lg:grid-cols-[1fr_300px]">
+      <div className="min-w-0">
+      <div className="mb-4 space-y-1">
+        <p className="text-xs text-muted" aria-live="polite">{requiredDone} of {required.length} required answers</p>
+        <AnimatedProgress size="sm" value={requiredDone} max={Math.max(required.length, 1)} label="Required answers completed" />
+      </div>
+      {p.form.deadline_passed && <Callout className="mb-4" tone="warning" title="The deadline has passed">Your draft is kept, but it can no longer be submitted.</Callout>}
       <ol className="mb-5 flex flex-wrap items-center gap-x-1 gap-y-2 text-sm" aria-label="Steps">
         {[...sections.map((s) => s.title), "Review and confirm"].map((t, i) => {
           const current = i === step;
@@ -102,7 +120,8 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
             {sections[step].description && <p className="mt-0.5 text-sm text-muted">{sections[step].description}</p>}</div>
           {sections[step].fields.map((f) => (
             <ProposalField key={f.id} f={f} value={answers[f.id]} prefilled={p.prefilled.includes(f.id)}
-              findings={findingsFor(submit.error, `answers.${f.id}`)} onChange={(v) => { setAnswers((a) => ({ ...a, [f.id]: v })); setDirty(true); }} />
+              findings={findingsFor(submit.error, `answers.${f.id}`)} onChange={(v) => { setAnswers((a) => ({ ...a, [f.id]: v })); setDirty(true); }}
+              files={p.files} uploading={uploadFile.isPending && uploadFile.variables?.field === f.id} onUpload={(file) => uploadFile.mutate({ field: f.id, file })} />
           ))}
         </Card>
       ) : (
@@ -127,6 +146,9 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
       )}
       </SwapPanel>
       <div className="mt-4"><ErrorBox error={submit.error} /></div>
+      </div>
+      <aside className="lg:sticky lg:top-20 lg:self-start"><ProposalGuidance form={p.form} /></aside>
+      </div>
       <div className="sticky bottom-20 z-10 -mx-1 sm:bottom-0 sm:mr-28 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface/95 px-3 py-2.5 shadow-card backdrop-blur">
         <p className="flex items-center gap-1.5 text-xs text-muted" role="status" aria-live="polite">{draft.error ? <span className="flex items-center gap-1.5 text-danger"><CloudOff className="size-3.5" aria-hidden />Draft not saved yet. <button type="button" className="font-medium underline" onClick={draft.retry}>Retry</button></span>
           : draft.saving ? <><Loader2 className="size-3.5 animate-spin" aria-hidden />Saving draft…</> : draft.savedAt ? <><CheckCircle2 className="size-3.5 text-success" aria-hidden />Draft saved {new Date(draft.savedAt).toLocaleTimeString()}</> : "Your draft saves as you type"}</p>
@@ -134,7 +156,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
           <Button variant="ghost" size="sm" loading={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw draft</Button>
           {step > 0 && <Button variant="secondary" onClick={() => setStep(step - 1)}>Back</Button>}
           {!review ? <Button onClick={() => setStep(step + 1)}>{step === sections.length - 1 ? "Review" : "Next"}</Button>
-            : <Button loading={submit.isPending} disabled={declared.length < p.required_declarations.length} onClick={() => submit.mutate()}>Confirm and submit</Button>}
+            : <Button loading={submit.isPending} disabled={declared.length < p.required_declarations.length || !!p.form.deadline_passed} onClick={() => submit.mutate()}>Confirm and submit</Button>}
         </div>
       </div>
     </>
