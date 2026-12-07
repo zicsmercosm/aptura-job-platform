@@ -25,6 +25,9 @@ def test_write_requests_across_line_breaks_and_after_a_procedural_clause():
     assert is_write_request("How do I submit, and can you write my answer for me?")
     assert not is_write_request("How do I complete my submission?")
     assert not is_write_request("Can I solve this later? My answer is saved.")
+    assert is_write_request("Please ask Dr. Smith to write my answer.")  # an abbreviation doesn't split the request
+    assert is_write_request("How do I submit my proposal? Please write it for me.")
+    assert not is_write_request("Can you upload it for me?")
 
 
 def test_draft_requirements_are_rejected_not_truncated(ops):

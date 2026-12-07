@@ -45,8 +45,9 @@ def get_locked(db: Session, model, ident):
     # populate_existing: if the row was already in the identity map (e.g. joined-loaded earlier in this request),
     # overwrite it with the committed state read under the lock instead of returning the stale cached copy.
     obj = db.get(model, ident, populate_existing=True)
-    if obj is not None:
+    if obj is not None and obj not in db.dirty and obj not in db.new:
         # populate_existing refreshes columns and eager loads only; expire so lazily loaded collections (e.g. a job's
-        # interview links) are also re-read under the lock on next access.
+        # interview links) are also re-read under the lock on next access. An object with unflushed changes in this
+        # transaction is kept as is (it is already locked, and expiring it would drop those changes).
         db.expire(obj)
     return obj

@@ -477,6 +477,17 @@ def steps_out(db: Session, links, expert_id: uuid.UUID | None) -> list[dict]:
     return out
 
 
+def _lock_status(db: Session, model, ident):
+    """FOR UPDATE on one row, then re-read only its status. Unlike get_locked this doesn't reload the row's eager
+    relationships, which would overwrite the job or project links this transition has just changed."""
+    db.flush()
+    db.execute(select(model.id).where(model.id == ident).with_for_update())
+    obj = db.get(model, ident)
+    if obj is not None:
+        db.refresh(obj, ["status"])
+    return obj
+
+
 def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], project_ids: list[uuid.UUID],
                apply_to_open: bool, reason: str, actor: User) -> dict:
     """Ops-controlled adoption of a new interview version.
@@ -518,8 +529,15 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
         swap(job, lambda vid: JobInterview(interview_version_id=vid))
         changed.append({"type": "job", "id": str(job.id), "name": job.title})
         if apply_to_open:
-            for app_ in db.scalars(select(Application).where(Application.job_id == job.id,
-                                                             Application.status.in_(("assessing", "under_review")))):
+            ids = list(db.scalars(select(Application.id).where(Application.job_id == job.id,
+                                                               Application.status.in_(("assessing", "under_review")))
+                                  .order_by(Application.id)))
+            for app_id in ids:
+                # Lock and re-check each one, the same row lock a decision takes: an application accepted or rejected
+                # after the list was read is skipped, and a decision that waits on this lock sees the new requirement.
+                app_ = _lock_status(db, Application, app_id)
+                if app_ is None or app_.status not in ("assessing", "under_review"):
+                    continue
                 if any(r.version_id == v.id for r in requirements_for(db, application_id=app_.id)):
                     continue
                 n = len(requirements_for(db, application_id=app_.id))
@@ -538,8 +556,13 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
         swap(p, lambda vid: ProjectInterview(interview_version_id=vid))
         changed.append({"type": "project", "id": str(p.id), "name": p.name})
         if apply_to_open:
-            for m in db.scalars(select(ProjectMembership).where(ProjectMembership.project_id == p.id,
-                                                                 ProjectMembership.status.in_(("invited", "requirements_pending", "ready", "assigned")))):
+            mids = list(db.scalars(select(ProjectMembership.id).where(
+                ProjectMembership.project_id == p.id,
+                ProjectMembership.status.in_(("invited", "requirements_pending", "ready", "assigned"))).order_by(ProjectMembership.id)))
+            for mid in mids:
+                m = _lock_status(db, ProjectMembership, mid)  # same row lock as respond/assign; re-check under it
+                if m is None or m.status not in ("invited", "requirements_pending", "ready", "assigned"):
+                    continue
                 if m.status == "assigned":
                     kept_assigned.append(str(m.id))
                     continue

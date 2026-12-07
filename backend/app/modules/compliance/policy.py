@@ -427,15 +427,28 @@ _PROCEDURE_QUESTION = re.compile(r"^\W*(how|where|when)\s+(do|can|should|would|w
                                  r"save|send|attach|withdraw|start|resume)\b", re.I)
 
 
+_ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e|no|fig|approx)\.", re.I)
+# "write it for me", "can you draft this for me": a pronoun standing for work named elsewhere in the message.
+_WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|answer|fill\s+in|fill\s+out)\s+"
+                       r"(it|this|that|them|these|those)\b.{0,20}\bfor\s+me\b", re.I | re.S)
+_CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
+
+
 def is_write_request(message: str) -> bool:
     """Requests to produce assessment or proposal content are refused on every page (independent work). A procedural
     question ("How do I complete my submission?") is exempt only on its own: a separate request to write something
     elsewhere in the message still counts."""
-    # Sentences, not lines: a request wrapped over a line break ("Please write\nmy answer") is still one request.
-    parts = [p for p in re.split(r"(?<=[.?!;])\s+", message) if p.strip()] or [message]
+    # Sentences, not lines: a request wrapped over a line break ("Please write\nmy answer") is still one request, and a
+    # period after an abbreviation ("Dr.", "e.g.") does not end a sentence.
+    masked = _ABBREVIATION.sub(lambda m: m.group(0).replace(".", "\0"), message)
+    parts = [p.replace("\0", ".") for p in re.split(r"(?<=[.?!;])\s+", masked) if p.strip()] or [message]
     # Only the procedural clause itself is exempt: "How do I submit, and can you write my answer?" still matches on
     # what follows "How do I submit".
-    return any(_WRITE_REQUEST.search(_PROCEDURE_QUESTION.sub(" ", p, count=1)) for p in parts)
+    rest = [_PROCEDURE_QUESTION.sub(" ", p, count=1) for p in parts]
+    if any(_WRITE_REQUEST.search(p) for p in rest):
+        return True
+    # A later sentence that points back at the work ("How do I submit my proposal? Please write it for me.").
+    return bool(_CONTENT_NOUN.search(message)) and any(_WRITE_IT.search(p) for p in rest)
 
 
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone

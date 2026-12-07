@@ -137,10 +137,31 @@ def _mark(actor_id: str) -> None:
 FORM_DRAFT = "demo_seed_connected_form_draft"
 
 
-def _seed_form_drafts() -> set[str]:
-    """Proposal form versions this seed created (recorded so a rerun resumes only its own draft)."""
+FORM_INTENT = "demo_seed_connected_form_intent"
+
+
+def _intend_form_version(project_id: str, from_version: int) -> None:
+    """Recorded before asking the API for a new form version: if the run stops after the API commits the draft but
+    before the draft is recorded, the next run can still recognise it (see _owns_draft)."""
     with SessionLocal() as db:
-        return {str(x) for x in db.scalars(select(AuditEvent.entity_id).where(AuditEvent.action == FORM_DRAFT))}
+        db.add(AuditEvent(entity_type="project", entity_id=uuid.UUID(project_id), action=FORM_INTENT,
+                          meta={"from_version": from_version}))
+        db.commit()
+
+
+def _owns_draft(draft: dict, project_id: str, seed_user_id: str) -> bool:
+    """A draft is this seed's own if it was recorded, or if it is the version right after one the seed said it would
+    copy and the seed's ops user created it. Drafts by anyone else are never touched."""
+    from app.modules.proposals.models import ProposalForm
+
+    with SessionLocal() as db:
+        if db.scalar(select(AuditEvent.id).where(AuditEvent.action == FORM_DRAFT,
+                                                 AuditEvent.entity_id == uuid.UUID(draft["id"])).limit(1)):
+            return True
+        intents = {(e.meta or {}).get("from_version") for e in db.scalars(select(AuditEvent).where(
+            AuditEvent.action == FORM_INTENT, AuditEvent.entity_id == uuid.UUID(project_id)))}
+        form = db.get(ProposalForm, uuid.UUID(draft["id"]))
+        return (form is not None and str(form.created_by) == seed_user_id and draft["version"] - 1 in intents)
 
 
 def _record_form_draft(form_id: str) -> None:
@@ -196,19 +217,23 @@ def connected_demo(ops) -> None:
             if title not in have:
                 ops.post(f"/ops/projects/{atlas['id']}/hub", {"kind": kind, "title": title, "body": body, "audience": audience})
 
+    me = ops.get("/auth/me")
+    deferred = False
     lexicon = projects.get("Lexicon legal briefs")
     if lexicon:
         forms = ops.get(f"/ops/projects/{lexicon['id']}/proposal-forms")
         latest = max(forms, key=lambda f: f["version"]) if forms else None
-        mine = _seed_form_drafts()
         if latest and latest["status"] == "draft":
-            if latest["id"] in mine:
+            if _owns_draft(latest, lexicon["id"], me["id"]):
                 nv = latest  # this seed created the version in an earlier run that stopped before publishing: resume it
+                _record_form_draft(nv["id"])
             else:
-                nv = None  # someone else's draft: leave it alone
+                nv = None  # someone else's draft: leave it alone, and leave the run unfinished so a rerun retries
+                deferred = True
                 print(f"Lexicon has an unpublished proposal form draft (version {latest['version']}) that this seed did "
                       "not create; skipping proposal guidance. Publish or discard that draft, then rerun.")
         elif latest and not (latest.get("guidance") or {}).get("purpose"):
+            _intend_form_version(lexicon["id"], latest["version"])
             nv = ops.post(f"/ops/proposal-forms/{latest['id']}/versions", {})
             _record_form_draft(nv["id"])
         else:
@@ -221,5 +246,7 @@ def connected_demo(ops) -> None:
                                                            "allowed_types": ["pdf"]})
                 ops.put(f"/ops/proposal-forms/{nv['id']}", body | {"guidance": GUIDANCE})
             ops.post(f"/ops/proposal-forms/{nv['id']}/publish", {})
-    me = ops.get("/auth/me")
+    if deferred:
+        print("Connected-experience demo data is incomplete (see above); it was not marked as done.")
+        return
     _mark(me["id"])

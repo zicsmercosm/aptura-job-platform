@@ -255,9 +255,10 @@ The supported procedure:
 4. Deploy the older API and worker.
 5. To undo the rollback, restore the dump into a fresh database
    (`pg_restore -d "postgresql://…/aptura_restored" --clean --if-exists aptura-before-0010-downgrade.dump`), point the
-   services at it and deploy the newer version again. The dump does not contain anything written after the downgrade:
-   either keep the write freeze until you decide, or plan how to re-apply those later writes (for example from the
-   audit log) before switching services to the restored database.
+   services at it and deploy the newer version again. The dump does not contain anything written after the downgrade.
+   Either keep the write freeze from step 1 until you decide, or keep the downgraded database intact and reconcile its
+   later writes into the restored one (by comparing the two databases table by table) before switching services. The
+   audit log is not a complete record of every write, so it can help find changes but is not enough to replay them.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

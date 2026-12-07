@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { Badge, Button, Callout, Card, ErrorBox, PageHeader, PageSkeleton, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, put } from "@/lib/api";
 
-type Answer = { text?: string; transcript_source?: "typed" | "simulated"; audio_id?: string };
+type Answer = { text?: string; transcript_source?: "typed" | "simulated"; audio_id?: string; revision?: number };
 type S = { id: string; name: string; description: string; status: string; due_at: string | null;
   questions: { id: string; prompt: string; max_minutes: number; type?: string; required?: boolean; followup?: boolean }[];
   answers: Record<string, Answer>; outcome: string | null; feedback: string | null;
@@ -64,20 +64,28 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
   const fileRef = useRef<HTMLInputElement>(null);
   const set = (v: S) => qc.setQueryData(["interview", s.id], v);
   const timeUp = (e: unknown) => e instanceof ApiError && e.code === "interview_time_up";
-  // Every save is sent at once with an increasing revision; the server ignores a save older than the one it already
-  // stored. So a slow response can never hold back a newer answer, and an older save can't land last.
+  // Every save is sent at once with a revision one above the newest the server has stored (its revision comes back
+  // with the answer), so ordering never depends on the browser clock. The server ignores a save older than the stored
+  // one: a slow response can never hold back a newer answer, and an older save can't land last.
   const textRef = useRef(text);
   textRef.current = text;
-  const revision = useRef(0);
+  const revision = useRef(a.revision ?? 0);
+  revision.current = Math.max(revision.current, a.revision ?? 0);
   const pending = useRef(new Set<Promise<void>>());
   const saveText = useMutation({
     mutationFn: (v: { quiet?: boolean; revision: number }) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current, revision: v.revision }),
     // Only the newest save's response updates the page, so a late older response can't show stale text as saved.
-    onSuccess: (v, vars) => { if (vars.revision === revision.current) set(v); if (!vars.quiet) toast.success("Answer saved"); },
+    onSuccess: (v, vars) => {
+      const stored = v.answers[q.id]?.revision;
+      // The server kept a newer answer (another tab, or a later save): this one was not stored, so don't say it was.
+      if (stored !== undefined && stored !== vars.revision) { revision.current = Math.max(revision.current, stored); return; }
+      if (vars.revision === revision.current) set(v);
+      if (!vars.quiet) toast.success("Answer saved");
+    },
     onError: (e) => { if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
   });
   const save = useCallback((quiet: boolean): Promise<void> => {
-    revision.current = Math.max(revision.current + 1, Date.now());
+    revision.current += 1;
     const run = saveText.mutateAsync({ quiet, revision: revision.current }).then(() => undefined, () => undefined);
     pending.current.add(run);
     void run.finally(() => pending.current.delete(run));
