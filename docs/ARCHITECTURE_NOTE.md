@@ -122,7 +122,7 @@ Key decisions:
   is stored with each extraction and graded answer.
 - **Search**: Postgres full-text (`tsvector` + GIN) over the confirmed profile, plus structured filters (skills, domain, assessment
   score, past project, pool, readiness).
-- **Ranking** (`intelligence/matching.py`, policy `match-v2`) is deterministic and explainable:
+- **Ranking** (`intelligence/matching.py`, policy `match-v3`) is deterministic and explainable:
   `fit = Σ(weight × score) / Σ(weights of known features)`, `coverage = Σ(known weights) / Σ(all weights)`.
   Weights: skills 35, domain 25, relevant assessments 20, experience 15, past performance 5. Missing data lowers coverage instead of
   counting as zero, and is shown. Mandatory skills and minimum years decide eligibility (eligible, unknown, ineligible, sorted in

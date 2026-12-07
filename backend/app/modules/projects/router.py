@@ -1,6 +1,6 @@
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -75,24 +75,70 @@ def ops_team(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Sessi
     return [{"user_id": str(a.user_id), "name": n, "since": a.granted_at.isoformat()} for a, n in rows]
 
 
+def _custom_weights(request: Request) -> dict | None:
+    from app.core.errors import DomainError
+    from app.modules.intelligence.matching import WEIGHTS
+
+    out = {}
+    for k in WEIGHTS:
+        raw = request.query_params.get(f"w_{k}")
+        if raw is not None:
+            try:
+                out[k] = int(raw)
+            except ValueError:
+                raise DomainError("invalid_weights", f"w_{k} must be a whole number", 422) from None
+    return out or None
+
+
+def _result_out(r, avail) -> dict:
+    return {**{k: v for k, v in r.__dict__.items() if k != "reasons"}, "expert_id": str(r.expert_id),
+            "reasons": [x.__dict__ for x in r.reasons], "availability": avail}
+
+
 @router.get("/ops/projects/{project_id}/matches")
-def matches(project_id: uuid.UUID, min_coverage: float = 0.0, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+def matches(project_id: uuid.UUID, request: Request, preset: str | None = None, sort: str = "fit", order: str = "desc",
+            page: int = 1, page_size: int = 50, min_coverage: float = 0.0, min_fit: float | None = None,
+            eligibility: str | None = None, ready_only: bool = False, skills: str | None = None,
+            min_spare_hours: float | None = None, availability_confirmed: bool = False, qualified: bool = False,
+            hide_low_evidence: bool = False, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Deterministic ranking with presets or validated custom weights (w_<feature>=0..100), filters, sorting and
+    pagination. Unknown features stay unknown (never zero); mandatory requirements remain guards."""
+    from app.modules.intelligence.matching import LABELS, PRESETS, Filters, rank_page
+
     p = resolve.project(db, scope, project_id)
-    results = rank(db, p, min_coverage=min_coverage)
+    f = Filters(eligibility=tuple(x for x in (eligibility or "").split(",") if x), ready_only=ready_only,
+                min_fit=min_fit, min_coverage=min_coverage, skills=tuple(x.strip() for x in (skills or "").split(",") if x.strip()),
+                min_spare_hours=min_spare_hours, availability_confirmed=availability_confirmed, qualified=qualified,
+                hide_low_evidence=hide_low_evidence)
+    out = rank_page(db, p, preset=preset, weights=_custom_weights(request), filters=f, sort=sort,
+                    descending=order != "asc", page=page, page_size=page_size)
     return {
         "policy_version": POLICY_VERSION,
-        "weights": WEIGHTS,
+        "preset": out["preset"], "weights": out["weights"], "labels": LABELS,
+        "presets": {k: {"label": v["label"], "description": v["description"], "weights": v["weights"]} for k, v in PRESETS.items()},
+        "total": out["total"], "page": out["page"], "page_size": out["page_size"], "pages": out["pages"],
+        "week_start": out["week_start"],
         "embedding_model": p.embedding_model,
         "embedding_space": get_embedder().space_id,
         # False when the project vector is missing, from another embedding space or older than the project text:
         # semantic similarity is then left out of the domain feature rather than computed from stale data.
         "embedding_current": current_project_vector(p) is not None,
-        "results": [
-            {**{k: v for k, v in r.__dict__.items() if k != "reasons"}, "expert_id": str(r.expert_id),
-             "reasons": [x.__dict__ for x in r.reasons]}
-            for r in results
-        ],
+        "results": [_result_out(r, a) for r, a in out["results"]],
     }
+
+
+@router.get("/ops/projects/{project_id}/compare")
+def compare_experts(project_id: uuid.UUID, request: Request, expert_ids: str, preset: str | None = None,
+                    scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    from app.core.errors import DomainError
+    from app.modules.intelligence.matching import compare
+
+    p = resolve.project(db, scope, project_id)
+    try:
+        ids = [uuid.UUID(x) for x in expert_ids.split(",") if x.strip()]
+    except ValueError:
+        raise DomainError("invalid_comparison", "expert_ids must be a comma-separated list of ids", 422) from None
+    return compare(db, p, ids, preset, _custom_weights(request))
 
 
 @router.post("/ops/projects/{project_id}/invitations", response_model=MembershipOut, status_code=201)
@@ -100,7 +146,7 @@ def invite(project_id: uuid.UUID, body: InviteIn, scope: Scope = Depends(ops_sco
     user = scope.user
     p = resolve.project(db, scope, project_id)
     snapshot = next(({"policy_version": POLICY_VERSION, "fit": r.fit, "coverage": r.coverage, "features": r.features}
-                     for r in rank(db, p) if r.expert_id == body.expert_id), None)
+                     for r in rank(db, p, limit=None) if r.expert_id == body.expert_id), None)
     m = service.invite(db, p, body, user, snapshot)
     db.commit()
     return service.to_membership_out(db, m)
