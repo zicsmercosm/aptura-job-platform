@@ -84,8 +84,9 @@ the time-up line. A Daily room whose deletion failed is retried by the sweeper.
 
 ### Rollback
 
-1. Stop offering it: set `LIVE_INTERVIEW_ENABLED=false` for the API (the page then offers only the written format)
-   and restart the API.
+1. Stop offering it: set `LIVE_INTERVIEW_ENABLED=false` for the API and restart the API. New calls are refused and
+   the page offers only the written format; a candidate whose call is already running can still rejoin it (keep
+   `DAILY_API_KEY` set until the drain ends).
 2. Drain: wait for running calls to end (they stop at their deadline, at most `LIVE_INTERVIEW_MAX_MINUTES` plus a
    minute), or stop the agent (`docker compose --profile live stop live-agent`): running calls end as technical
    endings, which ops can void so they never count as attempts.

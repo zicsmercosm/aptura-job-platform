@@ -106,6 +106,17 @@ def availability(db: Session | None = None) -> dict:
     return {"available": True, "transport": "daily", "reason": None}
 
 
+def _availability_for(db: Session, open_room: "LiveInterviewRoom | None") -> dict:
+    """Availability as one candidate sees it. Their own open room stays joinable while live interviews are being
+    drained (LIVE_INTERVIEW_ENABLED=false only stops new calls) and never waits for a free slot."""
+    if open_room is not None:
+        if open_room.transport == "fixture":
+            return {"available": True, "transport": "fixture", "reason": None}
+        if get_settings().daily_api_key:
+            return {"available": True, "transport": "daily", "reason": None}
+    return availability(None if open_room is not None else db)
+
+
 def version_of(db: Session, s: InterviewSession) -> InterviewVersion | None:
     return db.get(InterviewVersion, s.version_id) if s.version_id else None
 
@@ -181,8 +192,8 @@ def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, 
         from sqlalchemy import text
 
         db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LIVE_CAPACITY_LOCK})
-    # A rejoin to a room that already has its agent never waits for a free slot.
-    avail = availability(None if rejoin else db)
+    # A rejoin to a room that already has its agent never waits for a free slot, and still works during a drain.
+    avail = _availability_for(db, existing if rejoin else None)
     if not avail["available"]:
         raise DomainError("live_unavailable", avail["reason"] or "Live interviews are unavailable", 409)
     if not is_live_format(db, s):
@@ -320,7 +331,7 @@ def state(db: Session, expert: ExpertProfile, session_id: uuid.UUID, locked: Int
     own = room is not None and room.status != "ended"
     return {
         "format": "live" if is_live_format(db, s) else "async", "mode": s.mode, "status": s.status,
-        "availability": availability(None if own else db), "disclosure": disclosure(),
+        "availability": _availability_for(db, room if own else None), "disclosure": disclosure(),
         "deadline_at": s.deadline_at.isoformat() if s.deadline_at else None, "server_now": clock.now().isoformat(),
         "room": None if room is None else {"status": room.status, "end_reason": room.end_reason, "transport": room.transport,
                                            "ending": bool(room.end_requested) and room.status != "ended"},

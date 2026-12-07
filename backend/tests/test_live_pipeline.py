@@ -59,7 +59,7 @@ class Call:
 
     async def _context(self):
         ctx = LLMContext()
-        ctx.set_messages(list(self.messages) or [{"role": "user", "content": ""}])
+        ctx.set_messages([{"role": "user", "content": ""}, *self.messages])  # the context only grows, as in a call
         await self.p.process_frame(LLMContextFrame(context=ctx), FrameDirection.DOWNSTREAM)
 
     async def say(self, text: str, settle: float = 0.05):
@@ -155,6 +155,42 @@ def test_a_late_turn_whose_transcript_precedes_its_stop_is_not_saved_with_an_ear
         await c._context()  # its transcript arrives before its own stop
         await c.p.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
         assert [r["text"] for r in c.rec.candidate()] == before
+    run(go())
+
+
+def test_a_noise_turn_without_a_transcript_cannot_vouch_for_later_speech(monkeypatch):
+    async def go():
+        c = Call(monkeypatch, deadline_in=0.3)
+        await c.start()
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # noise: no transcript follows
+        await c.p.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        await asyncio.sleep(0.4)
+        c.p.accepting = False
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # real speech after time-up
+        c.p.conf.first_at = time.time()  # its first words are transcribed while the turn is still in progress
+        c.messages.append({"role": "user", "content": "One more thing I wanted to add after the time ran out."})
+        await c._context()
+        await c.p.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        assert not c.rec.candidate()
+    run(go())
+
+
+def test_a_step_sent_without_a_new_transcript_does_not_consume_a_pending_turn(monkeypatch):
+    async def go():
+        c = Call(monkeypatch, deadline_in=0.3)
+        await c.start()
+        await c.say(LONG)  # an earlier answer, already handled
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # an on-time turn
+        await c.p.process_frame(UserStoppedSpeakingFrame(), FrameDirection.DOWNSTREAM)
+        c.p.pending = c.director.opening()  # a step goes out on a context with no new candidate message
+        await c._context()
+        await asyncio.sleep(0.4)
+        c.p.accepting = False
+        await c.p.process_frame(UserStartedSpeakingFrame(), FrameDirection.DOWNSTREAM)  # speaking again after it
+        c.messages.append({"role": "user", "content": "And the last step is a monthly review."})
+        await c._context()  # the on-time turn's transcript arrives only now
+        row = c.rec.candidate("answer")[-1]
+        assert row["text"].endswith("monthly review.") and row["ended_at"] <= c.director.deadline
     run(go())
 
 

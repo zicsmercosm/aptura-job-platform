@@ -502,6 +502,19 @@ def test_an_end_pressed_just_before_the_deadline_is_unconfirmed_not_a_deadline_e
         clock.set_now(None)
 
 
+def test_turning_live_off_for_a_drain_still_lets_a_running_call_rejoin(ops, monkeypatch, daily):
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "drain-rejoin@test.dev")
+    configure(monkeypatch, live_interview_enabled=False)  # rollback step 1: stop offering it
+    assert e.ok("GET", f"{API}/me/interviews/{s['id']}/live")["availability"]["available"] is True
+    again = e.ok("POST", f"{API}/me/interviews/{s['id']}/live/join", json={"consent": True})
+    assert again["token"]
+    other = ready_expert(ops, "drain-new@test.dev", "New Candidate")[0]
+    v2 = live_version(ops, name="Drain new interview")
+    s2 = other.ok("POST", f"{API}/me/interview-catalogue/{v2['id']}/start", 201)
+    r = other.request("POST", f"{API}/me/interviews/{s2['id']}/live/join", json={"consent": True})
+    assert r.status_code == 409 and "live_unavailable" in r.text  # new calls are refused
+
+
 def test_a_second_finish_never_overwrites_the_committed_telemetry(ops, monkeypatch, daily):
     import asyncio
 

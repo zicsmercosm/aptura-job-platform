@@ -148,10 +148,10 @@ class InterviewDirector(FrameProcessor):
         self.answer_started: float | None = None
         self.answer_ended: float | None = None  # when the candidate's latest fragment ended (not when it is saved)
         self.speech_ended: float | None = None  # when voice activity last stopped: the spoken end of their turn
-        # Per-turn stop times, matched to transcripts in order: a stop whose transcript hasn't arrived yet waits in
-        # unmatched_stops; a transcript that arrived before its own stop (the turn was still in progress) is owed one.
-        self.unmatched_stops: collections.deque[float] = collections.deque(maxlen=16)
-        self.stops_owed = 0
+        # Voice-activity turns not yet matched to a transcript, as [start, stop or None while in progress]. A
+        # transcript belongs to the latest turn that started before its first words were transcribed; older
+        # unmatched turns (noise with no transcript) are dropped, so their stops can't vouch for later speech.
+        self.turns: collections.deque[list] = collections.deque(maxlen=16)
         self.answer_conf: float | None = None
         self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
         self.held = False
@@ -183,15 +183,14 @@ class InterviewDirector(FrameProcessor):
         if isinstance(frame, UserStartedSpeakingFrame):
             # They are still answering: the held fragment joins the next one. Nothing is decided while they speak.
             self.user_speaking = True
+            self.turns.append([time.time(), None])
             if self.held:
                 self._cancel_hold()
         elif isinstance(frame, UserStoppedSpeakingFrame):
             self.user_speaking = False
             self.speech_ended = time.time()
-            if self.stops_owed:
-                self.stops_owed -= 1  # the stop of a turn whose transcript we already took
-            else:
-                self.unmatched_stops.append(self.speech_ended)
+            if self.turns and self.turns[-1][1] is None:
+                self.turns[-1][1] = self.speech_ended  # else the turn was already matched while still in progress
             if self.held and self.hold_task is None and self.held_frame is not None:
                 # If their next turn never arrives (it was noise), answer the held turn after a pause, so the
                 # interviewer never stalls. A new turn replaces this timer.
@@ -204,8 +203,8 @@ class InterviewDirector(FrameProcessor):
             return  # never speculate: every turn goes through the director
         if self.pending is not None:
             step, self.pending = self.pending, None
-            if _new_user_text(frame.context, self.consumed_user).strip():
-                self._turn_stop()
+            if _has_new_user(frame.context, self.consumed_user) and _new_user_text(frame.context, self.consumed_user).strip():
+                self._turn_stop(self.conf.first_at)
             self.consumed_user = _user_count(frame.context)
             self.undelivered = None
             await self._send(step, frame.context, direction)
@@ -214,11 +213,12 @@ class InterviewDirector(FrameProcessor):
             await self._late_fragment(frame)
             return
         fragment = _new_user_text(frame.context, self.consumed_user)
+        new_turn = _has_new_user(frame.context, self.consumed_user)
         self.consumed_user = _user_count(frame.context)
         self.answer_ended = self._spoken_end()
-        if fragment.strip():
-            self._turn_stop()  # keeps transcripts and stops paired; timing before the deadline is unchanged
         low, started = self.conf.take()
+        if new_turn and fragment.strip():
+            self._turn_stop(started)  # keeps transcripts and turns paired; timing before the deadline is unchanged
         missed = self.interrupted_question
         if missed is not None and not self.held:
             self.interrupted_question = None
@@ -280,25 +280,34 @@ class InterviewDirector(FrameProcessor):
             return now  # they are speaking again: the stop we saw belongs to an earlier turn
         return self.speech_ended
 
-    def _turn_stop(self) -> float | None:
-        """The stop time of the turn this transcript came from: the oldest stop not yet paired with a transcript.
-        None while that turn is still in progress (its stop arrives later and is then skipped)."""
-        if self.unmatched_stops:
-            return self.unmatched_stops.popleft()
-        if self.user_speaking:
-            self.stops_owed += 1
-            return None
-        return self.speech_ended
+    def _turn_stop(self, transcribed_at: float | None) -> float | None:
+        """The stop time of the voice-activity turn this transcript came from: the latest unmatched turn that started
+        before its first words were transcribed (the oldest one when that time is unknown). None while that turn is
+        still in progress. That turn and any older unmatched ones are consumed."""
+        if not self.turns:
+            return None if self.user_speaking else self.speech_ended
+        idx = 0
+        if transcribed_at is not None:
+            for i, (began, _) in enumerate(self.turns):
+                if began <= transcribed_at:
+                    idx = i
+        stop = self.turns[idx][1]
+        for _ in range(idx + 1):
+            self.turns.popleft()
+        return stop
 
     async def _late_fragment(self, frame: LLMContextFrame):
         """A turn processed after the interviewer stopped accepting answers (deadline or end of call). It is saved if
         it was spoken before the deadline; nothing more is said."""
         fragment = _new_user_text(frame.context, self.consumed_user)
+        new_turn = _has_new_user(frame.context, self.consumed_user)
         self.consumed_user = _user_count(frame.context)
         low, started = self.conf.take()
+        if not new_turn:
+            return  # nothing new was said (a repeated context)
         # The stop of the turn this transcript came from, not simply the latest one: an on-time turn whose transcript
         # arrives after a new turn has started still counts, and a turn still in progress past the deadline doesn't.
-        stop = self._turn_stop() if fragment.strip() else None
+        stop = self._turn_stop(started) if fragment.strip() else None
         spoken = stop if stop is not None else time.time()
         if not fragment.strip() or spoken > self.d.deadline or _asks_for_repeat(fragment):
             return
@@ -415,6 +424,10 @@ def _text(m: dict) -> str:
 
 def _user_count(context: LLMContext) -> int:
     return sum(1 for m in context.messages if isinstance(m, dict) and m.get("role") == "user")
+
+
+def _has_new_user(context: LLMContext, consumed: int) -> bool:
+    return _user_count(context) > consumed
 
 
 def _new_user_text(context: LLMContext, consumed: int) -> str:
