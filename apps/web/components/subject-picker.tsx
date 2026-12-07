@@ -12,7 +12,9 @@ export function SubjectPicker({ type, value, onChange }: { type: string; value: 
   const [text, setText] = useState("");
   const [q, setQ] = useState("");
   useEffect(() => { const t = setTimeout(() => setQ(text.trim()), 250); return () => clearTimeout(t); }, [text]);
-  const opts = useQuery({ queryKey: ["assistant-subjects", type, q], enabled: !!type, queryFn: () => api<Subject[]>(`/ops/assistant/subjects?type=${type}&q=${encodeURIComponent(q)}`), placeholderData: (p) => p });
+  const opts = useQuery({ queryKey: ["assistant-subjects", type, q], enabled: !!type, queryFn: () => api<Subject[]>(`/ops/assistant/subjects?type=${type}&q=${encodeURIComponent(q)}`), 
+    // Keep the previous results while typing, but never show another subject type's items as choices.
+    placeholderData: (p, prev) => (prev?.queryKey[1] === type ? p : undefined) });
   if (!type) return null;
   return (
     <div className="space-y-1.5" data-testid="subject-picker">

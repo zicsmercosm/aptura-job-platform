@@ -24,6 +24,9 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
   const warned = useRef(false);
   const expired = useRef(false);
   useEffect(() => {
+    // A new deadline (ops added time) re-arms the warning and the expiry.
+    warned.current = false;
+    expired.current = false;
     const t = setInterval(() => {
       const m = left();
       setMs(m);
@@ -44,7 +47,10 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
   );
 }
 
-function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["questions"][number]; i: number; editable: boolean; onBusy: (id: string, busy: boolean) => void; onTimeUp: () => void }) {
+type Flush = () => Promise<void>;
+
+function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, deadlineAt }: { s: S; q: S["questions"][number]; i: number; editable: boolean;
+  onBusy: (id: string, busy: boolean) => void; onTimeUp: () => void; registerFlush: (id: string, f: Flush | null) => void; deadlineAt: number | null }) {
   const qc = useQueryClient();
   const a = s.answers[q.id] ?? {};
   const [text, setText] = useState(a.transcript_source === "typed" ? a.text ?? "" : "");
@@ -56,16 +62,30 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
   const fileRef = useRef<HTMLInputElement>(null);
   const set = (v: S) => qc.setQueryData(["interview", s.id], v);
   const timeUp = (e: unknown) => e instanceof ApiError && e.code === "interview_time_up";
+  // Saves for one question are serialised and always send the latest text, so an older save can't land last.
+  const textRef = useRef(text);
+  textRef.current = text;
+  const sending = useRef<Promise<void> | null>(null);
+  const again = useRef(false);
   const saveText = useMutation({
-    mutationFn: (_: { quiet?: boolean } = {}) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text }),
+    mutationFn: (_: { quiet?: boolean } = {}) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current }),
     onSuccess: (v, vars) => { set(v); if (!vars?.quiet) toast.success("Answer saved"); },
     onError: (e) => { if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
   });
+  const save = useCallback((quiet: boolean): Promise<void> => {
+    if (sending.current) { again.current = true; return sending.current; }
+    const run = saveText.mutateAsync({ quiet }).then(() => undefined, () => undefined).finally(() => {
+      sending.current = null;
+      if (again.current) { again.current = false; void save(true); }
+    });
+    sending.current = run;
+    return run;
+  }, [saveText]);
   // Progressive save: a typed answer is saved a moment after typing stops, so a refresh or the deadline loses nothing.
   const saved = a.transcript_source === "typed" ? a.text ?? "" : "";
   useEffect(() => {
     if (!editable || !text.trim() || text === saved) return;
-    const t = setTimeout(() => saveText.mutate({ quiet: true }), 1500);
+    const t = setTimeout(() => void save(true), 1500);
     return () => clearTimeout(t);
   }, [text, editable]); // eslint-disable-line react-hooks/exhaustive-deps
   const formats = s.answer_formats ?? ["text", "audio"];
@@ -75,6 +95,7 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
   });
   const [acquiringMic, setAcquiringMic] = useState(false);  // a pending microphone request counts as busy: no submit meanwhile
   const busy = recording || acquiringMic || saveText.isPending || upload.isPending;
+  const uploadDone = useRef<Promise<unknown> | null>(null);
   useEffect(() => onBusy(q.id, busy), [q.id, busy, onBusy]);
   const releaseMic = () => {
     if (timer.current) clearTimeout(timer.current);
@@ -93,6 +114,21 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const acquiring = useRef(false);
+  const stopped = useRef<(() => void) | null>(null);
+  // At the deadline the page flushes every question: unsaved text is saved and an active recording is stopped and
+  // uploaded, before the server is asked to finalise. Works even if the Stop button is no longer shown.
+  useEffect(() => {
+    registerFlush(q.id, async () => {
+      if (rec.current?.state === "recording") {
+        await new Promise<void>((done) => { stopped.current = done; rec.current?.stop(); });
+        stopped.current = null;
+      }
+      await uploadDone.current;
+      if (formats.includes("text") && textRef.current.trim() && textRef.current !== saved) await save(true);
+      else await sending.current;
+    });
+    return () => registerFlush(q.id, null);
+  });
   async function toggle() {
     if (recording) { rec.current?.stop(); return; }
     if (acquiring.current) return;  // one microphone request at a time
@@ -110,7 +146,9 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
       const r = new MediaRecorder(own, { mimeType: "audio/webm" });
       const chunks: Blob[] = [];
       r.ondataavailable = (e) => chunks.push(e.data);
-      const ownTimer = setTimeout(() => r.state === "recording" && r.stop(), q.max_minutes * 60_000);
+      // Never record past the interview's deadline: stop (and upload) when time runs out, whichever comes first.
+      const cap = Math.min(q.max_minutes * 60_000, deadlineAt ? Math.max(0, deadlineAt - Date.now()) : Infinity);
+      const ownTimer = setTimeout(() => r.state === "recording" && r.stop(), cap);
       r.onstop = () => {
         // Release this recorder's own stream and timer, whatever the refs point at by now.
         clearTimeout(ownTimer);
@@ -118,7 +156,8 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
         if (stream.current === own) stream.current = null;
         if (tearingDown.current) return;
         setRecording(false);
-        upload.mutate(new File(chunks, `answer-${q.id}.webm`, { type: "audio/webm" }));
+        uploadDone.current = upload.mutateAsync(new File(chunks, `answer-${q.id}.webm`, { type: "audio/webm" })).catch(() => undefined);
+        stopped.current?.();
       };
       r.start(); rec.current = r; setRecording(true);
       timer.current = ownTimer;
@@ -150,7 +189,7 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
         <>
           {formats.includes("text") && <Textarea rows={4} aria-label={`Written answer to question ${i + 1}`} placeholder="Type your answer" value={text} onChange={(e) => setText(e.target.value)} />}
           <div className="flex flex-wrap items-center gap-2">
-            {formats.includes("text") && <Button size="sm" disabled={!text.trim()} loading={saveText.isPending && !saveText.variables?.quiet} onClick={() => saveText.mutate({})}>Save written answer</Button>}
+            {formats.includes("text") && <Button size="sm" disabled={!text.trim()} loading={saveText.isPending && !saveText.variables?.quiet} onClick={() => void save(false)}>Save written answer</Button>}
             {formats.includes("audio") && <>
               <Button size="sm" variant="secondary" onClick={toggle} loading={upload.isPending}>{recording ? <><Square className="size-4" /> Stop</> : <><Mic className="size-4" /> Record</>}</Button>
               <Button size="sm" variant="ghost" onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Upload recording</Button>
@@ -167,15 +206,30 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp }: { s: S; q: S["que
 export default function Interview({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const qc = useQueryClient();
-  const q = useQuery({ queryKey: ["interview", id], queryFn: () => api<S>(`/me/interviews/${id}`) });
+  const [polling, setPolling] = useState(false);
+  const q = useQuery({ queryKey: ["interview", id], queryFn: () => api<S>(`/me/interviews/${id}`),
+    refetchInterval: polling ? 5_000 : false });
   const start = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/start`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const onBusy = useCallback((qid: string, b: boolean) => setBusy((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
   const anyBusy = Object.values(busy).some(Boolean);
   const submit = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/submit`), onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); }, onError: (e) => toast.error((e as Error).message) });
   const followup = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/followup`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
-  // At the deadline the server finalises the attempt (saved answers kept, unanswered recorded); re-read it.
+  const flushes = useRef(new Map<string, Flush>());
+  const registerFlush = useCallback((qid: string, f: Flush | null) => { if (f) flushes.current.set(qid, f); else flushes.current.delete(qid); }, []);
+  // After time is up, keep checking until the server has finalised the attempt (an idle page also catches up).
+  const [awaitingFinal, setAwaitingFinal] = useState(false);
+  // A save refused with "time is up": the server has already finalised; just re-read.
   const onTimeUp = useCallback(() => { qc.invalidateQueries({ queryKey: ["interview", id] }); }, [qc, id]);
+  // The countdown reached zero: flush pending text and recordings first (the server accepts them for a short grace
+  // period), then re-read; the server finalises on that read.
+  const onExpire = useCallback(async () => {
+    await Promise.all([...flushes.current.values()].map((f) => f().catch(() => undefined)));
+    setAwaitingFinal(true);
+    qc.invalidateQueries({ queryKey: ["interview", id] });
+  }, [qc, id]);
+  const finalStatus = q.data && q.data.status !== "in_progress";
+  useEffect(() => { setPolling(awaitingFinal && !finalStatus); }, [awaitingFinal, finalStatus]);
   if (q.isLoading) return <PageSkeleton label="Loading interview" rows={2} />;
   if (q.error || !q.data) return <ErrorBox error={q.error} />;
   const s = q.data;
@@ -204,7 +258,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
         </div>
       ) : s.status !== "voided" && (
         <div className="space-y-4">
-          {editable && timed && <Countdown deadline={s.deadline_at!} serverNow={s.server_now!} onExpire={onTimeUp} />}
+          {editable && timed && <Countdown deadline={s.deadline_at!} serverNow={s.server_now!} onExpire={onExpire} />}
           {s.timing?.finalised_by === "deadline" && (
             <Callout tone="info" title="Time ran out">Your saved answers were submitted for review.{s.timing.unanswered?.length ? ` ${s.timing.unanswered.length} question(s) had no answer; that's recorded for the reviewer, not marked automatically.` : ""}</Callout>
           )}
@@ -216,7 +270,8 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
             const done = !!(s.answers[qq.id]?.text || s.answers[qq.id]?.audio_id);
             return <li key={qq.id} className={`flex items-center gap-1 rounded-md px-2 py-1 ${done ? "bg-success-soft text-success" : "bg-surface-3 text-muted"}`}>{done ? <CheckCircle2 className="size-3.5" aria-hidden /> : <Circle className="size-3.5" aria-hidden />}Q{i + 1}<span className="sr-only">{done ? " answered" : " not answered"}</span></li>;
           })}</ol>
-          {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} onBusy={onBusy} onTimeUp={onTimeUp} />)}
+          {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} onBusy={onBusy} onTimeUp={onTimeUp}
+            registerFlush={registerFlush} deadlineAt={timed ? new Date(s.deadline_at!).getTime() - (new Date(s.server_now!).getTime() - Date.now()) : null} />)}
           {editable && s.adaptive && (s.followups_left ?? 0) > 0 && (
             <Button variant="secondary" size="sm" loading={followup.isPending} onClick={() => followup.mutate()}><MessageSquarePlus className="size-4" aria-hidden />Ask me a follow-up question ({s.followups_left} left)</Button>
           )}

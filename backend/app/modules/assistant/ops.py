@@ -44,7 +44,7 @@ OPS_PAGES: dict[str, dict] = {
     "jobs": {"title": "Jobs", "purpose": "Job descriptions, required assessments and interviews, publishing and applicants.",
              "links": [("Jobs", "/ops/jobs")]},
     "interviews": {"title": "Interview library", "purpose": "Versioned interviews, invitations and human decisions.",
-                   "links": [("Interview library", "/ops/interviews/library"), ("Interviews", "/ops/interviews")]},
+                   "links": [("Interview library", "/ops/interview-library"), ("Interviews", "/ops/interviews")]},
 }
 ESCALATION = "For a policy exception or a decision this assistant can't make, raise it with the compliance lead; nothing here changes a policy."
 

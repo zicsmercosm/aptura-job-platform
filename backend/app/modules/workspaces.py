@@ -59,16 +59,18 @@ def _next_action(app, steps: list, interviews: list, readiness, offer) -> dict:
         return {"label": "This application was withdrawn", "link": "/expert/jobs"}
     if app.status == "rejected":
         return {"label": "This application is closed. Browse other opportunities", "link": "/expert/jobs"}
-    for s in steps:
+    open_app = app.status in ("assessing", "under_review", "submitted")
+    # Steps only matter while the application is open; after acceptance an expired step is not a retake request.
+    for s in steps if open_app else []:
         if s.status in ("pending", "expired"):
             return {"label": f"Complete the assessment '{s.name}'", "link": f"/expert/applications/{app.id}#steps"}
-    for i in interviews:
+    for i in interviews if open_app else []:
         if i["status"] in ("pending", "expired", "in_progress"):
             link = f"/expert/interviews/{i['session']['id']}" if i.get("session") and i["status"] == "in_progress" else "/expert/interviews"
             return {"label": f"Complete the interview '{i['name']}'", "link": link}
     if app.status in ("assessing", "under_review", "submitted"):
         return {"label": "Nothing to do: our team is reviewing your application", "link": None}
-    if offer and offer.status == "sent":
+    if offer and offer.status == "sent" and readiness.offer == "sent":  # readiness knows when a sent offer has expired
         return {"label": "Review and accept your offer", "link": "/expert/onboarding"}
     if readiness.blockers:
         return {"label": readiness.blockers[0].message, "link": "/expert/onboarding"}
@@ -173,11 +175,12 @@ def project_workspace(project_id: uuid.UUID, user: User = Depends(require_expert
         {"label": "Platform identity verification", "done": r.identity == "verified", "scope": "platform", "link": "/expert/onboarding"},
         {"label": "Master services agreement", "done": r.msa == "signed", "scope": "platform", "link": "/expert/onboarding"},
         {"label": "Accept the project terms and declarations", "done": bool(m.current_terms and m.current_terms.accepted_at) and not missing,
-         "scope": "project", "link": f"/expert/projects/{project_id}#onboarding"},
+         "scope": "project", "link": f"/expert/projects/{project_id}?tab=onboarding"},
         *[{"label": f"Project test: {s['name']}", "done": s["status"] == "satisfied", "scope": "project", "link": "/expert/projects"} for s in steps],
         *[{"label": f"Interview: {i['name']} (v{i['version']})", "done": i["status"] == "satisfied", "scope": "project",
            "link": "/expert/interviews"} for i in mo.interview_steps],
-        *[{"label": f"Training: {t['title']}", "done": None, "scope": "project", "link": f"#resource-{t['id']}"}
+        *[{"label": f"Training: {t['title']}", "done": None, "scope": "project",
+           "link": f"/expert/projects/{project_id}?tab=resources#resource-{t['id']}"}
           for t in grouped.get("training", [])],
     ]
     records = db.scalars(select(WorkRecord).where(WorkRecord.membership_id == m.id).order_by(WorkRecord.week_start.desc()).limit(12)).all() if team else []

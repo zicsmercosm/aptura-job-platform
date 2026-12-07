@@ -75,7 +75,7 @@ export default function MyInterviews() {
           <ul className="divide-y divide-border rounded-xl border border-border bg-surface text-sm">
             {cat.data.completed.map((c) => (
               <li key={c.session_id} className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
-                <span>{c.name}{c.version ? ` v${c.version}` : ""} <span className="text-muted">· decided {date(c.decided_at)}</span></span>
+                <Link className="hover:text-primary" href={`/expert/interviews/${c.session_id}`}>{c.name}{c.version ? ` v${c.version}` : ""} <span className="text-muted">· decided {date(c.decided_at)}</span></Link>
                 <span className="flex items-center gap-2"><StatusBadge status={c.outcome} />{c.outcome === "passed" && (c.current ? <Badge tone="success">Valid to {date(c.valid_until)}</Badge> : <Badge>Expired</Badge>)}</span>
               </li>
             ))}

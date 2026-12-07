@@ -61,7 +61,7 @@ export function InterviewBuilder({ v, onChange, competencies, disabled }: { v: V
           </div>
         ))}
         <Field label="Overall reviewer guidance" htmlFor="iv-guid" hint="Reviewers only."><Textarea id="iv-guid" rows={2} value={v.reviewer_guidance} onChange={(e) => set({ reviewer_guidance: e.target.value })} /></Field>
-        <Field label="Practice questions" htmlFor="iv-ex" hint="Used for adaptive follow-up fallbacks; never a real question. Press Enter after each.">
+        <Field label="Approved follow-up questions" htmlFor="iv-ex" hint="Candidates may be asked these as adaptive follow-ups (and they set the difficulty for AI follow-ups). Press Enter after each.">
           <TagInput id="iv-ex" value={v.example_questions} onChange={(example_questions) => set({ example_questions })} placeholder="e.g. How would you test this?" />
         </Field>
       </section>

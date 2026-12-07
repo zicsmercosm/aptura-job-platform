@@ -26,11 +26,13 @@ export function JobDescription({ job, compact }: { job: Pick<Job, "description" 
   const block = (title: string, body: React.ReactNode) => body ? <section className="space-y-1.5"><h3 className="text-sm font-semibold">{title}</h3>{body}</section> : null;
   return (
     <Card className="space-y-5" data-testid="job-description">
-      {d!.overview && <p className="whitespace-pre-line text-sm leading-relaxed">{d!.overview}</p>}
+      {/* Per section: legacy free text fills any structured section that is still empty. */}
+      {(d!.overview || job.description) && <p className="whitespace-pre-line text-sm leading-relaxed">{d!.overview || job.description}</p>}
       {block("Project context", d!.project_context ? <p className="whitespace-pre-line text-sm leading-relaxed text-muted">{d!.project_context}</p> : null)}
       {block("What you'll do", d!.responsibilities?.length ? <List items={d!.responsibilities} /> : null)}
       <div className="grid gap-5 sm:grid-cols-2">
-        {block("You must have", d!.mandatory_qualifications?.length ? <List items={d!.mandatory_qualifications} /> : null)}
+        {block("You must have", d!.mandatory_qualifications?.length ? <List items={d!.mandatory_qualifications} />
+          : job.requirements.length ? <List items={job.requirements} /> : null)}
         {block("Nice to have", d!.preferred_qualifications?.length ? <List items={d!.preferred_qualifications} /> : null)}
       </div>
       {!compact && (job.interview_steps?.length ?? 0) > 0 && block("Required interviews", (

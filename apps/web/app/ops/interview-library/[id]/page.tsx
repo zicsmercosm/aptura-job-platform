@@ -96,6 +96,7 @@ export default function InterviewDefinitionPage({ params }: { params: Promise<{ 
     onSuccess: (n) => { toast.success(`Version ${n.version} published`); refresh(); qc.invalidateQueries({ queryKey: ["interview-library"] }); },
   });
   const newDraft = useMutation({ mutationFn: () => post<InterviewVersion>(`/ops/interview-library/${id}/drafts`), onSuccess: (n) => { setSelected(n.id); refresh(); } });
+  if (q.error) return <ErrorBox error={q.error} />;
   if (q.isLoading || !meta) return <PageSkeleton label="Loading interview" rows={3} />;
   if (!d || !v || !body) return <ErrorBox error={q.error ?? new Error("Interview not found")} />;
   const isDraft = v.status === "draft";

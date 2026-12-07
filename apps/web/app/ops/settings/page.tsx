@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { FadeIn, setMotionPreference } from "@/components/motion";
 import { Badge, Button, Card, ErrorBox, Field, Input, PageHeader, PageSkeleton, SectionHeader, Select } from "@/components/ui";
 import { api, post, put } from "@/lib/api";
-import { dateTime } from "@/lib/format";
+import { dateTime, setDisplayTimeZone } from "@/lib/format";
 
 type Account = { id: string; email: string; full_name: string; roles: string[]; timezone: string | null; theme: "system" | "light" | "dark";
   reduced_motion: "system" | "reduce" | "full"; notifications: { muted: string[]; kinds: string[] }; password_changed_at: string | null; role_note: string };
@@ -25,16 +25,24 @@ export default function Settings() {
   const { setTheme } = useTheme();
   const q = useQuery({ queryKey: ["account"], queryFn: () => api<Account>("/auth/account") });
   const [a, setA] = useState<Account | null>(null);
-  useEffect(() => { if (q.data && !a) setA(q.data); }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (q.data && !a) {
+      setA(q.data);
+      setTheme(q.data.theme);
+      setMotionPreference(q.data.reduced_motion);
+      setDisplayTimeZone(q.data.timezone);
+    }
+  }, [q.data]); // eslint-disable-line react-hooks/exhaustive-deps
   const save = useMutation({
     mutationFn: () => put<Account>("/auth/account", { full_name: a!.full_name, timezone: a!.timezone || null, theme: a!.theme, reduced_motion: a!.reduced_motion, notifications: { muted: a!.notifications.muted } }),
-    onSuccess: (n) => { setA(n); qc.setQueryData(["account"], n); qc.invalidateQueries({ queryKey: ["me"] }); setTheme(n.theme); setMotionPreference(n.reduced_motion); toast.success("Settings saved"); },
+    onSuccess: (n) => { setA(n); qc.setQueryData(["account"], n); qc.invalidateQueries({ queryKey: ["me"] }); setTheme(n.theme); setMotionPreference(n.reduced_motion); setDisplayTimeZone(n.timezone); toast.success("Settings saved"); },
   });
   const [pw, setPw] = useState({ current_password: "", new_password: "", confirm: "" });
   const changePw = useMutation({
     mutationFn: () => post<{ other_sessions_signed_out: number }>("/auth/password", { current_password: pw.current_password, new_password: pw.new_password }),
     onSuccess: (r) => { setPw({ current_password: "", new_password: "", confirm: "" }); toast.success("Password changed", { description: `${r.other_sessions_signed_out} other session(s) signed out.` }); q.refetch(); },
   });
+  if (q.error && !a) return <div className="space-y-3"><ErrorBox error={q.error} /><Button variant="secondary" onClick={() => q.refetch()}>Try again</Button></div>;
   if (q.isLoading || !a) return <PageSkeleton label="Loading settings" rows={3} />;
   const muted = new Set(a.notifications.muted);
   return (

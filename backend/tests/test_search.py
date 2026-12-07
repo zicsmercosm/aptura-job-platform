@@ -38,3 +38,21 @@ def test_synonyms_typos_ranking_and_visibility(ops):
     guest_terms = make_expert("g@test.dev").ok("GET", f"{API}/jobs/search-terms", params={"q": "litigatoin"})
     assert guest_terms["corrections"].get("litigatoin") in (None, "litigation")  # vocabulary word, not the hidden job's text
     assert titles(e, "zzzz-nothing") == []
+
+
+def test_search_terms_hide_invisible_jobs_and_cover_every_field(ops):
+    """Anonymous search-terms never correct towards words that only an invite-only job contains; visible text
+    (including descriptions) still corrects; dotted names and non-Latin scripts are searchable."""
+    from tests.conftest import Api
+
+    _job(ops, "Zephyrology review panel", visibility="invite_only")
+    _job(ops, "Node specialists", skills=["node.js"], description="Quixotically thorough reviews")
+    _job(ops, "Chinese reviewers", summary="翻译 质量 审核")
+    guest = Api()
+    hidden = guest.ok("GET", f"{API}/jobs/search-terms", params={"q": "zephyrolgy"})
+    assert hidden["corrections"] == {}  # not in the vocabulary, only in the hidden job
+    visible = guest.ok("GET", f"{API}/jobs/search-terms", params={"q": "quixoticaly"})
+    assert visible["corrections"] == {"quixoticaly": "quixotically"}  # description words are in the corpus
+    e = make_expert("search-e@test.dev")
+    assert titles(e, "node.js") == ["Node specialists"]
+    assert titles(e, "翻译") == ["Chinese reviewers"]

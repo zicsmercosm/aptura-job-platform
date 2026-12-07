@@ -78,3 +78,12 @@ export function answerText(f: FormField, v: Answer | undefined): string {
   if (f.type === "multi_select" && Array.isArray(v)) return v.map((x) => f.options?.find((o) => o.id === x)?.text ?? x).join(", ");
   return String(v);
 }
+
+/** Read-only answer: like answerText, but a file answer links to the selected upload. */
+export function AnswerValue({ f, v, files }: { f: FormField; v: Answer | undefined; files?: ProposalFile[] }) {
+  if (f.type === "file" && typeof v === "string") {
+    const file = (files ?? []).find((x) => x.id === v);
+    if (file) return <a className="inline-flex items-center gap-1.5 text-primary hover:underline" href={file.download}><Paperclip className="size-4" aria-hidden />{file.filename} ({Math.ceil(file.size_bytes / 1024)} KB)</a>;
+  }
+  return <>{answerText(f, v)}</>;
+}

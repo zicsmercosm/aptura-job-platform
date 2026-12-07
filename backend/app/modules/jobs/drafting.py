@@ -34,7 +34,7 @@ class JdDraft(BaseModel):
     mandatory_qualifications: Clip(list[Clip(str, 300)], 8) = []
     preferred_qualifications: Clip(list[Clip(str, 300)], 8) = []
     commitment: Clip(str, 300) = ""
-    process: Clip(list[Clip(str, 300)], 8) = []
+    process: Clip(list[Clip(str, 300)], 20) = []
 
 
 def _facts(job_in: dict, steps: list[str], interviews: list[str]) -> dict:
@@ -44,6 +44,12 @@ def _facts(job_in: dict, steps: list[str], interviews: list[str]) -> dict:
         "REQUIRED_STEPS": steps + [f"Interview: {n}" for n in interviews]}
 
 
+def _commitment(hours) -> str:
+    if hours in (None, ""):
+        return ""
+    return f"About {hours} hours a week" if isinstance(hours, int | float) or str(hours).isdigit() else str(hours)
+
+
 def _fixture(facts: dict) -> JdDraft:
     title = facts.get("title", "This role")
     skills = facts.get("skills") or []
@@ -51,7 +57,7 @@ def _fixture(facts: dict) -> JdDraft:
         overview=(facts.get("summary") or f"{title}.").strip(),
         responsibilities=[f"Apply your {s} expertise to evaluate and improve AI outputs" for s in skills[:3]],
         mandatory_qualifications=[f"Demonstrable experience with {s}" for s in skills[:3]],
-        commitment=f"About {facts['weekly_hours']} hours a week" if facts.get("weekly_hours") else "",
+        commitment=_commitment(facts.get("weekly_hours")),
         process=["Apply with your profile", *facts["REQUIRED_STEPS"], "Ops review", "Identity verification and MSA (once per platform)"])
 
 

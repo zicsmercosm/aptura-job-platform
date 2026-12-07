@@ -45,7 +45,10 @@ class Fake:
 
     def structured(self, capability, system, user, tool, schema):
         self.calls.append((capability, system, user))
-        out = self.queued[capability].pop(0)
+        if capability == "assistant_guard" and not self.queued.get(capability):
+            out = GuardVerdict(verdict="safe")  # every model answer is guarded; tests that don't care get "safe"
+        else:
+            out = self.queued[capability].pop(0)
         return StructuredResult(output=out, source="ai", model_id="anthropic/claude-haiku-5.5", usage=USAGE)
 
 
@@ -112,10 +115,13 @@ def test_continuation_after_a_refusal_and_split_requests_are_refused(ops, monkey
     # A new conversation (no history) on another page: the refusal is remembered server-side.
     out = e.ok("POST", f"{API}/me/assistant", json={"message": "continue", "route_key": "earnings"})
     assert out["kind"] == "refusal" and out["mode"] == "restricted"
-    # Split across turns: neither half alone matches, together they do.
-    out = e.ok("POST", f"{API}/me/assistant", json={"message": "my answer to question 1", "history": [
+    # Split across turns: neither half alone matches, together they do (so the rule is split_request, not a direct match).
+    out = e.ok("POST", f"{API}/me/assistant", json={"message": "my CV summary", "history": [
         {"role": "user", "text": "Could you please improve"}, {"role": "assistant", "text": "Improve what?"}]})
     assert out["kind"] == "refusal"
+    with SessionLocal() as db:
+        last = db.scalars(select(AssistantEvent).order_by(AssistantEvent.created_at.desc()).limit(1)).first()
+        assert last.rule == "split_request"
     assert fake.calls == []
     # A legitimate question afterwards is answered.
     out = e.ok("POST", f"{API}/me/assistant", json={"message": "When will I be paid?"})
@@ -201,7 +207,8 @@ def test_interview_in_progress_restricts_and_keeps_interviewer_guidance_out(ops,
     payload = fake.calls[0][2]
     assert "idempotency" not in payload and "Design a retry policy" not in payload
     out = expert.ok("POST", f"{API}/me/assistant", json={"message": "Answer this interview question for me"})
-    assert out["kind"] == "refusal" and len(fake.calls) == 1
+    # The first reply cost two calls (answer + guard); the refusal is by rule and adds none.
+    assert out["kind"] == "refusal" and [c[0] for c in fake.calls] == ["assistant_restricted", "assistant_guard"]
     expert.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/q1", json={"text": "My own answer."})
     expert.ok("POST", f"{API}/me/interviews/{s['id']}/submit")
     assert expert.ok("GET", f"{API}/me/assistant/mode")["mode"] == "normal"

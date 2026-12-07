@@ -5,14 +5,31 @@ export function money(min: string | null, max: string | null, currency: string, 
   return "Rate on request";
 }
 
+const TZ_KEY = "aptura-tz";
+
+/** The account's saved time zone for displayed times (Settings), or undefined for the browser's own. Operational-week
+ * calculations don't use this: they stay on Europe/London on the server. */
+export function displayTimeZone(): string | undefined {
+  if (typeof window === "undefined") return undefined;
+  try { return window.localStorage.getItem(TZ_KEY) || undefined; } catch { return undefined; }
+}
+
+export function setDisplayTimeZone(tz: string | null | undefined) {
+  try { if (tz) window.localStorage.setItem(TZ_KEY, tz); else window.localStorage.removeItem(TZ_KEY); } catch { /* storage blocked */ }
+}
+
+const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
 export function date(iso: string | null | undefined) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  // A calendar date ("2026-12-07") is the same day everywhere: format it without a time-zone shift.
+  if (DATE_ONLY.test(iso)) return new Date(`${iso}T00:00:00Z`).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
+  return new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric", timeZone: displayTimeZone() });
 }
 
 export function dateTime(iso: string | null | undefined) {
   if (!iso) return "—";
-  return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: displayTimeZone() });
 }
 
 export function label(s: string) {

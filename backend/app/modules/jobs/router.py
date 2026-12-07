@@ -1,7 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -30,7 +30,7 @@ def public_jobs(q: str | None = None, job_type: str | None = None, user: User | 
 
 
 @router.get("/jobs/search-terms")
-def search_terms(q: str, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
+def search_terms(q: str, job_type: str | None = None, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
     """What a search was expanded to (synonyms, typo corrections), so the UI can say 'showing results for …'.
     Computed over jobs this viewer can see only."""
     from sqlalchemy import select as sel
@@ -40,6 +40,8 @@ def search_terms(q: str, user: User | None = Depends(optional_user), db: Session
     from app.modules.sourcing.access import visible_clause
 
     base = sel(Job).where(Job.status == "published", visible_clause(_expert_id(db, user)))
+    if job_type:
+        base = base.where(Job.job_type == job_type)  # same filter as the results, so corrections match them
     return expand(db, q[:200], base)
 
 
@@ -87,7 +89,7 @@ class DraftIn(BaseModel):
     title: str = Field("", max_length=200)
     summary: str = Field("", max_length=400)
     description: str = Field("", max_length=4000)
-    requirements: str = Field("", max_length=4000)
+    requirements: list[str] | str = Field(default_factory=list)  # the editor sends a list; older callers a string
     skills: list[str] = Field(default_factory=list, max_length=30)
     domain: str | None = Field(None, max_length=120)
     pay_min: float | None = None
@@ -95,9 +97,23 @@ class DraftIn(BaseModel):
     pay_unit: str = "hour"
     currency: str = "GBP"
     location: str | None = Field(None, max_length=200)
-    weekly_hours: int | None = None
+    weekly_hours: int | str | None = None  # passed to the draft as a fact, unchanged (the form may hold "10–20 h/week")
     assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
-    interview_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    interview_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+
+    @field_validator("requirements")
+    @classmethod
+    def _reqs(cls, v):
+        items = [v] if isinstance(v, str) else v
+        items = [str(x).strip()[:500] for x in items if str(x).strip()][:30]
+        if sum(len(x) for x in items) > 4000:
+            raise ValueError("Requirements are too long")
+        return items
+
+    @field_validator("weekly_hours")
+    @classmethod
+    def _hours(cls, v):
+        return v[:60] if isinstance(v, str) else v
 
 
 @router.post("/ops/jobs/draft-description")

@@ -6,6 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core import clock
 from app.core.db import get_db
 from app.core.errors import not_found
 from app.core.security import current_user, require_expert, require_ops
@@ -97,9 +98,14 @@ def invite(body: InviteIn, user: User = Depends(require_ops), db: Session = Depe
 
 @router.get("/ops/interviews")
 def list_interviews(status: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    for s in db.scalars(select(InterviewSession).where(InterviewSession.status == "in_progress",
-                                                       InterviewSession.deadline_at.is_not(None))).all():
-        service.finalise_if_expired(db, s)
+    from app.core.db import get_locked
+
+    expired = db.scalars(select(InterviewSession.id).where(InterviewSession.status == "in_progress",
+                                                           InterviewSession.deadline_at < clock.now())).all()
+    for sid in expired:
+        s = get_locked(db, InterviewSession, sid)  # re-read under lock: a void or submit may have committed meanwhile
+        if s is not None:
+            service.finalise_if_expired(db, s)  # only acts on a session still in progress and past its deadline
     db.commit()
     stmt = select(InterviewSession).order_by(InterviewSession.created_at.desc()).limit(200)
     if status:

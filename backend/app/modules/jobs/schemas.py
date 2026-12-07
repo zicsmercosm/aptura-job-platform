@@ -18,7 +18,8 @@ class JobDetails(BaseModel):
     commitment: str = Field("", max_length=400)
     compensation_note: str = Field("", max_length=600)
     payment_schedule: str = Field("", max_length=400)
-    process: list[str] = Field(default_factory=list, max_length=10)  # recruitment and onboarding steps, in order
+    # Recruitment and onboarding steps, in order: up to 10 assessments, 5 interviews and the fixed platform steps.
+    process: list[str] = Field(default_factory=list, max_length=20)
     # Set when any text came from the AI draft. Publishing then needs a person to tick "reviewed" (and an edit after
     # review keeps it ticked only if ops re-tick it: the editor clears it whenever AI text is applied again).
     ai_assisted: bool = False

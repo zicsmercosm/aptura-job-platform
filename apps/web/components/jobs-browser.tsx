@@ -20,7 +20,8 @@ export function JobsBrowser({ hrefFor }: { hrefFor: (j: Job) => string }) {
     queryFn: () => api<Job[]>(`/jobs?${new URLSearchParams({ ...(q && { q }), ...(type && { job_type: type }) })}`),
     placeholderData: (prev) => prev,
   });
-  const terms = useQuery({ queryKey: ["job-search-terms", q], enabled: q.length >= 2, queryFn: () => api<Terms>(`/jobs/search-terms?q=${encodeURIComponent(q)}`) });
+  const terms = useQuery({ queryKey: ["job-search-terms", q, type], enabled: q.length >= 2,
+    queryFn: () => api<Terms>(`/jobs/search-terms?${new URLSearchParams({ q, ...(type && { job_type: type }) })}`) });
   const fixes = Object.entries(terms.data?.corrections ?? {});
   const extra = (terms.data?.groups ?? []).flat().filter((t) => !(terms.data?.tokens ?? []).includes(t) && !Object.values(terms.data?.corrections ?? {}).includes(t));
   return (

@@ -147,7 +147,7 @@ function Hub({ id }: { id: string }) {
           <div className="space-y-3">
             {w.qualifications.assessments.length === 0 && w.qualifications.interviews.length === 0 && <Empty title="No project tests">This project has no tests or interviews.</Empty>}
             {w.qualifications.assessments.map((s) => <StepRow key={s.requirement_id} step={s} canStart={w.membership.status === "requirements_pending" || s.status === "expired"} />)}
-            {w.qualifications.interviews.map((r) => <InterviewRequirementRow key={r.requirement_id} req={r} canStart={w.membership.status === "requirements_pending"} />)}
+            {w.qualifications.interviews.map((r) => <InterviewRequirementRow key={r.requirement_id} req={r} canStart={w.membership.status === "requirements_pending" || (w.membership.status === "ready" && r.status === "expired")} />)}
           </div>
         )}
         {tab === "earnings" && w.earnings.available && (

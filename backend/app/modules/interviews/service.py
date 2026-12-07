@@ -147,7 +147,7 @@ def _mine(db: Session, expert: ExpertProfile, session_id: uuid.UUID, lock: bool 
     return s
 
 
-GRACE_SECONDS = 5  # an answer already in flight at the deadline is still accepted
+GRACE_SECONDS = 15  # answers and recordings flushed by the page at the deadline are still accepted
 
 
 def finalise_if_expired(db: Session, s: InterviewSession) -> bool:
@@ -170,7 +170,8 @@ def finalise_if_expired(db: Session, s: InterviewSession) -> bool:
 def _open(s: InterviewSession) -> None:
     if s.status not in ("invited", "in_progress"):
         raise conflict("interview_closed", "This interview has already been submitted")
-    if s.status == "invited" and s.due_at and clock.now() > s.due_at:
+    if s.due_at and clock.now() > s.due_at and (s.status == "invited" or s.deadline_at is None):
+        # Untimed sessions must be completed by the invitation's due date; timed ones are governed by deadline_at.
         raise conflict("interview_overdue", "The deadline for this interview has passed; contact Support for an extension")
     if s.deadline_at and clock.now() > s.deadline_at + timedelta(seconds=GRACE_SECONDS):
         raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
@@ -214,6 +215,8 @@ def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: st
     _open(s)
     if s.status == "invited":
         raise conflict("not_started", "Start the interview first")
+    if "text" not in _formats(db, s):
+        raise DomainError("text_not_allowed", "This interview takes recorded answers only", 422)
     _question(s, qid)
     prev = s.answers.get(qid, {})
     s.answers = {**s.answers, qid: {**prev, "text": text.strip()[:6000], "transcript_source": "typed"}}
@@ -227,6 +230,8 @@ def save_audio(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: s
         db.commit()
         raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
     _open(s)
+    if s.status == "invited":
+        raise conflict("not_started", "Start the interview first")
     if "audio" not in _formats(db, s):
         raise DomainError("audio_not_allowed", "This interview takes written answers only", 422)
     _question(s, qid)

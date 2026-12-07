@@ -5,7 +5,7 @@ import { toast } from "sonner";
 import { AlertTriangle, Check, CheckCircle2, CloudOff, Loader2 } from "lucide-react";
 import { AnimatedProgress, SwapPanel } from "@/components/motion";
 import { ProposalGuidance } from "@/components/proposal-guidance";
-import { answerText, ProposalField } from "@/components/proposal-fields";
+import { AnswerValue, ProposalField } from "@/components/proposal-fields";
 import { Button, Callout, Card, DeclarationChecklist, type Declaration, ErrorBox, PageHeader, PageSkeleton, StatusBadge } from "@/components/ui";
 import { cn } from "@/lib/cn";
 import { ApiError, api, findingsFor, post } from "@/lib/api";
@@ -70,7 +70,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
           {sections.map((s) => (
             <div key={s.id}>
               <h3 className="font-medium">{s.title}</h3>
-              <dl className="mt-1 space-y-1 text-sm">{s.fields.map((f) => <div key={f.id}><dt className="text-muted">{f.label}</dt><dd className="whitespace-pre-wrap">{answerText(f, p.answers[f.id])}</dd></div>)}</dl>
+              <dl className="mt-1 space-y-1 text-sm">{s.fields.map((f) => <div key={f.id}><dt className="text-muted">{f.label}</dt><dd className="whitespace-pre-wrap"><AnswerValue f={f} v={p.answers[f.id]} files={p.files} /></dd></div>)}</dl>
             </div>
           ))}
           {p.status === "submitted" && <Button variant="secondary" size="sm" loading={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw</Button>}
@@ -137,7 +137,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
           {sections.map((s) => (
             <div key={s.id} className="border-b border-border pb-4 last:border-0">
               <h3 className="font-medium">{s.title}</h3>
-              <dl className="mt-2 space-y-2 text-sm">{s.fields.map((f) => <div key={f.id}><dt className="text-xs text-muted">{f.label}{f.required && " *"}</dt><dd className={cn("whitespace-pre-wrap", f.required && !filled(answers[f.id]) && "font-medium text-danger")}>{f.required && !filled(answers[f.id]) ? "Missing" : answerText(f, answers[f.id])}</dd></div>)}</dl>
+              <dl className="mt-2 space-y-2 text-sm">{s.fields.map((f) => <div key={f.id}><dt className="text-xs text-muted">{f.label}{f.required && " *"}</dt><dd className={cn("whitespace-pre-wrap", f.required && !filled(answers[f.id]) && "font-medium text-danger")}>{f.required && !filled(answers[f.id]) ? "Missing" : <AnswerValue f={f} v={answers[f.id]} files={p.files} />}</dd></div>)}</dl>
             </div>
           ))}
           <DeclarationChecklist items={p.required_declarations} checked={declared} onChange={setDeclared} />
@@ -156,7 +156,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
           <Button variant="ghost" size="sm" loading={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw draft</Button>
           {step > 0 && <Button variant="secondary" onClick={() => setStep(step - 1)}>Back</Button>}
           {!review ? <Button onClick={() => setStep(step + 1)}>{step === sections.length - 1 ? "Review" : "Next"}</Button>
-            : <Button loading={submit.isPending} disabled={declared.length < p.required_declarations.length || !!p.form.deadline_passed} onClick={() => submit.mutate()}>Confirm and submit</Button>}
+            : <Button loading={submit.isPending} disabled={declared.length < p.required_declarations.length || !!p.form.deadline_passed || uploadFile.isPending} onClick={() => submit.mutate()}>Confirm and submit</Button>}
         </div>
       </div>
     </>

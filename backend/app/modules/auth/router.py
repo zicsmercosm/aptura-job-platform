@@ -2,12 +2,12 @@ import uuid
 from typing import Literal
 
 from fastapi import APIRouter, Depends, Request, Response
-from pydantic import BaseModel, EmailStr, Field
+from pydantic import BaseModel, field_validator, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.db import get_db
+from app.core.db import get_db, get_locked
 from app.core.errors import DomainError
 from app.core.security import (
     SESSION_COOKIE,
@@ -109,7 +109,9 @@ def register(body: RegisterIn, response: Response, db: Session = Depends(get_db)
 
 @router.post("/login", response_model=MeOut)
 def login(body: LoginIn, response: Response, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.email == normalise_email(body.email)))
+    uid = db.scalar(select(User.id).where(User.email == normalise_email(body.email)))
+    # Locked so a password change can't commit between checking the old hash and creating the session.
+    user = get_locked(db, User, uid) if uid else None
     if user is None or not verify_password(user.password_hash, body.password):
         raise DomainError("invalid_credentials", "Email or password is incorrect", 401)
     token = create_session(db, user)
@@ -151,6 +153,14 @@ class AccountIn(BaseModel):
     full_name: str = Field(min_length=2, max_length=200)
     timezone: str | None = Field(None, max_length=64)
     theme: Literal["system", "light", "dark"] = "system"
+
+    @field_validator("full_name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        v = v.strip()
+        if len(v) < 2:
+            raise ValueError("Enter your name (at least 2 characters)")
+        return v
     reduced_motion: Literal["system", "reduce", "full"] = "system"
     notifications: NotificationPrefs = Field(default_factory=NotificationPrefs)
 
@@ -199,6 +209,7 @@ def change_password(body: PasswordIn, request: Request, user: User = Depends(cur
     from app.core.security import SESSION_COOKIE, _token_hash
     from app.modules.auth.models import AuthSession
 
+    user = get_locked(db, User, user.id)  # serialised with login: no old-password session can slip in after this
     if not verify_password(user.password_hash, body.current_password):
         raise DomainError("invalid_credentials", "Your current password is incorrect", 401)
     if body.new_password == body.current_password:

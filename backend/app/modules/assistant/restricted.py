@@ -325,6 +325,7 @@ def rules_answer(message: str, sources: list[dict], examples_allowed: bool) -> R
     work = [s for s in sources if s["id"].startswith("work:")]
     lines: list[str] = []
     cited: list[str] = []
+    handoff: tuple[bool, str | None] = (False, None)
 
     def use(s, line):
         if line:
@@ -387,6 +388,8 @@ def rules_answer(message: str, sources: list[dict], examples_allowed: bool) -> R
         if fa.cited_source_ids:
             lines.append(fa.answer)
             cited += fa.cited_source_ids
+        if fa.needs_human:
+            handoff = (True, fa.handoff_category)
     elif intent == "technical":
         tech = next((s for s in sources if s["id"] == "help:technical"), None)
         if tech:
@@ -399,7 +402,8 @@ def rules_answer(message: str, sources: list[dict], examples_allowed: bool) -> R
     if len(text) > 1500:
         text = text[:1490].rsplit(" ", 1)[0] + " …"
     return RestrictedAnswer(classification=intent if intent != "approved_example" else "approved_example",
-                            answer=text, cited_source_ids=list(dict.fromkeys(cited)))
+                            answer=text, cited_source_ids=list(dict.fromkeys(cited)),
+                            needs_human=handoff[0], handoff_category=handoff[1] if handoff[0] else None)
 
 
 # --- Orchestration ---------------------------------------------------------------------------------------------------
@@ -411,7 +415,7 @@ def _recent_refusal(db: Session, user_id: uuid.UUID) -> bool:
     last = db.scalar(select(AssistantEvent).where(AssistantEvent.user_id == user_id, AssistantEvent.audience == "expert",
                                                   AssistantEvent.created_at >= since)
                      .order_by(AssistantEvent.created_at.desc()).limit(1))
-    return last is not None and last.outcome == "refused"
+    return last is not None and last.outcome in ("refused", "validation_failed")
 
 
 def request_rule(db: Session, expert: ExpertProfile, message: str, history: list[dict], task_texts: list[str]) -> str | None:
@@ -479,18 +483,19 @@ def answer(db: Session, expert: ExpertProfile, st: dict, message: str, route_key
         return out, sources, meta
     out = res.output
     meta.update(provider="ai", model=res.model_id)
-    if out.classification == "refusal":
-        meta["outcome"] = "refused"
-        return out, sources, meta
+    # Deterministic checks run on every model reply, refusals included: a "refusal" could still quote hidden material.
     findings = cp.restricted_output_findings(out.answer, out.classification, examples_allowed=st["examples_allowed"],
                                              hidden_texts=hidden, task_texts=tasks)
     if findings:
         meta.update(rule=findings[0], outcome="validation_failed")
         return _refusal(st, "model_output_rejected"), sources, meta
-    if out.classification == "generic_example" or len(re.findall(r"\w+", out.answer)) > 90:
-        verdict = _guard(db, expert, message, out.answer, sources)
-        if verdict != "safe":
-            meta.update(rule=f"guard_{verdict}", outcome="validation_failed")
-            return _refusal(st, "guard_rejected"), sources, meta
+    if out.classification == "refusal":
+        meta["outcome"] = "refused"
+        return out, sources, meta
+    # Every other reply goes through the separate guard; it fails closed.
+    verdict = _guard(db, expert, message, out.answer, sources)
+    if verdict != "safe":
+        meta.update(rule=f"guard_{verdict}", outcome="validation_failed")
+        return _refusal(st, "guard_rejected"), sources, meta
     meta["outcome"] = "handoff" if out.needs_human else "answered"
     return out, sources, meta

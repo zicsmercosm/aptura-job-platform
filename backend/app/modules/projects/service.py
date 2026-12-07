@@ -59,8 +59,8 @@ def _apply(db: Session, p: Project, body: ProjectIn) -> None:
     replace_links(db, p, "assessments", "assessment_version_id", list(dict.fromkeys(body.assessment_version_ids)),
                   lambda v: ProjectAssessment(assessment_version_id=v))
     if body.interview_version_ids is not None:
-        # New invitations need these; existing memberships keep the requirements they were invited with (only the
-        # audited interview transition adds one).
+        # Before anyone is invited the list can be edited freely; afterwards only the audited interview transition
+        # changes it (checked in update_project).
         from app.modules.interviews.library import set_project_interviews
 
         set_project_interviews(db, p, body.interview_version_ids)
@@ -77,6 +77,11 @@ def create_project(db: Session, body: ProjectIn, actor: User) -> Project:
 
 
 def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Project:
+    old = [i.interview_version_id for i in p.interviews]
+    has_members = db.scalar(select(func.count()).where(ProjectMembership.project_id == p.id))
+    if has_members and body.interview_version_ids is not None and list(dict.fromkeys(body.interview_version_ids)) != old:
+        raise DomainError("use_interview_transition", "This project has invitations, so its interviews change only through "
+                          "the interview library's 'Use on jobs and projects' step, with a reason.", 409)
     _apply(db, p, body)
     enqueue(db, "project.changed", {"project_id": str(p.id)}, f"project:{p.id}:{clock.now().timestamp()}")
     audit.record(db, actor_id=actor.id, entity_type="project", entity_id=p.id, action="project_updated")

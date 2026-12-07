@@ -11,7 +11,8 @@ help with instructions and navigation during assessments, interviews and proposa
 ## Decision
 
 - The backend decides the mode from database state (`/me/assistant/mode`); the browser only displays it. Restricted mode
-  applies while an assessment attempt or timed interview is in progress or a proposal draft is open.
+  applies while an assessment attempt or interview is in progress, or while a proposal draft is open whose effective
+  policy sets `ai_written_briefs_prohibited` (otherwise a proposal draft alone leaves the expert in normal mode).
 - Rules run first: write/improve/solve requests, split requests, pasted task text, continuations after a refusal and
   requests for restricted information are refused in `compliance/policy.py` without a model call.
 - The model (`assistant_restricted`, versioned prompt, strict schema) gets an isolated context: candidate instructions,

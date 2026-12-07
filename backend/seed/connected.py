@@ -147,16 +147,25 @@ def connected_demo(ops) -> None:
         if j and not j.get("details"):
             ops.put(f"/ops/jobs/{j['id']}", _job_body(j, details=details | {"ai_assisted": False, "human_reviewed": True}))
 
-    lib = {d["name"] for d in ops.get("/ops/interview-library")}
+    # Resumable: an existing definition is reused, and its draft is published if an earlier run stopped half-way.
+    lib = {d["name"]: d for d in ops.get("/ops/interview-library")}
     versions = {}
     for body in (PY_INTERVIEW, CLINICAL_INTERVIEW):
-        if body["name"] in lib:
+        d = lib.get(body["name"]) or ops.post("/ops/interview-library", body)
+        published = [v for v in d["versions"] if v["status"] == "published"]
+        if published:
+            versions[body["name"]] = max(published, key=lambda v: v["version"])["id"]
             continue
-        d = ops.post("/ops/interview-library", body)
-        versions[body["name"]] = ops.post(f"/ops/interview-versions/{d['versions'][0]['id']}/publish", {})["id"]
+        draft = max((v for v in d["versions"] if v["status"] == "draft"), key=lambda v: v["version"], default=None)
+        if draft:
+            versions[body["name"]] = ops.post(f"/ops/interview-versions/{draft['id']}/publish", {})["id"]
     ext = jobs.get("Senior reviewers: Atlas extension")
-    if ext and versions.get(PY_INTERVIEW["name"]):
-        ops.put(f"/ops/jobs/{ext['id']}", _job_body(ext, interview_version_ids=[versions[PY_INTERVIEW["name"]]]))
+    py_version = versions.get(PY_INTERVIEW["name"])
+    if ext and py_version and py_version not in {s["version_id"] for s in ext.get("interview_steps", [])}:
+        # The library transition adds the interview and keeps the job's other interview requirements; it is also the
+        # only allowed route once people have applied.
+        ops.post(f"/ops/interview-versions/{py_version}/transition",
+                 {"job_ids": [ext["id"]], "reason": "Demo data: Atlas extension reviewers take the Python interview."})
 
     projects = {p["name"]: p for p in ops.get("/ops/projects")}
     atlas = projects.get("Atlas: AI code evaluation")
@@ -174,12 +183,19 @@ def connected_demo(ops) -> None:
     if lexicon:
         forms = ops.get(f"/ops/projects/{lexicon['id']}/proposal-forms")
         latest = max(forms, key=lambda f: f["version"]) if forms else None
-        if latest and not (latest.get("guidance") or {}).get("purpose"):
+        if latest and latest["status"] == "draft":
+            nv = latest  # an earlier run created the version but stopped before publishing it: resume that draft
+        elif latest and not (latest.get("guidance") or {}).get("purpose"):
             nv = ops.post(f"/ops/proposal-forms/{latest['id']}/versions", {})
-            body = {k: nv[k] for k in ("title", "instructions", "sections", "roles", "categories", "max_open_per_expert", "policy") if k in nv}
-            body["sections"][-1]["fields"].append({"id": "notes_file", "type": "file", "label": "Supporting notes (optional PDF)",
-                                                   "allowed_types": ["pdf"]})
-            ops.put(f"/ops/proposal-forms/{nv['id']}", body | {"guidance": GUIDANCE})
+        else:
+            nv = None
+        if nv is not None:
+            if not (nv.get("guidance") or {}).get("purpose"):
+                body = {k: nv[k] for k in ("title", "instructions", "sections", "roles", "categories", "max_open_per_expert", "policy") if k in nv}
+                if not any(f["id"] == "notes_file" for sec in body["sections"] for f in sec["fields"]):
+                    body["sections"][-1]["fields"].append({"id": "notes_file", "type": "file", "label": "Supporting notes (optional PDF)",
+                                                           "allowed_types": ["pdf"]})
+                ops.put(f"/ops/proposal-forms/{nv['id']}", body | {"guidance": GUIDANCE})
             ops.post(f"/ops/proposal-forms/{nv['id']}/publish", {})
     me = ops.get("/auth/me")
     _mark(me["id"])

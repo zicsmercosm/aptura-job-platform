@@ -98,8 +98,10 @@ the assessment and proposal builders, submissions, onboarding, staffing and the 
 ## Independent work and the assistant
 
 The backend decides the assistant's mode from database state (`GET /me/assistant/mode`), so it holds on every page, in
-every tab and in a new session. It is **restricted** while any assessment attempt or timed interview is in progress
-(including a late one) and while the expert has a draft proposal. The panel then shows: "Independent-work mode is active.
+every tab and in a new session. It is **restricted** while any assessment attempt or interview is in progress
+(including a late one), and while the expert has a draft proposal whose effective policy (project policy plus form
+policy) sets `ai_written_briefs_prohibited`. A draft proposal under a policy without that rule does not restrict the
+assistant: with no other active work, the expert stays in normal mode. The panel then shows: "Independent-work mode is active.
 I can explain instructions, provide permitted general examples and help you navigate the platform, but I cannot
 complete your assessment, interview or proposal for you."
 

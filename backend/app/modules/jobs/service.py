@@ -69,13 +69,19 @@ def update_job(db: Session, job: Job, body: JobIn, actor: User) -> Job:
     if has_apps and old_steps != body.assessment_version_ids:
         raise DomainError("steps_locked", "Assessment steps can't change once people have applied. Close this job and publish a new one.", 409)
     old_interviews = [i.interview_version_id for i in job.interviews]
+    if (has_apps and body.interview_version_ids is not None
+            and list(dict.fromkeys(body.interview_version_ids)) != old_interviews):
+        raise DomainError("use_interview_transition", "People have applied to this job, so its interviews change only "
+                          "through the interview library's 'Use on jobs and projects' step, with a reason.", 409)
+    details = body.details.model_dump(mode="json") if body.details is not None else (job.details or {})
+    if job.status == "published" and details.get("ai_assisted") and not details.get("human_reviewed"):
+        raise DomainError("ai_draft_unreviewed", "This job is live. Review the AI-drafted description and tick "
+                          "'I have reviewed this description' before saving it.", 409)
     _apply_fields(db, job, body)
     new_interviews = [i.interview_version_id for i in job.interviews]
     meta = None
     if old_interviews != new_interviews:
-        # Existing applications keep the interview steps they applied with; only the audited transition adds one.
-        meta = {"interviews": {"from": [str(x) for x in old_interviews], "to": [str(x) for x in new_interviews]},
-                "existing_applications": "unchanged"}
+        meta = {"interviews": {"from": [str(x) for x in old_interviews], "to": [str(x) for x in new_interviews]}}
     audit.record(db, actor_id=actor.id, entity_type="job", entity_id=job.id, action="job_updated", meta=meta)
     return job
 

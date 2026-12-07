@@ -74,6 +74,9 @@ export function AssistantLauncher() {
   // Re-read on every page change and when the panel opens, so the notice follows the server state.
   const mode = useQuery({ queryKey: ["assistant-mode", path, open], queryFn: () => api<Mode>("/me/assistant/mode"), staleTime: 15_000 });
   const restricted = mode.data?.mode === "restricted";
+  // Until the server says which mode applies, show no suggestions and accept no question (the backend enforces the
+  // mode regardless; this only keeps the panel from presenting the wrong help).
+  const modeLoading = mode.isPending;
   const history = turns.filter((t) => t.a).slice(-4).flatMap((t) => [{ role: "user", text: t.q.slice(0, 2000) }, { role: "assistant", text: t.a!.answer.slice(0, 2000) }]);
   const ask = useMutation({
     mutationFn: (q: string) => post<Answer>("/me/assistant", { message: q, ...ctx, history }),
@@ -96,7 +99,7 @@ export function AssistantLauncher() {
   }, []);
   const close = () => { setOpen(false); requestAnimationFrame(() => launcher.current?.focus()); };
   useEffect(() => { scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: "smooth" }); }, [turns]);
-  const send = (q: string) => { if (q.trim().length >= 2 && !ask.isPending) { ask.mutate(q.trim()); setText(""); } };
+  const send = (q: string) => { if (q.trim().length >= 2 && !ask.isPending && !modeLoading) { ask.mutate(q.trim()); setText(""); } };
   const providerText = (a: Answer) => a.provider === "ai" ? "AI answer" : a.provider === "rules" ? "Rule-based answer" : "Fixture answer (no AI configured)";
   return (
     <>
@@ -128,7 +131,9 @@ export function AssistantLauncher() {
               </p>
             )}
             <div ref={scroller} className="scroll-thin flex-1 space-y-4 overflow-y-auto px-4 py-4 text-sm" aria-live="polite">
-              {turns.length === 0 && (
+              {modeLoading && <p className="flex items-center gap-2 text-muted" role="status">Checking which help applies here<ProcessingDots /></p>}
+              {mode.isError && <p className="text-xs text-muted" role="status">Couldn&apos;t check the help mode. You can still ask; the server applies the right rules. <button type="button" className="font-medium underline" onClick={() => mode.refetch()}>Retry</button></p>}
+              {turns.length === 0 && !modeLoading && (
                 <div className="space-y-2">
                   <p className="text-xs font-medium text-muted">Suggested questions</p>
                   {(restricted ? RESTRICTED_SUGGESTED : SUGGESTED[ctx.route_key] ?? SUGGESTED.dashboard).map((q) => (
@@ -167,7 +172,7 @@ export function AssistantLauncher() {
             <form className="flex items-end gap-2 border-t border-border p-3" onSubmit={(e) => { e.preventDefault(); send(text); }}>
               <Textarea rows={1} className="max-h-32 flex-1 resize-none" aria-label="Message" placeholder={restricted ? "Ask about instructions, deadlines or the platform…" : "Ask about your applications, hours, projects…"} value={text} maxLength={1000} autoFocus
                 onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(text); } }} />
-              <Button type="submit" size="sm" className="h-9" loading={ask.isPending} aria-label="Send"><Send className="size-4" /></Button>
+              <Button type="submit" size="sm" className="h-9" loading={ask.isPending} disabled={modeLoading} aria-label="Send"><Send className="size-4" /></Button>
             </form>
           </motion.aside>
         )}

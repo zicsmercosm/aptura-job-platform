@@ -1,12 +1,12 @@
 "use client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AssessmentPicker } from "@/components/assessment-picker";
 import { InterviewPicker } from "@/components/interview-picker";
 import { JdEditor } from "@/components/jd-editor";
 import { Button, Card, ErrorBox, Field, Input, PageHeader, Select, TagInput, Textarea } from "@/components/ui";
-import { post } from "@/lib/api";
+import { post, put } from "@/lib/api";
 import { usePools, useProjects } from "@/lib/ops-queries";
 import type { Job, JobDetails } from "@/lib/types";
 
@@ -22,13 +22,18 @@ export default function NewJob() {
     interview_version_ids: [] as string[], details: {} as JobDetails,
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const createdId = useRef<string | null>(null);
   const create = useMutation({
     mutationFn: async (publish: boolean) => {
-      const job = await post<Job>("/ops/jobs", {
+      const body = {
         ...f, project_id: f.job_type === "project" ? f.project_id || null : null, pool_id: f.pool_id || null,
         domain: f.domain || null, weekly_hours: f.weekly_hours || null,
         pay_min: f.pay_min ? Number(f.pay_min) : null, pay_max: f.pay_max ? Number(f.pay_max) : null,
-      });
+      };
+      // If an earlier attempt already created the job (e.g. publish was refused because the AI draft
+      // is unreviewed), update and retry that same job instead of creating a duplicate.
+      const job = createdId.current ? await put<Job>(`/ops/jobs/${createdId.current}`, body) : await post<Job>("/ops/jobs", body);
+      createdId.current = job.id;
       if (publish) await post(`/ops/jobs/${job.id}/publish`);
       return job;
     },

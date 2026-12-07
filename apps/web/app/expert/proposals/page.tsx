@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState } from "react";
-import { Badge, Button, Callout, Card, Empty, ErrorBox, Field, PageHeader, PageSkeleton, SectionHeader, Select, StatusBadge } from "@/components/ui";
+import { Badge, Button, Callout, Card, Empty, ErrorBox, Field, LinkButton, PageHeader, PageSkeleton, SectionHeader, Select, StatusBadge } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { date } from "@/lib/format";
 import { ProposalGuidance } from "@/components/proposal-guidance";
@@ -52,13 +52,20 @@ function FormCard({ f }: { f: ProposalForm }) {
       {chosen?.missing && chosen.missing.length > 0 && <Callout tone="warning" title="Qualification needed for this role">{chosen.missing.join(" ")}</Callout>}
       <p className="text-xs text-muted">You have <span className="tnum">{f.open_proposals?.used ?? 0}</span> of <span className="tnum">{f.max_open_per_expert}</span> open proposals allowed by this form (counted across all forms).</p>
       {f.my_proposal?.progress && (<div className="space-y-1">
-        <p className="text-xs text-muted">Your draft: {f.my_proposal.progress.required_done} of {f.my_proposal.progress.required_total} required answers</p>
+        <p className="text-xs text-muted">{f.my_proposal.status === "submitted" ? "Submitted" : "Your draft"}: {f.my_proposal.progress.required_done} of {f.my_proposal.progress.required_total} required answers</p>
         <AnimatedProgress size="sm" value={f.my_proposal.progress.required_done} max={Math.max(f.my_proposal.progress.required_total, 1)}
           label="Draft progress" /></div>
       )}
       <ErrorBox error={start.error} />
-      <Button size="sm" loading={start.isPending} disabled={f.deadline_passed && !f.my_proposal} onClick={() => start.mutate()}>
-        {f.my_proposal ? "Resume draft" : f.deadline_passed ? "Deadline passed" : "Start proposal"}</Button>
+      {f.my_proposal?.status === "submitted" ? (
+        <div className="flex flex-wrap gap-2">
+          <LinkButton size="sm" variant="secondary" href={`/expert/proposals/${f.my_proposal.id}`}>View submitted proposal</LinkButton>
+          {!f.deadline_passed && <Button size="sm" loading={start.isPending} onClick={() => start.mutate()}>Start another proposal</Button>}
+        </div>
+      ) : (
+        <Button size="sm" loading={start.isPending} disabled={f.deadline_passed && !f.my_proposal} onClick={() => start.mutate()}>
+          {f.my_proposal ? "Resume draft" : f.deadline_passed ? "Deadline passed" : "Start proposal"}</Button>
+      )}
     </Card>
   );
 }

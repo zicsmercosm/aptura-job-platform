@@ -227,7 +227,28 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   `users.preferences`, `users.password_changed_at`, `proposal_files`, `assistant_events`, `interview_definitions`,
   `interview_versions`, `interview_requirements`, `job_interviews`, `project_interviews`, and version, timing and
   attempt columns on `interview_sessions`. Legacy interview templates become published version 1 of a library definition. Demo data for
-  an existing database: `python -m seed --connected --migrate`.
+  an existing database: `python -m seed --connected --migrate`. Legacy question `guidance` is mapped to
+  `reviewer_guidance` when a template becomes version 1; templates and existing session snapshots are unchanged.
+  Published versions also pin their competency list, so later edits to a definition never change a published version.
+
+### Rolling back `0010` after the interview library has been used
+
+`0010`'s downgrade drops the library tables, so sessions started from a library version (and their audio rows) cannot
+survive it. The downgrade therefore refuses to run while such sessions exist. The supported procedure is:
+
+1. Stop the API and worker so nothing writes during the rollback.
+2. Take a full backup: `pg_dump -Fc -d "$DATABASE_URL" -f aptura-before-0010-downgrade.dump` (and keep the S3 bucket's
+   object versions, since interview audio lives there).
+3. Run `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1 alembic downgrade 0009`. This deletes library-native sessions and their
+   audio rows; legacy template sessions are kept.
+4. Deploy the older API and worker.
+5. To undo the rollback, restore the dump into a fresh database
+   (`pg_restore -d "$NEW_DATABASE_URL" --clean --if-exists aptura-before-0010-downgrade.dump`), point the services at
+   it and deploy the newer version again.
+
+Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
+`interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused
+and the session is closed as timed out.
 
 ## Next steps (ordered backlog, one PR each)
 

@@ -100,16 +100,16 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
               <ul className="space-y-1 text-sm">{s.rubric.map((r) => <li key={r.criterion}><span className="font-medium">{r.criterion}</span>{r.weight ? <span className="text-muted"> ×{r.weight}</span> : null}{r.description ? <span className="block text-xs text-muted">{r.description}</span> : null}</li>)}</ul>
             </Card>
           )}
-          {["invited", "in_progress"].includes(s.status) && (
+          {["invited", "in_progress", "submitted", "evaluated"].includes(s.status) && (
             <Card className="space-y-2" data-testid="interview-adjust">
               <SectionHeader title="Adjustments and interruptions" description="Audited. Use for an agreed accessibility adjustment, an interruption or a technical failure." />
-              <div className="grid grid-cols-2 gap-2">
+              {["invited", "in_progress"].includes(s.status) && <div className="grid grid-cols-2 gap-2">
                 <Field label="Extra minutes" htmlFor="xm"><Input id="xm" type="number" min={0} max={240} value={adj.extra_minutes} onChange={(e) => setAdj({ ...adj, extra_minutes: e.target.value })} /></Field>
                 <Field label="Extend start-by (days)" htmlFor="xd"><Input id="xd" type="number" min={0} max={30} value={adj.extend_days} onChange={(e) => setAdj({ ...adj, extend_days: e.target.value })} /></Field>
-              </div>
+              </div>}
               <Field label="Reason (audited)" htmlFor="xr"><Textarea id="xr" rows={2} value={adj.reason} onChange={(e) => setAdj({ ...adj, reason: e.target.value })} /></Field>
               <div className="flex flex-wrap gap-2">
-                <Button size="sm" disabled={adj.reason.trim().length < 10} loading={adjust.isPending} onClick={() => adjust.mutate()}>Apply adjustment</Button>
+                {["invited", "in_progress"].includes(s.status) && <Button size="sm" disabled={adj.reason.trim().length < 10} loading={adjust.isPending} onClick={() => adjust.mutate()}>Apply adjustment</Button>}
                 <Button size="sm" variant="secondary" disabled={adj.reason.trim().length < 10} loading={voidIt.isPending} onClick={() => confirm("Cancel this attempt? It won't count against the expert.") && voidIt.mutate()}>Cancel attempt (technical failure)</Button>
               </div>
             </Card>

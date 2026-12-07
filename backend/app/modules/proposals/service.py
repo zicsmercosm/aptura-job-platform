@@ -479,7 +479,8 @@ def proposal_out(db: Session, p: Proposal, ops: bool = False) -> dict:
            "project_name": _project_name(db, p.project_id), "form_version": p.form.version, "role": p.role,
            "category": p.category, "role_label": label_for(p.form.roles, p.role),
            "category_label": label_for(p.form.categories, p.category), "progress": progress(p),
-           "files": [_file_out(x) for x in _files(db, p.id)],
+           "files": [_file_out(x) for x in _files(db, p.id)
+                     if not ops or str(x.id) in {str(v) for v in (p.answers or {}).values()}],
            "status": p.status, "answers": p.answers, "prefilled": p.prefilled,
            "draft_saved_at": p.draft_saved_at.isoformat() if p.draft_saved_at else None,
            "submitted_at": p.submitted_at.isoformat() if p.submitted_at else None,

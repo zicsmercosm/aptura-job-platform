@@ -30,7 +30,10 @@ def _transition(db: Session, app: Application, target: str, actor_id: uuid.UUID 
 def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str, actor: User, ref: str | None = None) -> Application:
     from app.modules.sourcing import access, service as sourcing
 
-    job = db.get(Job, job_id)
+    # A share lock on the job: applications don't block each other, but an interview transition (which takes the
+    # row lock) can't change the job's required steps between reading them here and creating the requirements.
+    db.execute(select(Job.id).where(Job.id == job_id).with_for_update(read=True))
+    job = db.get(Job, job_id, populate_existing=True)
     if job is None or not access.can_view_expert(db, job, expert.id):
         raise not_found("Open job")
     if expert.profile_confirmed_at is None:

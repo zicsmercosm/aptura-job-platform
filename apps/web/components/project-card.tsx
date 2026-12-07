@@ -61,7 +61,7 @@ export function ProjectCard({ m }: { m: Membership }) {
         <div className="mt-4 space-y-2">
           <p className="text-sm font-medium">Project tests</p>
           {m.steps.map((s) => <StepRow key={s.requirement_id} step={s} canStart={m.status === "requirements_pending" || s.status === "expired"} />)}
-          {(m.interview_steps ?? []).map((r) => <InterviewRequirementRow key={r.requirement_id} req={r} canStart={m.status === "requirements_pending"} />)}
+          {(m.interview_steps ?? []).map((r) => <InterviewRequirementRow key={r.requirement_id} req={r} canStart={m.status === "requirements_pending" || (m.status === "ready" && r.status === "expired")} />)}
         </div>
       )}
       {m.status === "ready" && <p className="mt-4 text-sm text-muted">You&apos;re all set. Our team will confirm your assignment.</p>}

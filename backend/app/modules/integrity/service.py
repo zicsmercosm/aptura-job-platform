@@ -217,8 +217,12 @@ def subject_context(db: Session, s: SubmissionSignal, cache: dict | None = None)
 
 
 def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None = None, subject_type: str | None = None,
-              action: str | None = None, since=None, until=None) -> list[SubmissionSignal]:
-    stmt = select(SubmissionSignal).order_by(SubmissionSignal.created_at.desc()).limit(500)
+              action: str | None = None, since=None, until=None, limit: int = 200) -> list[SubmissionSignal]:
+    """Newest first. Every filter applies before the limit: status, type, dates and action in SQL; the project in
+    Python (an attempt's projects are derived), scanning in batches until `limit` matches are found."""
+    from sqlalchemy import and_, or_
+
+    stmt = select(SubmissionSignal).order_by(SubmissionSignal.created_at.desc(), SubmissionSignal.id.desc())
     if status:
         stmt = stmt.where(SubmissionSignal.status == status)
     if subject_type:
@@ -227,13 +231,28 @@ def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None =
         stmt = stmt.where(SubmissionSignal.created_at >= since)
     if until:
         stmt = stmt.where(SubmissionSignal.created_at < until)
-    rows = list(db.scalars(stmt))
-    if action:
-        rows = [r for r in rows if action_required(r) == action]
-    if project_id:
-        cache: dict = {}
-        rows = [r for r in rows if any(p["id"] == str(project_id) for p in subject_context(db, r, cache)["projects"])]
-    return rows[:200]
+    closed = SubmissionSignal.status.in_(("dismissed", "confirmed_violation"))
+    if action == "none":
+        stmt = stmt.where(closed)
+    elif action == "awaiting_expert":
+        stmt = stmt.where(~closed, SubmissionSignal.visible_to_expert.is_(True), SubmissionSignal.responded_at.is_(None))
+    elif action == "decide":
+        stmt = stmt.where(~closed, SubmissionSignal.responded_at.is_not(None))
+    elif action == "review":
+        stmt = stmt.where(~closed, SubmissionSignal.responded_at.is_(None),
+                          or_(SubmissionSignal.visible_to_expert.is_(False), SubmissionSignal.visible_to_expert.is_(None)))
+    if not project_id:
+        return list(db.scalars(stmt.limit(limit)))
+    cache: dict = {}
+    out: list[SubmissionSignal] = []
+    offset, batch = 0, 500
+    while len(out) < limit:
+        rows = list(db.scalars(stmt.offset(offset).limit(batch)))
+        if not rows:
+            break
+        out += [r for r in rows if any(p["id"] == str(project_id) for p in subject_context(db, r, cache)["projects"])]
+        offset += batch
+    return out[:limit]
 
 
 def mine(db: Session, expert: ExpertProfile) -> list[SubmissionSignal]:

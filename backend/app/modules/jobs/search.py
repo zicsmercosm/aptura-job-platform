@@ -32,7 +32,8 @@ VOCABULARY: dict[str, tuple[str, ...]] = {
     "design": ("designer", "design", "ux", "ui", "graphic", "figma", "visual"),
 }
 _BY_WORD = {w: concept for concept, words in VOCABULARY.items() for w in words}
-_TOKEN = re.compile(r"[a-z0-9+#]+")
+# Letters in any script, digits, and the joiners used in technology names (c++, c#, node.js, asp.net).
+_TOKEN = re.compile(r"[^\W_](?:[\w+#]|\.(?=\w))*")
 STOP = {"and", "or", "the", "a", "an", "for", "in", "of", "to", "with", "job", "jobs", "role", "roles", "remote", "expert", "experts"}
 
 
@@ -52,11 +53,20 @@ def _tsv():
             .op("||")(func.setweight(func.to_tsvector(_EN, func.coalesce(Job.description, "") + " " + details), _w("C"))))
 
 
+def _text(title, domain, skills, summary, requirements, description, details) -> str:
+    """Every searchable field, as one lower-case string (the same fields _tsv indexes)."""
+    import json
+
+    return " ".join([title or "", domain or "", " ".join(skills or []), summary or "", " ".join(requirements or []),
+                     description or "", json.dumps(details or {}, ensure_ascii=False)]).lower()
+
+
 def _corpus_words(db: Session, base: Select) -> set[str]:
-    rows = db.execute(base.with_only_columns(Job.title, Job.domain, Job.skills, Job.summary).order_by(None)).all()
+    rows = db.execute(base.with_only_columns(Job.title, Job.domain, Job.skills, Job.summary, Job.requirements,
+                                             Job.description, Job.details).order_by(None)).all()
     words: set[str] = set()
-    for title, domain, skills, summary in rows:
-        words |= set(_TOKEN.findall(" ".join([title or "", domain or "", " ".join(skills or []), summary or ""]).lower()))
+    for row in rows:
+        words |= set(_TOKEN.findall(_text(*row)))
     return {w for w in words if len(w) > 3}
 
 
@@ -81,19 +91,24 @@ def expand(db: Session, q: str, base: Select) -> dict:
     return {"tokens": tokens, "groups": groups, "corrections": corrections}
 
 
-def _tsquery_text(groups: list[list[str]]) -> str:
-    # Each term is passed through plainto_tsquery semantics by quoting; ORed so partial matches still rank.
-    terms = {re.sub(r"[^a-z0-9]", "", t) for g in groups for t in g}
-    return " | ".join(sorted(t for t in terms if t))
+def _tsquery(groups: list[list[str]]):
+    """OR of plainto_tsquery per term: PostgreSQL's own parser handles dotted names (node.js), symbols and any script,
+    so the query lexemes match what to_tsvector stored. None if no term yields a lexeme."""
+    terms = sorted({t for g in groups for t in g if t})
+    if not terms:
+        return None
+    q = func.plainto_tsquery(_EN, terms[0])
+    for t in terms[1:]:
+        q = q.op("||")(func.plainto_tsquery(_EN, t))
+    return q
 
 
 def search(db: Session, base: Select, q: str) -> tuple[list[Job], dict]:
     """Rank visible jobs (base already filtered) by weighted full-text relevance; substring fallback."""
     info = expand(db, q, base)
-    text = _tsquery_text(info["groups"])
+    query = _tsquery(info["groups"])
     jobs: list[Job] = []
-    if text:
-        query = func.to_tsquery(_EN, text)
+    if query is not None:
         tsv = _tsv()
         rank = func.ts_rank_cd(tsv, query, 32)
         # Boost jobs that match every query word group, not just one.
@@ -101,14 +116,15 @@ def search(db: Session, base: Select, q: str) -> tuple[list[Job], dict]:
         jobs = list(db.scalars(stmt).unique())
         if len(info["groups"]) > 1 and jobs:
             def coverage(j: Job) -> int:
-                blob = " ".join([j.title, j.domain or "", " ".join(j.skills or []), j.summary, " ".join(j.requirements or []),
-                                 j.description]).lower()
+                blob = _text(j.title, j.domain, j.skills, j.summary, j.requirements, j.description, j.details)
                 return sum(any(t in blob for t in g) for g in info["groups"])
             jobs.sort(key=coverage, reverse=True)  # stable: keeps rank order within equal coverage
     info["fallback"] = False
     if not jobs:
         like = f"%{q.strip()}%"
         jobs = list(db.scalars(base.where(or_(Job.title.ilike(like), Job.summary.ilike(like), Job.domain.ilike(like),
-                                                 func.array_to_string(Job.skills, " ").ilike(like)))).unique())
+                                                 func.array_to_string(Job.skills, " ").ilike(like),
+                                                 func.array_to_string(Job.requirements, " ").ilike(like),
+                                                 Job.description.ilike(like), cast(Job.details, String).ilike(like)))).unique())
         info["fallback"] = True
     return jobs, info

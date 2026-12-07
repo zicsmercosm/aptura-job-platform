@@ -51,6 +51,7 @@ class InterviewVersion(IdMixin, TimestampMixin, Base):
     status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | published | retired
     instructions: Mapped[str] = mapped_column(Text, default="")  # candidate-facing
     questions: Mapped[list] = mapped_column(JSONB, default=list)
+    competencies: Mapped[list] = mapped_column(JSONB, default=list)  # the definition's list, pinned at publication
     example_questions: Mapped[list] = mapped_column(JSONB, default=list)  # for adaptive follow-ups; never shown
     rubric: Mapped[list] = mapped_column(JSONB, default=list)  # [{criterion, competency, description, weight}]
     reviewer_guidance: Mapped[str] = mapped_column(Text, default="")

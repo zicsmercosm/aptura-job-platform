@@ -62,7 +62,7 @@ function rateText(r: Rate) {
 export default function ApplicationPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const qc = useQueryClient();
-  const { data: app } = useQuery({ queryKey: ["application", id], queryFn: () => api<Application>(`/me/applications/${id}`), refetchInterval: 8000 });
+  const { data: app, error: appError, refetch: refetchApp } = useQuery({ queryKey: ["application", id], queryFn: () => api<Application>(`/me/applications/${id}`), refetchInterval: 8000 });
   const { data: w, isLoading, error } = useQuery({ queryKey: ["application-workspace", id], queryFn: () => api<Workspace>(`/me/applications/${id}/workspace`), refetchInterval: 8000 });
   const withdraw = useMutation({ mutationFn: () => post(`/me/applications/${id}/withdraw`), onSuccess: () => qc.invalidateQueries() });
   const refer = useMutation({
@@ -100,7 +100,10 @@ export default function ApplicationPage({ params }: { params: Promise<{ id: stri
           <div className="space-y-6">
             <section id="steps" className="space-y-3">
               <SectionHeader title="Assessments and interviews" description="Each step is a snapshot of the version this job required when you applied." />
-              {(app?.steps.length ?? 0) === 0 && w.interviews.length === 0 && <p className="text-sm text-muted">This job has no assessment or interview steps.</p>}
+              {app && app.steps.length === 0 && w.interviews.length === 0 && <p className="text-sm text-muted">This job has no assessment or interview steps.</p>}
+              {appError && !app && (
+                <div className="space-y-2"><ErrorBox error={appError} /><Button size="sm" variant="secondary" onClick={() => refetchApp()}>Reload assessments</Button></div>
+              )}
               {app?.steps.map((s) => <StepRow key={s.requirement_id} step={s} canStart={app.status === "assessing" || (app.status === "under_review" && s.status === "expired")} />)}
               {w.interviews.map((r) => <InterviewRequirementRow key={r.requirement_id} req={r} canStart={open} />)}
               {w.reused_qualifications.length > 0 && (

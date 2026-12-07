@@ -369,8 +369,7 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
                                                         InterviewSession.status == "in_progress")).all():
         from app.modules.projects.models import ProjectMembership
 
-        m = db.get(ProjectMembership, s.membership_id) if s.membership_id else None
-        pids = [m.project_id] if m else []
+        pids = _interview_project_ids(db, s)
         items.append({"kind": "interview", "id": s.id, "project_ids": pids, "rules": effective_rules(
             *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids])})
     for p in db.scalars(select(Proposal).where(Proposal.expert_id == expert_id, Proposal.status == "draft")).all():
@@ -379,6 +378,31 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
         if rules.get("ai_written_briefs_prohibited"):
             items.append({"kind": "proposal", "id": p.id, "project_ids": [p.project_id], "rules": rules})
     return items
+
+
+def _interview_project_ids(db: Session, s) -> list[uuid.UUID]:
+    """Projects whose rules apply to an interview session: its own membership, plus every project or project job whose
+    open requirement on this version the session can satisfy. A standalone catalogue start has none (platform rules)."""
+    from app.modules.applications.models import Application
+    from app.modules.interviews.models import InterviewRequirement
+    from app.modules.jobs.models import Job
+    from app.modules.projects.models import ProjectMembership
+
+    pids: list[uuid.UUID] = []
+    if s.membership_id:
+        m = db.get(ProjectMembership, s.membership_id)
+        if m:
+            pids.append(m.project_id)
+    if s.version_id:
+        pids += db.scalars(select(ProjectMembership.project_id).join(
+            InterviewRequirement, InterviewRequirement.membership_id == ProjectMembership.id).where(
+            ProjectMembership.expert_id == s.expert_id, InterviewRequirement.version_id == s.version_id,
+            ProjectMembership.status.in_(("invited", "requirements_pending", "ready")))).all()
+        pids += [p for p in db.scalars(select(Job.project_id).join(Application, Application.job_id == Job.id).join(
+            InterviewRequirement, InterviewRequirement.application_id == Application.id).where(
+            Application.expert_id == s.expert_id, InterviewRequirement.version_id == s.version_id,
+            Application.status.in_(("assessing", "under_review")))).all() if p]
+    return list(dict.fromkeys(pids))
 
 
 def independent_work_restriction(db: Session, expert_id: uuid.UUID) -> str | None:
@@ -404,8 +428,11 @@ _PROCEDURE_QUESTION = re.compile(r"^\W*(how|where|when)\s+(do|can|should|would|w
 
 
 def is_write_request(message: str) -> bool:
-    """Requests to produce assessment or proposal content are refused on every page (independent work)."""
-    return bool(_WRITE_REQUEST.search(message)) and not _PROCEDURE_QUESTION.search(message)
+    """Requests to produce assessment or proposal content are refused on every page (independent work). A procedural
+    question ("How do I complete my submission?") is exempt only on its own: a separate request to write something
+    elsewhere in the message still counts."""
+    parts = [p for p in re.split(r"(?<=[.?!;\n])\s+", message) if p.strip()] or [message]
+    return any(_WRITE_REQUEST.search(p) and not _PROCEDURE_QUESTION.search(p) for p in parts)
 
 
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone

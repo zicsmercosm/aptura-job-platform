@@ -75,6 +75,7 @@ def upgrade() -> None:
         sa.Column("instructions", sa.Text, nullable=False, server_default=""),
         sa.Column("questions", JSONB, nullable=False, server_default="[]"),
         sa.Column("example_questions", JSONB, nullable=False, server_default="[]"),
+        sa.Column("competencies", JSONB, nullable=False, server_default="[]"),  # pinned at publication
         sa.Column("rubric", JSONB, nullable=False, server_default="[]"),
         sa.Column("reviewer_guidance", sa.Text, nullable=False, server_default=""),
         sa.Column("answer_formats", postgresql.ARRAY(sa.String), nullable=False, server_default="{text,audio}"),
@@ -137,7 +138,13 @@ def upgrade() -> None:
     op.execute("""
         INSERT INTO interview_versions (id, definition_id, version, status, questions, published_at, published_by,
                                         created_by, change_note, created_at, updated_at)
-        SELECT gen_random_uuid(), d.id, 1, 'published', t.questions, t.created_at, t.created_by, t.created_by,
+        SELECT gen_random_uuid(), d.id, 1, 'published',
+               -- version questions use reviewer_guidance; templates kept reviewer text in guidance
+               COALESCE((SELECT jsonb_agg(CASE WHEN q ? 'guidance'
+                                               THEN (q - 'guidance') || jsonb_build_object('reviewer_guidance', COALESCE(q->>'guidance', ''))
+                                               ELSE q END ORDER BY o)
+                         FROM jsonb_array_elements(t.questions) WITH ORDINALITY AS e(q, o)), '[]'::jsonb),
+               t.created_at, t.created_by, t.created_by,
                'Migrated from an interview template', t.created_at, t.updated_at
         FROM interview_definitions d JOIN interview_templates t ON t.id = d.legacy_template_id
     """)
@@ -158,6 +165,14 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Sessions started from the library (no template) can't exist without it. Refuse to delete them unless the operator
+    # has taken a backup and opted in; see docs/ARCHITECTURE_NOTE.md (Migrations) for the restore procedure.
+    import os
+
+    n = op.get_bind().execute(sa.text("SELECT count(*) FROM interview_sessions WHERE template_id IS NULL")).scalar()
+    if n and os.environ.get("APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE") != "1":
+        raise RuntimeError(f"{n} interview session(s) were created from the interview library and would be deleted by this "
+                           "downgrade. Back up the database, then rerun with APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1.")
     for parent in ("project", "job"):
         op.drop_table(f"{parent}_interviews")
     op.drop_table("interview_requirements")

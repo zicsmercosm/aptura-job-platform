@@ -9,7 +9,7 @@ import type { LibraryRow } from "@/lib/interviews";
 export function InterviewPicker({ value, onChange }: { value: string[]; onChange: (v: string[]) => void }) {
   const { data } = useQuery({ queryKey: ["interview-library"], queryFn: () => api<LibraryRow[]>("/ops/interview-library") });
   const rows = (data ?? []).filter((d) => d.versions.some((v) => v.status === "published"));
-  if (!rows.length) return <p className="text-sm text-muted">No published interviews yet. <Link className="text-primary" href="/ops/interviews/library">Open the interview library</Link>.</p>;
+  if (!rows.length) return <p className="text-sm text-muted">No published interviews yet. <Link className="text-primary" href="/ops/interview-library">Open the interview library</Link>.</p>;
   return (
     <div className="space-y-2" data-testid="interview-picker">
       {rows.map((d) => {
@@ -33,7 +33,7 @@ export function InterviewPicker({ value, onChange }: { value: string[]; onChange
           </div>
         );
       })}
-      <p className="text-xs text-muted">Each job keeps the exact version chosen here. Changing it later never rejects anyone automatically: existing applicants keep their snapshot unless you run a transition from the library.</p>
+      <p className="text-xs text-muted">Each job keeps the exact version chosen here. Once people have applied, interviews change only through the library's audited "Use on jobs and projects" step, which never rejects anyone automatically.</p>
     </div>
   );
 }

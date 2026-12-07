@@ -4,7 +4,7 @@ import Link from "next/link";
 import { use, useState } from "react";
 import { toast } from "sonner";
 import { IntegrityPanel } from "@/components/integrity-panel";
-import { answerText } from "@/components/proposal-fields";
+import { AnswerValue } from "@/components/proposal-fields";
 import { Button, Card, ErrorBox, PageHeader, Spinner, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { dateTime } from "@/lib/format";
@@ -33,7 +33,7 @@ export default function OpsProposal({ params }: { params: Promise<{ id: string }
             <div key={s.id}>
               <h3 className="font-medium">{s.title}</h3>
               <dl className="mt-1 space-y-2 text-sm">{s.fields.map((f) => (
-                <div key={f.id}><dt className="text-muted">{f.label}{p.prefilled.includes(f.id) && " (prefilled from profile)"}</dt><dd className="whitespace-pre-wrap">{answerText(f, p.answers[f.id])}</dd></div>
+                <div key={f.id}><dt className="text-muted">{f.label}{p.prefilled.includes(f.id) && " (prefilled from profile)"}</dt><dd className="whitespace-pre-wrap"><AnswerValue f={f} v={p.answers[f.id]} files={p.files} /></dd></div>
               ))}</dl>
             </div>
           ))}

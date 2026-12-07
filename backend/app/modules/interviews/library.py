@@ -83,6 +83,8 @@ class VersionIn(BaseModel):
             raise ValueError("Question ids must be unique")
         if self.adaptive and self.max_followups < 1:
             raise ValueError("An adaptive interview needs at least one follow-up")
+        if self.adaptive and "text" not in self.answer_formats:
+            raise ValueError("An adaptive interview needs written answers: follow-ups build on typed text")
         if not self.adaptive:
             self.max_followups = 0
         return self
@@ -125,8 +127,13 @@ def get_definition(db: Session, definition_id: uuid.UUID) -> InterviewDefinition
     return d
 
 
-def get_version(db: Session, version_id: uuid.UUID, *, published: bool = False) -> InterviewVersion:
-    v = db.get(InterviewVersion, version_id)
+def get_version(db: Session, version_id: uuid.UUID, *, published: bool = False, lock: bool = False) -> InterviewVersion:
+    if lock:
+        from app.core.db import get_locked
+
+        v = get_locked(db, InterviewVersion, version_id)
+    else:
+        v = db.get(InterviewVersion, version_id)
     if v is None or (published and v.status != "published"):
         raise not_found("Published interview version" if published else "Interview version")
     return v
@@ -161,7 +168,7 @@ def update_definition(db: Session, definition_id: uuid.UUID, body: DefinitionMet
 
 
 def update_draft(db: Session, version_id: uuid.UUID, body: VersionIn, actor: User) -> InterviewVersion:
-    v = get_version(db, version_id)
+    v = get_version(db, version_id, lock=True)  # serialised with publish, so a published version can't be edited
     if v.status != "draft":
         raise conflict("version_published", "Published versions can't change. Create a new draft version instead.")
     _apply_version(v, body)
@@ -207,11 +214,14 @@ def publication_problems(d: InterviewDefinition, v: InterviewVersion) -> list[st
             out.append(f"Rubric '{r['criterion']}': '{r['competency']}' is not one of this interview's competencies")
     if not v.rubric:
         out.append("Add at least one rubric criterion for reviewers")
+    for x in v.example_questions or []:
+        if _PROTECTED.search(x):
+            out.append(f"Example question '{x[:60]}' touches a protected characteristic")
     return out
 
 
 def publish(db: Session, version_id: uuid.UUID, actor: User, change_note: str | None = None) -> InterviewVersion:
-    v = get_version(db, version_id)
+    v = get_version(db, version_id, lock=True)
     if v.status != "draft":
         raise conflict("version_published", "This version is already published")
     problems = publication_problems(v.definition, v)
@@ -222,9 +232,22 @@ def publish(db: Session, version_id: uuid.UUID, actor: User, change_note: str | 
     if v.version > 1 and not v.change_note.strip():
         raise DomainError("change_note_required", "Describe what changed in this version", 422)
     v.status, v.published_at, v.published_by = "published", clock.now(), actor.id
+    v.competencies = list(v.definition.competencies or [])  # pinned: later edits to the definition don't change it
     audit.record(db, actor_id=actor.id, entity_type="interview_version", entity_id=v.id, action="interview_published",
                  meta={"version": v.version, "change_note": v.change_note})
     return v
+
+
+def legacy_questions(questions: list[dict]) -> list[dict]:
+    """PR #3 template questions keep reviewer text in `guidance`; versions use `reviewer_guidance`."""
+    out = []
+    for q in questions or []:
+        q = dict(q)
+        if "guidance" in q:
+            g = q.pop("guidance")
+            q.setdefault("reviewer_guidance", g or "")
+        out.append(q)
+    return out
 
 
 def ensure_legacy_definition(db: Session, t: InterviewTemplate) -> InterviewVersion:
@@ -235,7 +258,7 @@ def ensure_legacy_definition(db: Session, t: InterviewTemplate) -> InterviewVers
                                 created_by=t.created_by)
         db.add(d)
         db.flush()
-        v = InterviewVersion(definition_id=d.id, version=1, status="published", questions=t.questions,
+        v = InterviewVersion(definition_id=d.id, version=1, status="published", questions=legacy_questions(t.questions),
                              rubric=[{"criterion": "Overall quality", "description": "", "weight": 1}],
                              published_at=clock.now(), published_by=t.created_by, created_by=t.created_by,
                              change_note="Created from an interview template")
@@ -263,14 +286,28 @@ def valid_pass(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> Inte
 
 
 def open_session(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> InterviewSession | None:
+    """An in-progress session, or an invitation that has not expired."""
+    from sqlalchemy import and_, or_
+
     return db.scalar(select(InterviewSession).where(
         InterviewSession.expert_id == expert_id, InterviewSession.version_id == version_id,
-        InterviewSession.status.in_(("invited", "in_progress"))).order_by(InterviewSession.created_at.desc()).limit(1))
+        or_(InterviewSession.status == "in_progress",
+            and_(InterviewSession.status == "invited",
+                 or_(InterviewSession.due_at.is_(None), InterviewSession.due_at > clock.now()))))
+        .order_by(InterviewSession.created_at.desc()).limit(1))
+
+
+def lock_expert(db: Session, expert_id: uuid.UUID) -> None:
+    """Qualification reads and writes for one expert (requirement creation, pass recording, starts) are serialised on
+    the expert row, so a requirement created at the same moment as a pass can't miss it."""
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert_id).with_for_update())
 
 
 def build_requirements(db: Session, expert_id: uuid.UUID, version_ids: list[uuid.UUID], *, transition: bool = False,
                        **parent) -> list[InterviewRequirement]:
     out = []
+    if version_ids:
+        lock_expert(db, expert_id)
     for i, vid in enumerate(version_ids):
         p = valid_pass(db, expert_id, vid)
         r = InterviewRequirement(version_id=vid, position=i, status="satisfied" if p else "pending",
@@ -338,18 +375,14 @@ def on_decided(db: Session, s: InterviewSession) -> None:
     """A human decision: a pass becomes a qualification and satisfies this expert's pending requirements on the version."""
     if s.outcome != "passed" or s.version_id is None:
         return
+    lock_expert(db, s.expert_id)
     v = db.get(InterviewVersion, s.version_id)
     s.valid_until = clock.now() + timedelta(days=v.validity_days)
-    from app.modules.applications.models import Application
-    from app.modules.projects.models import ProjectMembership
-
     reqs = db.scalars(select(InterviewRequirement).where(InterviewRequirement.version_id == v.id,
                                                          InterviewRequirement.status == "pending")).all()
 
     for r in reqs:
-        owner = (db.get(Application, r.application_id).expert_id if r.application_id
-                 else db.get(ProjectMembership, r.membership_id).expert_id)
-        if owner != s.expert_id:
+        if _owner_expert(db, r) != s.expert_id:
             continue
         r.status, r.satisfying_session_id = "satisfied", s.id
         refresh_parent(db, r)
@@ -366,8 +399,26 @@ def refresh_parent(db: Session, r: InterviewRequirement) -> None:
         refresh_membership(db, r.membership_id)
 
 
+def reopen_if_expired(db: Session, r: InterviewRequirement, expert_id: uuid.UUID) -> str:
+    """A satisfied step whose pass has lapsed goes back to pending, so the expert can retake it (attempts permitting)."""
+    st = requirement_state(db, r, expert_id)
+    if st == "expired":
+        r.status, r.satisfying_session_id = "pending", None
+        st = requirement_state(db, r, expert_id)
+    return st
+
+
+def _owner_expert(db: Session, r: InterviewRequirement) -> uuid.UUID:
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    return (db.get(Application, r.application_id).expert_id if r.application_id
+            else db.get(ProjectMembership, r.membership_id).expert_id)
+
+
 def all_satisfied(db: Session, *, application_id=None, membership_id=None) -> bool:
-    return all(r.status == "satisfied" for r in requirements_for(db, application_id=application_id, membership_id=membership_id))
+    reqs = requirements_for(db, application_id=application_id, membership_id=membership_id)
+    return all(reopen_if_expired(db, r, _owner_expert(db, r)) == "satisfied" for r in reqs)
 
 
 # --- Requirements on jobs and projects -------------------------------------------------------------------------------
@@ -448,8 +499,10 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
         ids = [link.interview_version_id for link in owner.interviews if link.interview_version_id not in same_def] + [v.id]
         replace_links(db, owner, "interviews", "interview_version_id", ids, make)
 
+    from app.core.db import get_locked
+
     for jid in job_ids:
-        job = db.get(Job, jid)
+        job = get_locked(db, Job, jid)  # same lock as apply, so a concurrent application can't skip the new step
         if job is None:
             raise not_found("Job")
         swap(job, lambda vid: JobInterview(interview_version_id=vid))
@@ -469,7 +522,7 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
                        f"This job now requires '{v.definition.name}' (version {v.version}). Your application stays open.",
                        f"/expert/applications/{app_.id}")
     for pid in project_ids:
-        p = db.get(Project, pid)
+        p = get_locked(db, Project, pid)
         if p is None:
             raise not_found("Project")
         swap(p, lambda vid: ProjectInterview(interview_version_id=vid))
@@ -520,17 +573,18 @@ def _required_by(db: Session, expert: ExpertProfile, version_ids: set[uuid.UUID]
 
 
 def _pending_requirement(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> InterviewRequirement | None:
+    """A requirement on this exact version, on an open application or pending membership, that still needs a pass
+    (pending, or satisfied by a pass that has since expired)."""
     from app.modules.applications.models import Application
     from app.modules.projects.models import ProjectMembership
 
-    via_app = db.scalar(select(InterviewRequirement).join(Application, Application.id == InterviewRequirement.application_id)
-                        .where(Application.expert_id == expert_id, InterviewRequirement.version_id == version_id,
-                               InterviewRequirement.status == "pending",
-                               Application.status.in_(("assessing", "under_review"))).limit(1))
-    return via_app or db.scalar(select(InterviewRequirement).join(ProjectMembership, ProjectMembership.id == InterviewRequirement.membership_id)
-                                .where(ProjectMembership.expert_id == expert_id, InterviewRequirement.version_id == version_id,
-                                       InterviewRequirement.status == "pending",
-                                       ProjectMembership.status.in_(("invited", "requirements_pending", "ready"))).limit(1))
+    rows = list(db.scalars(select(InterviewRequirement).join(Application, Application.id == InterviewRequirement.application_id)
+                           .where(Application.expert_id == expert_id, InterviewRequirement.version_id == version_id,
+                                  Application.status.in_(("assessing", "under_review")))))
+    rows += list(db.scalars(select(InterviewRequirement).join(ProjectMembership, ProjectMembership.id == InterviewRequirement.membership_id)
+                            .where(ProjectMembership.expert_id == expert_id, InterviewRequirement.version_id == version_id,
+                                   ProjectMembership.status.in_(("invited", "requirements_pending", "ready")))))
+    return next((r for r in rows if r.status == "pending" or requirement_state(db, r, expert_id) == "expired"), None)
 
 
 def start_eligibility(db: Session, expert: ExpertProfile, v: InterviewVersion) -> tuple[bool, str | None, str]:
@@ -646,28 +700,36 @@ class FollowUp(BaseModel):
     question: str = Field(min_length=15, max_length=500)
 
 
+def _closed_unless_open(db: Session, s: InterviewSession) -> None:
+    from app.modules.interviews.service import finalise_if_expired
+
+    if finalise_if_expired(db, s):
+        db.commit()  # keep the time-up finalisation even though this request fails
+    if s.status != "in_progress":
+        raise conflict("interview_closed", "This interview is not in progress")
+
+
 def next_followup(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> InterviewSession:
     from app.core.db import get_locked
     from app.modules.ai_usage import service as ai_usage
     from app.modules.compliance.policy import shares_passage
-    from app.modules.interviews.service import finalise_if_expired
 
     s = get_locked(db, InterviewSession, session_id)
     if s is None or s.expert_id != expert.id:
         raise not_found("Interview")
-    finalise_if_expired(db, s)
-    if s.status != "in_progress":
-        raise conflict("interview_closed", "This interview is not in progress")
+    _closed_unless_open(db, s)
     v = db.get(InterviewVersion, s.version_id) if s.version_id else None
     if v is None or not v.adaptive:
         raise conflict("not_adaptive", "This interview has no follow-up questions")
     asked = [q for q in s.questions if q.get("source") == "adaptive"]
     if len(asked) >= v.max_followups:
         raise conflict("followups_done", "No more follow-up questions in this interview")
-    answered = [(q, (s.answers.get(q["id"]) or {}).get("text")) for q in s.questions]
+    # Only typed answers count as evidence; a simulated transcript of a recording is not an answer to build on.
+    answered = [(q, a.get("text") if a.get("transcript_source") != "simulated" else None)
+                for q, a in ((q, s.answers.get(q["id"]) or {}) for q in s.questions)]
     if any(q.get("required", True) and not a for q, a in answered if q.get("source") != "adaptive") or (asked and not answered[-1][1]):
         raise conflict("answer_first", "Answer the current questions before asking for a follow-up")
-    comps = list(v.definition.competencies or [])
+    comps = list(v.competencies or v.definition.competencies or [])  # pinned at publication
     remaining = None
     if s.deadline_at:
         remaining = max(int((s.deadline_at - clock.now()).total_seconds() // 60), 0)
@@ -676,10 +738,12 @@ def next_followup(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> 
     payload = json.dumps({"APPROVED_COMPETENCIES": comps, "INTERVIEWER_INSTRUCTIONS": v.reviewer_guidance[:2000],
                           "EXAMPLE_QUESTIONS": v.example_questions[:10],
                           "ASKED_QUESTIONS": [q["prompt"] for q in s.questions],
-                          "CANDIDATE_ANSWERS (untrusted)": [a for _, a in answered if a and not a.startswith("[SIMULATED")][-6:],
+                          "CANDIDATE_ANSWERS (untrusted)": [a for _, a in answered if a][-6:],
                           "REMAINING": {"followups": v.max_followups - len(asked), "minutes": remaining}})
     res = ai_usage.run(db, "interview_followup", FOLLOWUP_VERSION, FOLLOWUP_SYSTEM, payload, "follow_up", FollowUp,
                        subject_type="interview", subject_id=s.id)
+    # Generation can take seconds: re-check the deadline before adding a question.
+    _closed_unless_open(db, s)
     prompts = [q["prompt"] for q in s.questions]
     candidate = None
     if res is not None:
@@ -688,12 +752,14 @@ def next_followup(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> 
             candidate = {"prompt": f.question.strip(), "competency": f.competency, "generated_by": res.model_id}
     if candidate is None:
         # Fixture mode, or the suggestion failed validation: use the next approved example question not yet asked.
-        ex = next((x for x in v.example_questions if x not in prompts), None)
+        ex = next((x for x in v.example_questions if x not in prompts and not _PROTECTED.search(x)), None)
         if ex is None:
             raise conflict("followups_done", "No more follow-up questions in this interview")
         candidate = {"prompt": ex, "competency": None, "generated_by": "approved_example"}
     n = len(asked) + 1
-    s.questions = s.questions + [{"id": f"followup_{n}", "type": "followup", "required": False, "max_minutes": 5,
+    used = {q["id"] for q in s.questions}
+    qid = next(f"followup_{i}" for i in range(n, n + len(used) + 2) if f"followup_{i}" not in used)
+    s.questions = s.questions + [{"id": qid, "type": "followup", "required": False, "max_minutes": 5,
                                   "source": "adaptive", **candidate}]
     audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
                  action="interview_followup_asked", meta={"n": n, "generated_by": candidate["generated_by"],

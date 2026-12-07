@@ -25,14 +25,20 @@ export default function IntegrityQueue() {
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
   const groups = useMemo(() => {
     const rows = q.data?.signals ?? [];
-    if (group === "none") return [["All signals", rows] as const];
-    const m = new Map<string, Row[]>();
+    if (group === "none") return [{ key: "all", label: "All signals", rows }];
+    const NONE = "Not tied to a project";
+    const m = new Map<string, { key: string; label: string; rows: Row[] }>();
     for (const r of rows) {
-      const keys = group === "project" ? (r.context.projects.length ? r.context.projects.map((p) => p.name) : ["Not tied to a project"])
-        : [r.context.subject_label ?? (r.subject_type === "proposal" ? "Proposal" : "Assessment attempt")];
-      for (const k of keys) m.set(k, [...(m.get(k) ?? []), r]);
+      const keys = group === "project"
+        ? (r.context.projects.length ? r.context.projects.map((p) => ({ key: `p:${p.id}`, label: p.name })) : [{ key: "none", label: NONE }])
+        : [{ key: `s:${r.subject_type}:${r.subject_id}`, label: r.context.subject_label ?? (r.subject_type === "proposal" ? "Proposal" : "Assessment attempt") }];
+      for (const k of keys) {
+        const g = m.get(k.key) ?? { ...k, rows: [] };
+        g.rows.push(r);
+        m.set(k.key, g);
+      }
     }
-    return [...m.entries()].sort(([a], [b]) => (a === "Not tied to a project" ? 1 : b === "Not tied to a project" ? -1 : a.localeCompare(b)));
+    return [...m.values()].sort((a, b) => (a.key === "none" ? 1 : b.key === "none" ? -1 : a.label.localeCompare(b.label)));
   }, [q.data, group]);
   return (
     <>
@@ -55,9 +61,9 @@ export default function IntegrityQueue() {
       {q.isLoading ? <Spinner /> : <ErrorBox error={q.error} />}
       {q.data && (q.data.signals.length === 0 ? <Empty title="Nothing matches these filters" action={<Button size="sm" variant="secondary" onClick={() => setF({ status: "", project_id: "", subject_type: "", action: "", since: "", until: "" })}>Clear filters</Button>} /> : (
         <div className="space-y-6">
-          {groups.map(([name, rows]) => (
-            <section key={name}>
-              <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted">{name} <Badge>{rows.length}</Badge></h2>
+          {groups.map(({ key, label, rows }) => (
+            <section key={key}>
+              <h2 className="mb-2 flex items-center gap-2 text-sm font-semibold uppercase tracking-wide text-muted">{label} <Badge>{rows.length}</Badge></h2>
               <StaggerGroup className="space-y-2">
                 {rows.map((s) => (
                   <StaggerItem key={`${name}-${s.id}`}>
