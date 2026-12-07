@@ -95,7 +95,9 @@ class DbRecorder:
         with SessionLocal() as db:
             s = db.get(InterviewSession, self.session_id, with_for_update=True)
             room = db.get(LiveInterviewRoom, self.room_id, with_for_update=True)
-            reason = room.end_requested or reason
+            # A technical ending found by the agent (e.g. the last answer could not be saved) outranks the request
+            # that started the end, so ops see it flagged.
+            reason = reason if reason in live.TECHNICAL_ENDINGS else (room.end_requested or reason)
             if reason == "candidate_never_joined":
                 reason = "abandoned"
             live._close_room(room)

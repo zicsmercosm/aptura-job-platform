@@ -146,14 +146,17 @@ def test_repeat_requests_are_recognised(text):
     assert _asks_for_repeat(text)
 
 
-@pytest.mark.parametrize("text", ["Could you repeat the question?", "Can you please repeat that", "Please repeat."])
+@pytest.mark.parametrize("text", ["Could you repeat the question?", "Can you please repeat that", "Please repeat.",
+                                  "Repeat, please.", "Sorry, repeat that?", "I didn't catch that, sorry."])
 def test_explicit_repeat_requests_are_recognised(text):
     from live_agent.plan import _asks_for_repeat
     assert _asks_for_repeat(text)
 
 
 @pytest.mark.parametrize("text", ["I repeat the reconciliation every month.", "We repeat that check each quarter.",
-                                  "Repeating the forecast weekly helped."])
+                                  "Repeating the forecast weekly helped.",
+                                  "I cannot understand the variance until I reconcile the invoices.",
+                                  "We cut off the accruals at month end."])
 def test_answers_that_mention_repeating_are_not_requests(text):
     from live_agent.plan import _asks_for_repeat
     assert not _asks_for_repeat(text)

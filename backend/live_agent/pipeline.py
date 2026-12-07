@@ -146,6 +146,7 @@ class InterviewDirector(FrameProcessor):
         self.user_speaking = False
         self.answer_started: float | None = None
         self.answer_ended: float | None = None  # when the candidate's latest fragment ended (not when it is saved)
+        self.speech_ended: float | None = None  # when voice activity last stopped: the spoken end of their turn
         self.answer_conf: float | None = None
         self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
         self.held = False
@@ -181,6 +182,7 @@ class InterviewDirector(FrameProcessor):
                 self._cancel_hold()
         elif isinstance(frame, UserStoppedSpeakingFrame):
             self.user_speaking = False
+            self.speech_ended = time.time()
             if self.held and self.hold_task is None and self.held_frame is not None:
                 # If their next turn never arrives (it was noise), answer the held turn after a pause, so the
                 # interviewer never stalls. A new turn replaces this timer.
@@ -198,10 +200,11 @@ class InterviewDirector(FrameProcessor):
             await self._send(step, frame.context, direction)
             return
         if not self.accepting:
+            await self._late_fragment(frame)
             return
         fragment = _new_user_text(frame.context, self.consumed_user)
         self.consumed_user = _user_count(frame.context)
-        self.answer_ended = time.time()
+        self.answer_ended = self._spoken_end()
         low, started = self.conf.take()
         missed = self.interrupted_question
         if missed is not None and not self.held:
@@ -222,6 +225,9 @@ class InterviewDirector(FrameProcessor):
                 self._cancel_hold()
                 await self._send(self.d.reask(missed), frame.context, direction)
                 return
+        if _asks_for_repeat(fragment):
+            await self._repeat_request(fragment, started, low, frame, direction)
+            return
         continuing = self.undelivered is not None or self.held
         if self.undelivered is not None:
             self.d.restore(self.undelivered)
@@ -237,7 +243,7 @@ class InterviewDirector(FrameProcessor):
             self.answer_conf = low if self.answer_conf is None else min(self.answer_conf, low)
         self._cancel_hold()
         words = len(self.answer.split())
-        if _asks_for_repeat(self.answer) or self.d.closing:
+        if self.d.closing:
             await self._decide(frame, direction)
             return
         wait = (self.HOLD_UNFINISHED_SECONDS if _unfinished(self.answer)
@@ -253,30 +259,71 @@ class InterviewDirector(FrameProcessor):
         if self.accepting:
             await self._decide(frame, direction)
 
+    def _spoken_end(self) -> float:
+        """When the turn was spoken: the last voice-activity stop if it belongs to this turn, else now. Transcription
+        lags speech, so processing time would push answers given just before the deadline past it."""
+        now = time.time()
+        return self.speech_ended if self.speech_ended is not None and now - self.speech_ended < 10 else now
+
+    async def _late_fragment(self, frame: LLMContextFrame):
+        """A turn processed after the interviewer stopped accepting answers (deadline or end of call). It is saved if
+        it was spoken before the deadline; nothing more is said."""
+        fragment = _new_user_text(frame.context, self.consumed_user)
+        self.consumed_user = _user_count(frame.context)
+        low, started = self.conf.take()
+        spoken = self._spoken_end()
+        if not fragment.strip() or spoken > self.d.deadline or _asks_for_repeat(fragment):
+            return
+        self.answer = f"{self.answer} {fragment}".strip() if (self.held or self.undelivered is not None) and self.answer else fragment
+        if not (self.held or self.undelivered is not None):
+            self.answer_seq, self.answer_started = None, started
+        self.answer_ended = spoken
+        if low is not None:
+            self.answer_conf = low if self.answer_conf is None else min(self.answer_conf, low)
+        self.held, self.held_frame = False, None
+        await self._save_answer()
+
+    async def _repeat_request(self, fragment: str, started, low, frame: LLMContextFrame, direction: FrameDirection):
+        """'Could you repeat that?' is a remark with its own transcript row, never merged into (or replacing) the
+        answer: an answer they already gave keeps its row, and a held answer is saved as an answer first."""
+        self._cancel_hold()
+        if self.held and self.answer:
+            await self._save_answer()
+        self.held, self.held_frame = False, None
+        # The step they asked about stays decided; it is repeated as a clarification, never undone.
+        self.undelivered, self.talked_over = None, None
+        q = self.d.current
+        await self.rec.segment({"seq": self.next_seq(), "speaker": "candidate", "kind": "remark",
+                                "question_id": q.id if q else None, "text": fragment, "started_at": started,
+                                "ended_at": self.answer_ended, "stt_confidence": low,
+                                "uncertain": low is not None and low < LOW_CONFIDENCE})
+        self.answer, self.answer_seq, self.answer_started, self.answer_conf = "", None, None, None
+        step = self.d.after_answer(fragment)
+        if step.kind == "timeout":
+            return
+        await self._send(step, frame.context, direction)
+
     async def flush_answer(self):
         """The call is ending while an answer is held: save it (nothing more is said)."""
         self._cancel_hold()
         if self.held and self.answer:
             self.held, self.held_frame = False, None
-            await self._save_answer("remark" if _asks_for_repeat(self.answer) else "answer")
+            await self._save_answer()
 
     async def _decide(self, frame: LLMContextFrame, direction: FrameDirection):
         self.held, self.held_frame = False, None
-        repeat_request = _asks_for_repeat(self.answer)
-        # "Could you repeat the question?" is a remark, never the scored answer to that question.
-        await self._save_answer("remark" if repeat_request else "answer")
+        await self._save_answer()
         snap = self.d.snapshot()
         talked_over, self.talked_over = self.talked_over, None
         step = (self.d.after_continuation(self.answer, talked_over) if talked_over is not None
                 else self.d.after_answer(self.answer))
-        if repeat_request:
-            self.answer, self.answer_seq, self.answer_started, self.answer_conf = "", None, None, None
         if step.kind == "timeout":
             return
         self.undelivered = snap
         await self._send(step, frame.context, direction)
 
     async def _save_answer(self, kind: str = "answer"):
+        """Raises if the recorder fails: the caller decides what a lost answer means."""
         q = self.d.current
         if self.answer_seq is None:
             self.answer_seq = self.next_seq()
@@ -465,10 +512,15 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         timers.append(asyncio.create_task(cancel_if_stuck()))  # armed first: a failing write can't leave us running
         try:
             await directing.flush_answer()
-            await recorder.event("ending", {"reason": reason})
-        except Exception as exc:  # noqa: BLE001 - the call still ends; finish() records what it can
-            logger.warning(f"Saving the end of the call failed: {type(exc).__name__}")
-            telemetry.errors.append({"service": "recorder", "fatal": False})
+        except Exception as exc:  # noqa: BLE001 - the call still ends, as a technical ending
+            # The candidate's last answer could not be saved: never hand this over as an ordinary submission.
+            logger.warning(f"Saving the last answer failed: {type(exc).__name__}")
+            telemetry.errors.append({"service": "recorder", "fatal": True})
+            state["reason"] = "answer_save_failed"
+        try:
+            await recorder.event("ending", {"reason": state["reason"]})
+        except Exception as exc:  # noqa: BLE001 - an event is telemetry only
+            logger.warning(f"Recording the end of the call failed: {type(exc).__name__}")
         await worker.queue_frame(EndFrame())
 
     async def end_after(seconds: float, close_step):

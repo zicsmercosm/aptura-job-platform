@@ -34,7 +34,11 @@ from app.modules.notifications.service import notify_ops
 ROOM_GRACE_SECONDS = 20
 # Agent leases: an agent renews every few seconds; a room whose lease lapsed this long is treated as abandoned.
 LEASE_SECONDS = 30
-TECHNICAL_ENDINGS = {"provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop"}
+# answer_save_failed: the agent could not save the candidate's last answer. end_unconfirmed: the candidate (or the time
+# limit) ended the call but the agent never confirmed it saved the answer in progress. Both mean the evidence may be
+# incomplete, so ops review or void them like any technical ending.
+TECHNICAL_ENDINGS = {"provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop",
+                     "answer_save_failed", "end_unconfirmed"}
 # How long the candidate's "End" waits for the agent to save the last answer and close the call itself; after this the
 # sweeper closes the room and finalises without it.
 END_REQUEST_GRACE_SECONDS = 20
@@ -87,15 +91,16 @@ def availability(db: Session | None = None) -> dict:
         from sqlalchemy import func
 
         since = clock.now() - timedelta(seconds=AGENT_FRESH_SECONDS)
-        cap, running = db.execute(select(func.coalesce(func.sum(LiveAgentHeartbeat.capacity), 0),
-                                         func.coalesce(func.sum(LiveAgentHeartbeat.running), 0))
-                                  .where(LiveAgentHeartbeat.seen_at >= since)).one()
+        cap = db.scalar(select(func.coalesce(func.sum(LiveAgentHeartbeat.capacity), 0))
+                        .where(LiveAgentHeartbeat.seen_at >= since))
         if not cap:
             return {"available": False, "transport": "daily",
                     "reason": "The live interviewer is offline right now. Try again later or use the written format."}
-        waiting = db.scalar(select(func.count()).select_from(LiveInterviewRoom)
-                            .where(LiveInterviewRoom.status == "requested", LiveInterviewRoom.transport == "daily")) or 0
-        if running + waiting >= cap:
+        # Every open Daily room holds a slot from the moment it is created (requested, claimed or running), counted
+        # from the rooms themselves rather than the agents' last heartbeat, so a claim can't open a gap.
+        in_use = db.scalar(select(func.count()).select_from(LiveInterviewRoom)
+                           .where(LiveInterviewRoom.status != "ended", LiveInterviewRoom.transport == "daily")) or 0
+        if in_use >= cap:
             return {"available": False, "transport": "daily", "busy": True,
                     "reason": "All live interview slots are busy. Try again in a few minutes or use the written format."}
     return {"available": True, "transport": "daily", "reason": None}
@@ -241,6 +246,7 @@ def request_end(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> di
     if room is None or room.status == "ended":
         return state(db, expert, session_id, locked=s)
     if room.end_requested:
+        end_if_overdue(db, s, room)
         return state(db, expert, session_id, locked=s)  # already ending
     room.end_requested, room.end_requested_at = "candidate_ended", clock.now()
     if not _agent_running(room):
@@ -252,6 +258,22 @@ def request_end(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> di
     audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
                  action="live_interview_ended_by_candidate")
     return state(db, expert, session_id, locked=s)
+
+
+def end_if_overdue(db: Session, s: InterviewSession, room: LiveInterviewRoom) -> bool:
+    """An End (candidate or time limit) that the agent has not confirmed within the grace period, or whose agent lease
+    lapsed: close the room and finalise as end_unconfirmed, a technical ending, because the answer that was in
+    progress may not have been saved. Caller holds the session and room locks."""
+    if room.status == "ended" or not room.end_requested:
+        return False
+    now = clock.now()
+    overdue = room.end_requested_at is None or room.end_requested_at < now - timedelta(seconds=END_REQUEST_GRACE_SECONDS)
+    lapsed = room.lease_until is not None and room.lease_until < now - timedelta(seconds=LEASE_SECONDS)
+    if not (overdue or lapsed or room.status == "requested"):
+        return False
+    _close_room(room)
+    finalise(db, s, "end_unconfirmed", room=room)
+    return True
 
 
 def _agent_running(room: LiveInterviewRoom) -> bool:
@@ -285,6 +307,12 @@ def state(db: Session, expert: ExpertProfile, session_id: uuid.UUID, locked: Int
     room = _room(db, s)
     if room is not None and room.transport == "fixture" and room.status != "ended":
         _fixture_advance(db, s, room)
+    if room is not None and room.end_requested and room.status != "ended":
+        # The End fallback also runs here (the candidate's page polls while it shows "Finishing"), so it does not
+        # depend on an agent or sweeper surviving.
+        locked_room = _room(db, s, lock=True)
+        if locked_room is not None:
+            end_if_overdue(db, s, locked_room)
     # The candidate's own open room is never "busy": rejoining it doesn't need a free slot (same rule as join).
     own = room is not None and room.status != "ended"
     return {
@@ -436,7 +464,7 @@ def sweep(db: Session) -> int:
         if room.transport == "fixture" and not (expired or lost or end_overdue):
             continue
         if lost or expired or unclaimed_too_long or end_overdue:
-            reason = room.end_requested if end_overdue else \
+            reason = "end_unconfirmed" if end_overdue else \
                 ("agent_lost" if lost else ("deadline" if room.status != "requested" else "agent_error"))
             _close_room(room)
             finalise(db, s, reason, room=room)

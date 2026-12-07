@@ -34,7 +34,8 @@ const END_TEXT: Record<string, string> = {
   completed: "The interview is complete.", deadline: "Time ran out.", candidate_ended: "You ended the interview.",
   room_closed: "The call closed.", no_show: "The interview wasn't joined in time.", abandoned: "The interview wasn't joined in time.",
 };
-const TECHNICAL = new Set(["provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop"]);
+const TECHNICAL = new Set(["provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop",
+  "answer_save_failed", "end_unconfirmed"]);
 
 /** Server-anchored remaining time, re-anchored whenever the server sends a new deadline (ops can add time). */
 function useRemaining(deadline: string | null, serverNow: string | null) {
@@ -290,7 +291,10 @@ export function LiveInterview({ id, onWritten, decided = false }: { id: string; 
     );
   }
 
-  if (s.room?.ending) {
+  const inCall = conn === "connected" || conn === "connecting" || conn === "reconnecting";
+  // While still in the call (e.g. the time limit), the call view stays, so its audio element keeps playing the
+  // interviewer's closing line; the "Finishing" view is for after the candidate has left the call.
+  if (s.room?.ending && !inCall) {
     return (
       <div data-testid="live-finishing">
         <Callout tone="info" title="Finishing your interview…" role="status">
@@ -329,6 +333,7 @@ export function LiveInterview({ id, onWritten, decided = false }: { id: string; 
   return (
     <div className="space-y-4" data-testid="live-call">
       <audio ref={audio} autoPlay />
+      {s.room?.ending && <Callout tone="info" title="The interview is ending">The interviewer is closing the call and saving your last answer.</Callout>}
       <div className={cn("sticky top-16 z-10 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2 text-sm shadow-card backdrop-blur",
         warning ? "border-danger/50 bg-danger-soft/95" : "border-border bg-surface/95")} data-testid="interview-countdown">
         <span className="flex items-center gap-2"><Clock className="size-4" aria-hidden />Time left

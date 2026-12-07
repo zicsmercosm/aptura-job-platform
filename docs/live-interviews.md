@@ -69,7 +69,12 @@ LIVE_INTERVIEW_ENABLED=true docker compose --profile live run --rm live-agent \
 ```
 
 Ending a call: when the candidate presses End, the API records the request and the agent saves the answer in progress
-and finalises within a few seconds; if the agent doesn't, the sweeper finalises after 20 s. When time runs out, the
+and finalises within a few seconds. If the agent doesn't confirm within 20 s, the room is closed and the attempt is
+finalised as `end_unconfirmed`, a technical ending ops can review or void, because the answer in progress may be
+missing. That fallback runs in the agent's sweeper and also in the API whenever the candidate's page polls, so it
+doesn't depend on any agent surviving. An answer the agent could not save ends the call as `answer_save_failed`
+(also technical). Candidate speech counts by when it was spoken: a turn that ended before the deadline is saved even
+if transcription finishes after it. When time runs out, the
 agent re-reads the deadline from the database and commits to the close there, so an ops extension can't arrive after
 the time-up line. A Daily room whose deletion failed is retried by the sweeper.
 
@@ -80,7 +85,7 @@ the time-up line. A Daily room whose deletion failed is retried by the sweeper.
 2. Drain: wait for running calls to end (they stop at their deadline, at most `LIVE_INTERVIEW_MAX_MINUTES` plus a
    minute), or stop the agent (`docker compose --profile live stop live-agent`): running calls end as technical
    endings, which ops can void so they never count as attempts.
-3. Back up the database before any schema rollback. Migration 0011's downgrade refuses to run while live data exists
+3. Back up the database before any schema rollback. Migration 0012 only adds room bookkeeping columns; 0011's downgrade refuses to run while live data exists
    unless `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set, because it drops transcripts and rooms.
 4. To turn it back on, opt in again with `LIVE_INTERVIEW_ENABLED=true` and start the agent.
 
@@ -125,6 +130,13 @@ with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate
 captions, finalisation and the ops transcript.
 
 ## Limitations
+
+- Provider reconciliation (accepted trade-offs for the experiment): Daily creates a room before Aptura commits its
+  record, so if the token or the database commit then fails, a private room can be left without an Aptura owner. No
+  token was issued for it and it expires at the session deadline plus 20 s. An extension Daily rejects is refused;
+  if Daily accepted it but the reply was lost, the Daily room may stay open longer than Aptura's deadline, but the
+  agent still closes the call at Aptura's deadline and deletes the room. A provisioning record written before the
+  provider call would close both gaps before production.
 
 - English only; one interviewer voice; no recordings, avatars or audio analytics (deliberately out of scope).
 - Turn-taking is tuned for a quiet room; heavy background noise or speaker echo without headphones can cut answers.

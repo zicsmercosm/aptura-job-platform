@@ -37,8 +37,6 @@ def upgrade() -> None:
         sa.Column("agent_id", sa.String(80), nullable=True),
         sa.Column("lease_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("end_requested", sa.String(32), nullable=True),
-        sa.Column("end_requested_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("provider_closed", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("joins", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("end_reason", sa.String(32), nullable=True),

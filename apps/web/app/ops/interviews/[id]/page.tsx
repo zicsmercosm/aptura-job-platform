@@ -11,7 +11,8 @@ type LiveSeg = { seq: number; speaker: string; kind: string; question_id: string
 type LiveOps = { transcript: LiveSeg[]; uncertain_segments: number;
   room: { status: string; end_reason: string | null; joins: number; transport: string; events: { at?: string; event?: string }[];
     telemetry: { model?: string; llm_tokens?: { prompt?: number; completion?: number }; response_latency?: { p50?: number; max?: number }; errors?: unknown[]; technical_failure?: boolean } } | null };
-const TECH_END = new Set(["provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop"]);
+const TECH_END = new Set(["provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop",
+  "answer_save_failed", "end_unconfirmed"]);
 
 /** The live interview's speaker-attributed transcript and how the call went. Reviewers decide; nothing here is a score. */
 function LiveTranscript({ live }: { live: LiveOps }) {

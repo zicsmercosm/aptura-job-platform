@@ -218,9 +218,13 @@ def connected_demo(ops) -> None:
     if _done():
         # Additions made after the first connected seed still install on databases that already have it.
         lib = {d["name"]: d for d in ops.get("/ops/interview-library")}
-        if LIVE_INTERVIEW["name"] not in lib or not any(v["status"] == "published" for v in lib[LIVE_INTERVIEW["name"]]["versions"]):
+        if LIVE_INTERVIEW["name"] not in lib:
             print("Adding the experimental live AI interview to the library…")
-            _ensure_interview(ops, lib, LIVE_INTERVIEW)
+            _ensure_interview(ops, lib, LIVE_INTERVIEW)  # created by this run, so its draft is ours to publish
+        elif not any(v["status"] == "published" for v in lib[LIVE_INTERVIEW["name"]]["versions"]):
+            # Someone's unpublished interview with this name: never publish another person's draft.
+            print(f"Skipped the live AI interview: an unpublished '{LIVE_INTERVIEW['name']}' already exists. "
+                  "Publish or rename it in the interview library.")
         print("Connected-experience demo data already present.")
         return
     print("Seeding connected-experience data (job descriptions, interview library, onboarding resources, proposal guidance)…")

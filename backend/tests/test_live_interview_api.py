@@ -95,6 +95,10 @@ def test_live_format_needs_an_agent_with_a_free_slot(ops, monkeypatch, daily):
     r = b.post(f"{API}/me/interviews/{sb['id']}/live/join", json={"consent": True})
     assert r.status_code == 409 and "busy" in r.json()["error"]["message"]
     a.ok("POST", f"{API}/me/interviews/{sa['id']}/live/join", json={"consent": True})  # rejoin never waits for a slot
+    from live_agent import rooms
+    assert len(rooms.claim(1)) == 1  # claimed but not yet in any heartbeat: the slot is still taken
+    r = b.post(f"{API}/me/interviews/{sb['id']}/live/join", json={"consent": True})
+    assert r.status_code == 409 and "busy" in r.json()["error"]["message"]
     with SessionLocal() as db:
         db.get(LiveAgentHeartbeat, "test-agent").seen_at = clock.now() - timedelta(minutes=5)
         db.commit()
@@ -353,7 +357,9 @@ def test_candidate_end_lets_the_agent_save_the_last_answer_then_the_sweeper_back
         db.commit()
     got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
     assert got["status"] == "submitted" and got["answers"]["q1"]["text"] == "Late but in time."
-    assert got["live"]["room"]["end_reason"] == "candidate_ended" and "q1" not in got["timing"]["unanswered"]
+    # Unconfirmed by the agent: the evidence may be incomplete, so it is a technical ending for ops to review or void.
+    assert got["live"]["room"]["end_reason"] == "end_unconfirmed" and got["timing"]["technical_failure"] is True
+    assert "q1" not in got["timing"]["unanswered"]
     # Sealed: once the room has ended no segment is written any more.
     assert asyncio.run(rec.segment({"seq": 2, "speaker": "candidate", "kind": "answer", "question_id": "q2", "text": "Too late."})) is False
 
@@ -438,3 +444,27 @@ def test_live_versions_must_keep_required_questions_within_the_question_limit(op
     draft = d["versions"][0]
     r = ops.post(f"{API}/ops/interview-versions/{draft['id']}/publish", json={})
     assert r.status_code == 422 and "first 1 question" in r.text
+
+
+def test_the_end_fallback_runs_from_the_candidates_page_without_any_agent(ops, monkeypatch, daily):
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "end-api@test.dev")
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/end")
+    assert e.ok("GET", f"{API}/me/interviews/{s['id']}/live")["status"] == "in_progress"  # within the grace period
+    with SessionLocal() as db:
+        room = db.get(LiveInterviewRoom, room_id)
+        room.end_requested_at = clock.now() - timedelta(seconds=live.END_REQUEST_GRACE_SECONDS + 1)
+        db.commit()
+    got = e.ok("GET", f"{API}/me/interviews/{s['id']}/live")  # no sweeper ran: the page's poll finalises it
+    assert got["status"] == "submitted" and got["room"]["status"] == "ended" and got["room"]["end_reason"] == "end_unconfirmed"
+
+
+def test_an_unsaved_last_answer_is_a_technical_ending_even_after_candidate_end(ops, monkeypatch, daily):
+    import asyncio
+
+    from live_agent import rooms
+
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "save-failed@test.dev")
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/end")
+    asyncio.run(rooms.DbRecorder(room_id, s["id"], "m").finish("answer_save_failed", {}))
+    got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+    assert got["live"]["room"]["end_reason"] == "answer_save_failed" and got["timing"]["technical_failure"] is True
