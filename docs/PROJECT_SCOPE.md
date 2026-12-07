@@ -149,7 +149,12 @@ selected project.
   unlinked offer is open.
 - A withdrawal sends the offer its card showed (`shown_offer_id`); if another offer is linked now (for example a retry
   of a withdrawal that already went through, after ops made a replacement offer) it is refused with 409
-  `offer_changed` and the card reloads, so a replay never declines an offer the expert hasn't seen.
+  `offer_changed` and the card reloads, so a replay never declines a linked offer the expert hasn't seen. A withdrawal
+  is an opt-out of the whole opportunity, though: it also declines open offers an older API created without linking
+  them (the card can't show those), as described above.
+- Unlinked offers past their deadline (not yet swept) are expired when the expert answers, so they never block a
+  decline. If a linked newer offer lapses or is released while an earlier unlinked acceptance exists, the card shows
+  that acceptance instead of going back to "interested".
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so

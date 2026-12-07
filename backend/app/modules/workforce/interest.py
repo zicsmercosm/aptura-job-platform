@@ -513,6 +513,10 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
     # Offers an older API made without linking this interest: an accepted one closes the card, an open one must be
     # answered (a withdrawal declines it below; a decline or new interest can't skip it).
     unlinked = _unlinked_offers(db, i)
+    for o in unlinked:  # past its deadline but not yet swept: it's expired, as the sweep would, and blocks nothing
+        if o.status == "offered" and o.expires_at <= clock.now():
+            o.status = "expired"
+    unlinked = [o for o in unlinked if o.status in ("offered", "accepted")]
     taken = next((o for o in unlinked if o.status == "accepted"), None)
     if taken is not None:
         if i.status == "offer_issued" and _linked_live(db, i):
@@ -705,8 +709,16 @@ def offer_answered(db: Session, res: AllocationReservation) -> None:
         _set(i, "declined", None)
     elif res.status in ("released", "expired") and i.status == "offer_issued":
         # An offer that lapses or is released isn't an answer: the card goes back to what the expert last said
-        # (still interested, declined, withdrawn, or not answered yet), so it never counts as new interest.
-        _set(i, _before_offer(i), None, reservation_id=None)
+        # (still interested, declined, withdrawn, or not answered yet), so it never counts as new interest. An earlier
+        # acceptance an older API never linked still stands, though: then the card shows that.
+        earlier = db.scalar(select(AllocationReservation.id).where(
+            AllocationReservation.staffing_request_id == i.staffing_request_id,
+            AllocationReservation.expert_id == i.expert_id, AllocationReservation.week_start == i.week_start,
+            AllocationReservation.status == "accepted", AllocationReservation.id != res.id).limit(1))
+        if earlier is not None:
+            _set(i, "accepted", None, reservation_id=earlier)
+        else:
+            _set(i, _before_offer(i), None, reservation_id=None)
 
 
 def close_request(db: Session, r: StaffingRequest) -> None:
