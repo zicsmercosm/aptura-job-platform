@@ -153,6 +153,23 @@ class Director:
             f"{lead + ' ' if lead else ''}Thank you, that's the end of the interview. Your answers are saved, and a "
             "person at Aptura will review them and make the decision. Goodbye.")))
 
+    def after_continuation(self, answer_text: str, talked_over: Step) -> Step:
+        """The candidate kept answering over the step that had just started, so it was cut off and their answer
+        continues. Decide again, but never repeat the same sentence word for word: say why it is coming again, and
+        never give the full goodbye twice."""
+        step = self.after_answer(answer_text)
+        same = step.kind == talked_over.kind and (step.question.id if step.question else None) == (
+            talked_over.question.id if talked_over.question else None)
+        if not same or not step.say:
+            return step
+        if step.kind == "close":
+            step.say = "Thank you, I've noted that. That's the end of the interview. Goodbye."
+        elif step.kind == "question" and step.question is not None:
+            last = self.index + 1 == len(self.plan.asked_questions)
+            step.say = (f"Sorry, I came in too early. {'Here is the final question.' if last else 'Here is the next question.'} "
+                        f"{step.question.prompt}")
+        return step
+
     def timeout(self) -> Step:
         self.closing = True
         return self._add(Step("timeout", None))

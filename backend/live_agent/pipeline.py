@@ -7,6 +7,7 @@ eject, just after the deadline), so neither the browser nor the model controls t
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -123,7 +124,9 @@ class InterviewDirector(FrameProcessor):
     # thinking pause is not taken as the end of an answer. Any new speech restarts the wait.
     SHORT_ANSWER_WORDS = 20
     HOLD_SHORT_SECONDS = 2.0
-    HOLD_SECONDS = 1.2
+    HOLD_SECONDS = 1.4
+    # An answer that stops mid-sentence ("...and declining and not", "like,") is usually a pause to think.
+    HOLD_UNFINISHED_SECONDS = 2.6
 
     def __init__(self, director: Director, recorder: Recorder, confidence: ConfidenceTracker):
         super().__init__()
@@ -137,6 +140,7 @@ class InterviewDirector(FrameProcessor):
         self.consumed_user = 0
         self.answer = ""            # the candidate's answer so far for the current step
         self.answer_seq: int | None = None
+        self.talked_over: Step | None = None
         self.answer_started: float | None = None
         self.answer_conf: float | None = None
         self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
@@ -210,6 +214,9 @@ class InterviewDirector(FrameProcessor):
         if self.undelivered is not None:
             self.d.restore(self.undelivered)
             self.undelivered = None
+            # They were still answering when the next step started: it was cut off and is decided again, worded so
+            # it never sounds like an unexplained repeat.
+            self.talked_over = self.current_step
         if continuing and self.answer:
             self.answer = f"{self.answer} {fragment}".strip()
         else:
@@ -221,7 +228,8 @@ class InterviewDirector(FrameProcessor):
         if _asks_for_repeat(self.answer) or self.d.closing:
             await self._decide(frame, direction)
             return
-        wait = self.HOLD_SHORT_SECONDS if words < self.SHORT_ANSWER_WORDS else self.HOLD_SECONDS
+        wait = (self.HOLD_UNFINISHED_SECONDS if _unfinished(self.answer)
+                else self.HOLD_SHORT_SECONDS if words < self.SHORT_ANSWER_WORDS else self.HOLD_SECONDS)
         self.held, self.held_frame = True, frame
         self.hold_task = asyncio.create_task(self._release(frame, direction, wait))
 
@@ -231,8 +239,26 @@ class InterviewDirector(FrameProcessor):
         if self.accepting:
             await self._decide(frame, direction)
 
+    async def flush_answer(self):
+        """The call is ending while an answer is held: save it (nothing more is said)."""
+        self._cancel_hold()
+        if self.held and self.answer:
+            self.held, self.held_frame = False, None
+            await self._save_answer()
+
     async def _decide(self, frame: LLMContextFrame, direction: FrameDirection):
         self.held, self.held_frame = False, None
+        await self._save_answer()
+        snap = self.d.snapshot()
+        talked_over, self.talked_over = self.talked_over, None
+        step = (self.d.after_continuation(self.answer, talked_over) if talked_over is not None
+                else self.d.after_answer(self.answer))
+        if step.kind == "timeout":
+            return
+        self.undelivered = snap
+        await self._send(step, frame.context, direction)
+
+    async def _save_answer(self):
         q = self.d.current
         if self.answer_seq is None:
             self.answer_seq = self.next_seq()
@@ -243,12 +269,6 @@ class InterviewDirector(FrameProcessor):
             "stt_confidence": self.answer_conf,
             "uncertain": self.answer_conf is not None and self.answer_conf < LOW_CONFIDENCE,
         })
-        snap = self.d.snapshot()
-        step = self.d.after_answer(self.answer)
-        if step.kind == "timeout":
-            return
-        self.undelivered = snap
-        await self._send(step, frame.context, direction)
 
     async def _send(self, step: Step, context: LLMContext, direction: FrameDirection):
         self.current_step = step
@@ -274,6 +294,17 @@ class InterviewDirector(FrameProcessor):
             "question": q.prompt if q and step.kind in ("intro", "question", "clarify", "resume") else None,
             "question_number": self.d.index + 1, "question_total": len(self.d.plan.asked_questions),
         }))
+
+
+_TRAILING_FILLER = re.compile(r"\b(and|but|so|or|because|like|um+|uh+|er+|the|a|an|to|of|with|which|that|is|was)[,.]?$", re.I)
+
+
+def _unfinished(text: str) -> bool:
+    """Heuristic: the transcript stops mid-sentence (no closing punctuation, or a trailing connective or filler)."""
+    t = text.strip()
+    if not t:
+        return False
+    return t[-1] not in ".?!" or bool(_TRAILING_FILLER.search(t))
 
 
 def _text(m: dict) -> str:
@@ -412,10 +443,17 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         if state["reason"]:
             return
         state["reason"] = reason
+        await directing.flush_answer()
         directing.accepting = False
         await recorder.event("ending", {"reason": reason})
         await worker.queue_frame(EndFrame())
         timers.append(asyncio.create_task(cancel_if_stuck()))
+
+    async def end_after(seconds: float, close_step):
+        await asyncio.sleep(seconds)
+        if directing.current_step is close_step and not directing.held:
+            director.closed = True
+            await end("completed")
 
     async def cancel_if_stuck():
         await asyncio.sleep(15)  # a graceful end normally takes a second or two
@@ -540,7 +578,11 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
             "started_at": None, "ended_at": time.time(), "interrupted": bool(getattr(message, "interrupted", False)),
         })
         if step and step.kind == "close" and not state["reason"]:
-            # Even if the candidate talked over the goodbye, the interview is over: say it once and end.
+            if interrupted:
+                # They were still finishing their answer: let them, then a short goodbye ends the call. If nothing
+                # more comes, end anyway.
+                timers.append(asyncio.create_task(end_after(12.0, step)))
+                return
             director.closed = True
             await asyncio.sleep(1.5)
             await end("completed")

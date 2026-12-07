@@ -151,3 +151,28 @@ def test_reask_speaks_the_question_word_for_word():
     d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
     q = d.opening().question
     assert d.reask(q).say.endswith(q.prompt)
+
+
+def test_a_step_the_candidate_talked_over_is_never_repeated_word_for_word():
+    """Run 5: the candidate was still finishing an answer when the next question (and later the goodbye) started.
+    The answer continues, and the step comes again with different wording; the full goodbye is never said twice."""
+    clock = Clock()
+    d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
+    d.opening()
+    d.after_answer(LONG)  # follow-up on q1
+    snap = d.snapshot()
+    q2 = d.after_answer(LONG)
+    assert q2.kind == "question" and q2.question.id == "q2"
+    d.restore(snap)  # the candidate kept talking over it
+    again = d.after_continuation(LONG + " and the retention trend", q2)
+    assert again.kind == "question" and again.question.id == "q2"
+    assert again.say != q2.say and again.say.startswith("Sorry, I came in too early.") and q2.question.prompt in again.say
+
+    d.after_answer(LONG)  # follow-up on q2
+    d.after_answer(LONG)  # q3, the final question
+    snap = d.snapshot()
+    bye = d.after_answer(LONG)
+    assert bye.kind == "close"
+    d.restore(snap)
+    short = d.after_continuation(LONG, bye)
+    assert short.kind == "close" and short.say != bye.say and "Goodbye" in short.say
