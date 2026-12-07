@@ -7,11 +7,12 @@ import { ReasonModal } from "@/components/reason-modal";
 import { HubEditor } from "@/components/hub-editor";
 import { InterviewStepBadges } from "@/components/interview-step-badges";
 import { ProjectPolicyEditor } from "@/components/project-policy";
+import { useOptionalProjectScope } from "@/components/project-scope";
 import { ProposalFormsPanel } from "@/components/proposal-builder";
 import { StaffingPanel } from "@/components/staffing-panel";
 import { Check, Minus, X as XIcon } from "lucide-react";
 import { SwapPanel } from "@/components/motion";
-import { Badge, Button, Callout, Card, Empty, ErrorBox, Field, Input, Modal, PageHeader, PageSkeleton, Select, Spinner, StatusBadge, TabBar, Textarea } from "@/components/ui";
+import { Badge, Button, Callout, Card, Empty, ErrorBox, Field, Input, LinkButton, Modal, PageHeader, PageSkeleton, Select, Spinner, StatusBadge, TabBar, Textarea } from "@/components/ui";
 import { ApiError, api, post, type Blocker } from "@/lib/api";
 import { useMe } from "@/lib/auth";
 import { date } from "@/lib/format";
@@ -22,11 +23,17 @@ type Match = {
   fit: number | null; coverage: number;
   features: Record<string, number | null>; reasons: { kind: "positive" | "negative" | "neutral"; text: string }[];
   readiness: string; readiness_blockers: string[]; low_evidence: boolean;
+  availability?: { week_start: string; confirmed: boolean; spare_minutes: number | null; basis: string; committed_minutes: number; reserved_minutes: number };
 };
 type Matches = {
   policy_version: string; weights: Record<string, number>; embedding_model: string | null; embedding_space: string;
   embedding_current: boolean; results: Match[];
+  preset: string; presets: Record<string, { label: string; description: string; weights: Record<string, number> }>;
+  total: number; page: number; pages: number; page_size: number; week_start: string;
 };
+type Compared = { preset: string; weights: Record<string, number>; labels: Record<string, string>;
+  experts: (Match & { years_experience: number | null; skills: string[]; qualifications: { assessment: string | null; state: string; valid_until: string | null }[] })[] };
+const hours = (m: number | null | undefined) => (m == null ? "unknown" : `${Math.round(m / 6) / 10}h`);
 const ELIGIBILITY: Record<Match["eligibility"], { tone: "success" | "warning" | "danger"; text: string }> = {
   eligible: { tone: "success", text: "Eligible" }, unknown: { tone: "warning", text: "Eligibility unknown" }, ineligible: { tone: "danger", text: "Ineligible" },
 };
@@ -74,7 +81,7 @@ export default function ProjectPage({ params }: { params: Promise<{ id: string }
       <SwapPanel id={tab}>
         {tab === "team" ? <Team p={p} active={active} past={past} onFind={() => setTab("matches")} /> : tab === "matches" ? <MatchList p={p} />
           : tab === "staffing" ? <StaffingPanel projectId={p.id} /> : tab === "hub" ? <HubEditor projectId={p.id} />
-          : tab === "policy" ? <ProjectPolicyEditor projectId={p.id} /> : <ProposalFormsPanel projectId={p.id} />}
+          : tab === "policy" ? <PolicyTab projectId={p.id} /> : <ProposalFormsPanel projectId={p.id} />}
       </SwapPanel>
     </>
   );
@@ -159,44 +166,118 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
 }
 
 function MatchList({ p }: { p: Project }) {
+  const [preset, setPreset] = useState("balanced");
+  const [custom, setCustom] = useState<Record<string, number> | null>(null);
+  const [draftWeights, setDraftWeights] = useState<Record<string, string>>({});
+  const [sort, setSort] = useState("fit");
+  const [order, setOrder] = useState<"desc" | "asc">("desc");
+  const [page, setPage] = useState(1);
   const [minCoverage, setMinCoverage] = useState("0");
   const [showIneligible, setShowIneligible] = useState(false);
+  const [readyOnly, setReadyOnly] = useState(false);
+  const [confirmedOnly, setConfirmedOnly] = useState(false);
+  const [qualified, setQualified] = useState(false);
+  const [minSpare, setMinSpare] = useState("");
+  const [skills, setSkills] = useState("");
+  const [picked, setPicked] = useState<string[]>([]);
+  const [comparing, setComparing] = useState(false);
   const [inviting, setInviting] = useState<Match | null>(null);
-  const { data, isLoading } = useQuery({ queryKey: ["matches", p.id, minCoverage], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?min_coverage=${minCoverage}`) });
+  const params = new URLSearchParams({ sort, order, page: String(page), page_size: "20", min_coverage: minCoverage });
+  if (custom) Object.entries(custom).forEach(([k, v]) => params.set(`w_${k}`, String(v))); else params.set("preset", preset);
+  if (!showIneligible) params.set("eligibility", "eligible,unknown");
+  if (readyOnly) params.set("ready_only", "true");
+  if (confirmedOnly) params.set("availability_confirmed", "true");
+  if (qualified) params.set("qualified", "true");
+  if (minSpare) params.set("min_spare_hours", minSpare);
+  if (skills.trim()) params.set("skills", skills);
+  const qs = params.toString();
+  const { data, isLoading, error } = useQuery({ queryKey: ["matches", p.id, qs], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?${qs}`), placeholderData: (prev) => prev });
   const memberIds = new Set(p.memberships.filter((m) => ACTIVE.includes(m.status)).map((m) => m.expert_id));
+  const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setPage(1); };
+  if (error) return <ErrorBox error={error} />;
   if (isLoading || !data) return <Spinner label="Ranking experts" />;
-  const rows = data.results.filter((r) => showIneligible || r.eligibility !== "ineligible");
+  const rows = data.results;
+  const offset = (data.page - 1) * data.page_size;
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-end gap-4 text-sm">
-        <Field label="Minimum evidence coverage" htmlFor="cov"><Select id="cov" value={minCoverage} onChange={(e) => setMinCoverage(e.target.value)}><option value="0">Any</option><option value="0.5">50%+</option><option value="0.8">80%+</option></Select></Field>
-        <label className="flex items-center gap-2 pb-2"><input type="checkbox" checked={showIneligible} onChange={(e) => setShowIneligible(e.target.checked)} /> Show ineligible</label>
-        <p className="ml-auto pb-2 text-xs text-muted">Policy {data.policy_version} · weights {Object.entries(data.weights).map(([k, w]) => `${FEATURE_LABEL[k] ?? k} ${w}`).join(", ")}. Fit uses only known features; coverage shows how much was known.</p>
-      </div>
+      <Card className="space-y-3">
+        <div className="flex flex-wrap items-end gap-3 text-sm">
+          <Field label="Ranking preset" htmlFor="preset">
+            <Select id="preset" value={custom ? "custom" : preset} onChange={(e) => { if (e.target.value !== "custom") { setCustom(null); reset(setPreset)(e.target.value); } }}>
+              {Object.entries(data.presets).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              {custom && <option value="custom">Custom weights</option>}
+            </Select>
+          </Field>
+          <Field label="Sort by" htmlFor="sort">
+            <Select id="sort" value={sort} onChange={(e) => reset(setSort)(e.target.value)}>
+              <option value="fit">Fit (eligibility first)</option><option value="coverage">Evidence coverage</option>
+              <option value="spare_hours">Spare hours next week</option><option value="experience">Experience</option><option value="name">Name</option>
+            </Select>
+          </Field>
+          <Field label="Order" htmlFor="order"><Select id="order" value={order} onChange={(e) => reset(setOrder)(e.target.value as "asc" | "desc")}><option value="desc">High to low</option><option value="asc">Low to high</option></Select></Field>
+          <Field label="Minimum evidence coverage" htmlFor="cov"><Select id="cov" value={minCoverage} onChange={(e) => reset(setMinCoverage)(e.target.value)}><option value="0">Any</option><option value="0.5">50%+</option><option value="0.8">80%+</option></Select></Field>
+          <Field label="Spare hours next week (min)" htmlFor="spare"><Input id="spare" type="number" min={0} max={80} className="w-24" value={minSpare} onChange={(e) => reset(setMinSpare)(e.target.value)} /></Field>
+          <Field label="Has every skill" htmlFor="skills" hint="Comma-separated"><Input id="skills" className="w-48" value={skills} onChange={(e) => reset(setSkills)(e.target.value)} placeholder="Python, SQL" /></Field>
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm">
+          <label className="flex items-center gap-2"><input type="checkbox" checked={showIneligible} onChange={(e) => reset(setShowIneligible)(e.target.checked)} /> Show ineligible</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={readyOnly} onChange={(e) => reset(setReadyOnly)(e.target.checked)} /> Ready to staff only</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={confirmedOnly} onChange={(e) => reset(setConfirmedOnly)(e.target.checked)} /> Availability confirmed</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={qualified} onChange={(e) => reset(setQualified)(e.target.checked)} /> Holds every required qualification (unexpired)</label>
+        </div>
+        <details className="text-sm">
+          <summary className="cursor-pointer text-primary">Custom weights</summary>
+          <div className="mt-2 flex flex-wrap items-end gap-3">
+            {Object.keys(data.weights).map((k) => (
+              <Field key={k} label={FEATURE_LABEL[k] ?? k} htmlFor={`w-${k}`}>
+                <Input id={`w-${k}`} type="number" min={0} max={100} className="w-20" value={draftWeights[k] ?? String(data.weights[k])}
+                  onChange={(e) => setDraftWeights({ ...draftWeights, [k]: e.target.value })} />
+              </Field>
+            ))}
+            <Button size="sm" variant="secondary" onClick={() => { setCustom(Object.fromEntries(Object.keys(data.weights).map((k) => [k, Math.round(Number(draftWeights[k] ?? data.weights[k]))]))); setPage(1); }}>Apply</Button>
+            {custom && <Button size="sm" variant="ghost" onClick={() => { setCustom(null); setDraftWeights({}); }}>Back to presets</Button>}
+          </div>
+          <p className="mt-1 text-xs text-muted">Whole numbers 0 to 100. A zero leaves that feature out. Eligibility rules are never weights.</p>
+        </details>
+        <p className="text-xs text-muted">{data.presets[data.preset]?.description ?? "Custom weights."} Policy {data.policy_version} · weights {Object.entries(data.weights).map(([k, w]) => `${FEATURE_LABEL[k] ?? k} ${w}`).join(", ")}. Fit uses only known features; coverage shows how much was known. Availability is for the week of {date(data.week_start)}.</p>
+      </Card>
       {!data.embedding_current && <div data-testid="embedding-stale"><Callout tone="neutral" className="text-xs">Semantic similarity is left out of the domain score until the project&apos;s embedding is recomputed for the current text and model ({data.embedding_space}).</Callout></div>}
-      <p className="text-xs text-muted">Fit is a weighted match score on known evidence, not a probability of success. Mandatory requirements are checked separately and never averaged in.</p>
-      {rows.length === 0 ? <Empty title="No eligible experts">Loosen the coverage filter or show ineligible experts to see who is close.</Empty> : rows.map((r, i) => (
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <p className="text-muted" aria-live="polite">{data.total} expert{data.total === 1 ? "" : "s"} match{data.total === 1 ? "es" : ""}</p>
+        {picked.length > 0 && <span className="ml-auto flex items-center gap-2">
+          <span className="text-muted">{picked.length} selected</span>
+          <Button size="sm" variant="secondary" disabled={picked.length < 2} onClick={() => setComparing(true)} data-testid="compare">Compare</Button>
+          <Button size="sm" variant="ghost" onClick={() => setPicked([])}>Clear</Button>
+        </span>}
+      </div>
+      {rows.length === 0 ? <Empty title="No experts match">Loosen the filters or show ineligible experts to see who is close.</Empty> : rows.map((r, i) => (
         <Card key={r.expert_id} className={`space-y-4 ${r.eligibility === "ineligible" ? "opacity-75" : ""}`} data-testid="match-row">
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="flex min-w-0 items-start gap-3">
-              <span className="tnum mt-0.5 w-6 text-right text-sm text-muted">{i + 1}</span>
+              <span className="tnum mt-0.5 w-6 text-right text-sm text-muted">{offset + i + 1}</span>
               <div className="min-w-0">
                 <Link className="font-semibold hover:text-primary hover:underline" href={`/ops/experts/${r.expert_id}`}>{r.name}</Link>
                 <p className="text-sm text-muted">{r.headline}</p>
               </div>
             </div>
-            {memberIds.has(r.expert_id) ? <Badge>On team</Badge> : r.eligibility !== "ineligible" && p.status === "open" && <Button size="sm" onClick={() => setInviting(r)} data-testid="invite">Invite</Button>}
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-muted"><input type="checkbox" checked={picked.includes(r.expert_id)}
+                disabled={!picked.includes(r.expert_id) && picked.length >= 4}
+                onChange={(e) => setPicked(e.target.checked ? [...picked, r.expert_id] : picked.filter((x) => x !== r.expert_id))} aria-label={`Compare ${r.name}`} />Compare</label>
+              {memberIds.has(r.expert_id) ? <Badge>On team</Badge> : r.eligibility !== "ineligible" && p.status === "open" && <Button size="sm" onClick={() => setInviting(r)} data-testid="invite">Invite</Button>}
+            </div>
           </div>
-          <dl className="ml-9 grid grid-cols-2 gap-2 sm:grid-cols-4">
+          <dl className="ml-9 grid grid-cols-2 gap-2 sm:grid-cols-5">
             <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Professional fit</dt><dd className="tnum mt-0.5 text-lg font-semibold leading-tight">{r.fit != null ? Math.round(r.fit) : "–"}<span className="text-xs font-normal text-muted"> /100</span></dd></div>
             <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Mandatory requirements</dt><dd className="mt-1"><Badge dot tone={ELIGIBILITY[r.eligibility].tone}>{ELIGIBILITY[r.eligibility].text}</Badge></dd></div>
             <div className="rounded-lg bg-surface-2 px-3 py-2" title={r.readiness_blockers.join("\n") || undefined}><dt className="text-xs text-muted">Qualification and onboarding</dt><dd className="mt-1"><StatusBadge status={r.readiness} /></dd></div>
             <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Evidence coverage</dt><dd className={`tnum mt-0.5 text-lg font-semibold leading-tight ${r.low_evidence ? "text-warning" : ""}`}>{Math.round(r.coverage * 100)}%</dd></div>
+            <div className="rounded-lg bg-surface-2 px-3 py-2"><dt className="text-xs text-muted">Spare next week</dt><dd className="tnum mt-0.5 text-lg font-semibold leading-tight">{hours(r.availability?.spare_minutes)}<span className="block text-[11px] font-normal text-muted">{r.availability?.confirmed ? "confirmed" : r.availability?.basis === "unknown" ? "not confirmed" : "indicative"}</span></dd></div>
           </dl>
           {r.readiness_blockers.length > 0 && <p className="ml-9 text-xs text-muted">Readiness: {r.readiness_blockers.join(" · ")}</p>}
           <div className="ml-9 grid gap-x-6 gap-y-2 sm:grid-cols-5">
             {Object.keys(data.weights).map((k) => (
-              <div key={k}>
+              <div key={k} className={data.weights[k] === 0 ? "opacity-50" : ""}>
                 <div className="flex justify-between text-xs text-muted"><span>{FEATURE_LABEL[k] ?? k}</span><span className="tnum">{r.features[k] == null ? "unknown" : Math.round(r.features[k] as number)}</span></div>
                 <div className={`mt-1 h-1.5 rounded-full ${r.features[k] == null ? "bg-[repeating-linear-gradient(135deg,var(--border-strong)_0_3px,transparent_3px_6px)]" : "bg-surface-3"}`}>{r.features[k] != null && <div className="h-1.5 rounded-full bg-primary" style={{ width: `${Math.round(r.features[k] as number)}%` }} />}</div>
               </div>
@@ -211,8 +292,43 @@ function MatchList({ p }: { p: Project }) {
           </div>
         </Card>
       ))}
+      {data.pages > 1 && (
+        <nav aria-label="Ranking pages" className="flex items-center justify-center gap-3 text-sm">
+          <Button size="sm" variant="secondary" disabled={data.page <= 1} onClick={() => setPage(data.page - 1)}>Previous</Button>
+          <span className="tnum text-muted">Page {data.page} of {data.pages}</span>
+          <Button size="sm" variant="secondary" disabled={data.page >= data.pages} onClick={() => setPage(data.page + 1)}>Next</Button>
+        </nav>
+      )}
+      {comparing && <CompareModal p={p} ids={picked} query={custom ? Object.entries(custom).map(([k, v]) => `w_${k}=${v}`).join("&") : `preset=${preset}`} onClose={() => setComparing(false)} />}
       {inviting && <InviteModal p={p} m={inviting} onClose={() => setInviting(null)} />}
     </div>
+  );
+}
+
+function CompareModal({ p, ids, query, onClose }: { p: Project; ids: string[]; query: string; onClose: () => void }) {
+  const q = useQuery({ queryKey: ["compare", p.id, ids.join(","), query], queryFn: () => api<Compared>(`/ops/projects/${p.id}/compare?expert_ids=${ids.join(",")}&${query}`) });
+  return (
+    <Modal open onClose={onClose} title="Compare experts" size="lg">
+      {q.isLoading ? <Spinner label="Comparing" /> : q.error ? <ErrorBox error={q.error} /> : q.data && (
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm" data-testid="compare-table">
+            <thead><tr><th scope="col" className="sr-only">Measure</th>{q.data.experts.map((e) => <th key={e.expert_id} scope="col" className="px-2 py-1 text-left font-semibold">{e.name}</th>)}</tr></thead>
+            <tbody className="divide-y divide-border">
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Fit / coverage</th>{q.data.experts.map((e) => <td key={e.expert_id} className="tnum px-2">{e.fit ?? "–"} · {Math.round(e.coverage * 100)}%</td>)}</tr>
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Mandatory requirements</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2"><Badge tone={ELIGIBILITY[e.eligibility].tone}>{ELIGIBILITY[e.eligibility].text}</Badge></td>)}</tr>
+              {Object.keys(q.data.weights).map((k) => (
+                <tr key={k}><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">{q.data!.labels[k] ?? k}</th>{q.data!.experts.map((e) => <td key={e.expert_id} className="tnum px-2">{e.features[k] == null ? "unknown" : Math.round(e.features[k] as number)}</td>)}</tr>
+              ))}
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Experience</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2">{e.years_experience == null ? "unknown" : `${e.years_experience} years`}</td>)}</tr>
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Readiness</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2"><StatusBadge status={e.readiness} /></td>)}</tr>
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Required qualifications</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2 text-xs">{e.qualifications.length ? e.qualifications.map((x) => `${x.assessment}: ${x.state}`).join("; ") : "none required"}</td>)}</tr>
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Spare next week</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2">{hours(e.availability?.spare_minutes)} {e.availability?.confirmed ? "(confirmed)" : "(not confirmed)"}</td>)}</tr>
+              <tr><th scope="row" className="py-1.5 pr-2 text-left font-normal text-muted">Skills</th>{q.data.experts.map((e) => <td key={e.expert_id} className="px-2 text-xs">{e.skills.join(", ")}</td>)}</tr>
+            </tbody>
+          </table>
+        </div>
+      )}
+    </Modal>
   );
 }
 
@@ -246,5 +362,20 @@ function InviteModal({ p, m, onClose }: { p: Project; m: Match; onClose: () => v
         <div className="flex justify-end gap-2"><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={invite.isPending} disabled={rate === ""} onClick={() => invite.mutate()} data-testid="confirm-invite">Send invitation</Button></div>
       </div>
     </Modal>
+  );
+}
+
+
+/** Project ops configure policy from approved templates in the compliance workspace; the free-form editor is for
+ * compliance owners (the API enforces the same split). */
+function PolicyTab({ projectId }: { projectId: string }) {
+  const scope = useOptionalProjectScope();
+  if (scope?.has("compliance.manage")) return <ProjectPolicyEditor projectId={projectId} />;
+  return (
+    <Callout tone="info" title="Configured in the compliance workspace"
+      action={<LinkButton href="/ops/compliance" variant="secondary" size="sm">Open compliance</LinkButton>}>
+      Choose approved templates, preview what experts will see and publish a new version there. Wording no template
+      covers goes to a compliance owner as a custom request.
+    </Callout>
   );
 }

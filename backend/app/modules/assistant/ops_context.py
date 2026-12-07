@@ -22,10 +22,11 @@ RANKING_HELP = {
     "how_fit_works": "Fit = weighted average of the known features only, divided by the weights of the known features. "
                      "Coverage shows how much of the weighting was known. Mandatory requirements are guards (an "
                      "expert who fails one is ineligible), not weights. Unknown KPIs stay unknown; they never count as 0.",
-    "presets": "balanced, skills_first, availability_first, quality_first, or custom weights (validated, 0-10 each).",
-    "filters": "eligible only, ready to staff, minimum fit, minimum coverage, required skills, minimum spare hours "
-               "next week, availability confirmed, qualifications valid (expired ones count as missing).",
-    "sorting": "fit, coverage, spare hours or name; ties break by name so pages are stable.",
+    "presets": "balanced, skills_first, quality_first, experience_first, or custom weights (whole numbers 0-100; "
+               "a zero weight leaves that feature out).",
+    "filters": "eligibility, ready to staff, minimum fit, minimum coverage, required skills, minimum spare hours next "
+               "week, availability confirmed, qualified (expired passes count as missing), hide low evidence.",
+    "sorting": "fit (eligibility first), coverage, spare hours, experience or name; unknown values sort last.",
 }
 
 

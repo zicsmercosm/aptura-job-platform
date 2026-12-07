@@ -3,6 +3,8 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { AiOriginBadge, AiWorking } from "@/components/ai";
+import { ComplianceWorkspace, ReviewQueue, type RequestPrefill } from "@/components/compliance-workspace";
+import { NeedsProject, useProjectScope } from "@/components/project-scope";
 import { Badge, Button, Callout, Card, ErrorBox, FindingList, PageHeader, SectionHeader, Select, Spinner, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 import { SubjectPicker, type Subject } from "@/components/subject-picker";
@@ -27,6 +29,8 @@ function Compliance() {
   const pre = params.get("subject_type") && params.get("subject_id") ? { type: params.get("subject_type")!, id: params.get("subject_id")!, label: params.get("label") ?? "Selected item" } : null;
   const pol = useQuery({ queryKey: ["policies"], queryFn: () => api<Policies>("/compliance/policies") });
   const integ = useQuery({ queryKey: ["integrations"], queryFn: () => api<Integration[]>("/ops/integrations") });
+  const { has, projectName } = useProjectScope();
+  const [prefill, setPrefill] = useState<RequestPrefill>(null);
   const [message, setMessage] = useState("");
   const [subjectType, setSubjectType] = useState(pre?.type ?? "");
   const [subject, setSubject] = useState<Subject | null>(pre ? { id: pre.id, label: pre.label, detail: "" } : null);
@@ -35,21 +39,15 @@ function Compliance() {
   });
   return (
     <>
-      <PageHeader title="Compliance" subtitle="One shared policy service checks publication, assessment start, submission, onboarding and staffing. Levels: platform (mandatory) → project → assessment → proposal; lower levels can only add rules." />
+      <PageHeader title="Compliance" eyebrow={projectName ?? undefined}
+        subtitle="Platform safeguards are locked. Configure this project from approved templates, preview what experts will see, and publish a new version; anything else is a custom request for a compliance owner." />
       <div className="grid gap-6 lg:grid-cols-[1fr_380px]">
         <div className="space-y-4">
-          <Card className="space-y-3">
-            <SectionHeader title="Platform-mandatory policies" description="Apply to every project; lower levels can only add rules." />
-            {pol.isLoading ? <Spinner /> : <ErrorBox error={pol.error} />}
-            {pol.data?.platform.map((p) => (
-              <div key={p.id} className="rounded-lg border border-border p-3 text-sm">
-                <p className="font-medium">{p.title} <Badge>{p.id} v{p.version}</Badge></p>
-                <p className="mt-1">{p.text}</p>
-                {p.declaration && <p className="mt-1 text-xs text-muted">Declaration at submission: “{p.declaration}”</p>}
-              </div>
-            ))}
-            <p className="text-xs text-muted">Outcomes: allowed, warning, human review required, blocked. Not legal advice; the platform is not certified or claimed to be GDPR compliant.</p>
-          </Card>
+          <NeedsProject what="its compliance workspace">{(projectId) => <ComplianceWorkspace projectId={projectId} prefill={prefill} />}</NeedsProject>
+          {has("compliance.manage") && <ReviewQueue />}
+          {!pol.data && pol.isLoading && <Spinner />}
+          <ErrorBox error={pol.error} />
+          <p className="text-xs text-muted">Outcomes: allowed, warning, human review required, blocked. Not legal advice; the platform is not certified or claimed to be GDPR compliant.</p>
           <Card className="space-y-2">
             <SectionHeader title="External systems" description="Integrations that are disabled or simulated in this build." />
             {integ.data?.map((i) => (
@@ -59,7 +57,7 @@ function Compliance() {
         </div>
         <Card className="space-y-3 self-start">
           <SectionHeader title="Compliance assistant" />
-          <p className="text-xs leading-relaxed text-muted">Explains policies and the backend&apos;s findings. It can&apos;t change a policy or waive a finding; suggestions are only suggestions.</p>
+          <p className="text-xs leading-relaxed text-muted">Recommends templates for {projectName ?? "the selected project"}, explains policies and the backend&apos;s findings, and suggests wording. It can&apos;t publish, change permissions or waive a finding; suggestions are only suggestions.</p>
           <Select aria-label="About" value={subjectType} onChange={(e) => { setSubjectType(e.target.value); setSubject(null); }}>{SUBJECTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</Select>
           {subject && <p className="text-xs">About: <Badge tone="info">{subject.label}</Badge></p>}
           <SubjectPicker type={subjectType} value={subject} onChange={setSubject} />
@@ -72,7 +70,10 @@ function Compliance() {
               <AiOriginBadge origin={ask.data.provider === "ai" ? "ai" : "fixture"} model={ask.data.model} label={ask.data.provider === "ai" ? "AI explanation" : undefined} />
               <p className="whitespace-pre-wrap leading-relaxed">{ask.data.answer}</p>
               {ask.data.binding_findings.length > 0 && <div><p className="font-medium">Binding findings (from the backend)</p><p className="text-xs text-muted">These come from the policy service, not the AI, and decide what is blocked.</p><FindingList findings={ask.data.binding_findings} /></div>}
-              {ask.data.suggestions.length > 0 && <Callout tone="neutral" title="AI suggestions (not binding)"><ul className="list-disc pl-5">{ask.data.suggestions.map((s) => <li key={s}>{s}</li>)}</ul></Callout>}
+              {ask.data.suggestions.length > 0 && <Callout tone="neutral" title="AI suggestions (not binding)"><ul className="list-disc space-y-1 pl-5">{ask.data.suggestions.map((s) => (
+                <li key={s}>{s}{projectName && <> <button type="button" className="text-xs text-primary hover:underline"
+                  onClick={() => { setPrefill({ title: "Suggested declaration", rationale: `Suggested by the assistant for: ${message}`, text: s, ai: true });
+                    document.getElementById("custom-request")?.scrollIntoView({ behavior: "smooth" }); }}>Use as a custom request draft</button></>}</li>))}</ul></Callout>}
               {ask.data.cited_policy_ids.length > 0 && <p className="text-xs text-muted">Cited: {ask.data.cited_policy_ids.join(", ")}</p>}
               {!!ask.data.links?.length && <p className="flex flex-wrap gap-2 text-xs">{ask.data.links.map((l) => <a key={l.href} className="text-primary hover:underline" href={l.href}>{l.label}</a>)}</p>}
               {ask.data.escalation && <p className="text-xs text-muted">{ask.data.escalation}</p>}

@@ -381,6 +381,7 @@ def workspace(db: Session, project, can_manage: bool) -> dict:
         "templates": [template_out(t, _recommended(t, project)) for t in templates],
         "current": ({**service.project_policy_out(current), "applies_to": list(current.applies_to or []),
                      "templates": [f"{by_id[t].title} v{by_id[t].version}" for t in (current.template_ids or []) if t in by_id],
+                     "template_ids": [str(t) for t in (current.template_ids or [])],
                      "published_at": current.published_at.isoformat() if current.published_at else None}
                     if current else None),
         "history": [{**service.project_policy_out(p), "applies_to": list(p.applies_to or []),
