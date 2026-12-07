@@ -15,7 +15,7 @@ export function AssessmentPicker({ value, onChange }: { value: string[]; onChang
           <label key={a.id} className="flex cursor-pointer items-start gap-3 rounded-lg border border-border p-3 hover:bg-surface-2">
             <input type="checkbox" className="mt-1" checked={on} onChange={() => onChange(on ? value.filter((x) => x !== vid) : [...value, vid])} />
             <span className="text-sm">
-              <span className="font-medium">{a.name}</span> <Badge>{a.kind}</Badge> <span className="text-muted">v{a.latest!.version} · {a.latest!.question_count} questions · pass {a.latest!.passing_score}% · {a.latest!.max_attempts} attempts</span>
+              <span className="font-medium">{a.name}</span> <Badge>{a.kind}</Badge> <span className="text-muted">v{a.latest!.version} · {a.latest!.question_count} questions · pass {a.latest!.passing_score}% · {a.latest!.max_attempts} attempt{a.latest!.max_attempts === 1 ? "" : "s"}</span>
               {on && <span className="ml-2 text-xs text-primary">Step {value.indexOf(vid) + 1}</span>}
             </span>
           </label>

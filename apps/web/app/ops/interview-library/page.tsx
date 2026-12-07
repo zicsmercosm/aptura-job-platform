@@ -31,7 +31,7 @@ export default function InterviewLibrary() {
                   </div>
                   {d.description && <p className="text-sm text-muted">{d.description}</p>}
                   {d.competencies.length > 0 && <p className="flex flex-wrap gap-1">{d.competencies.map((c) => <Badge key={c}>{c}</Badge>)}</p>}
-                  {d.latest && <p className="text-xs text-muted">{d.latest.questions.length} questions{d.latest.duration_minutes ? ` · ${d.latest.duration_minutes} min` : " · untimed"} · {d.latest.max_attempts} attempts · valid {d.latest.validity_days} days{d.latest.adaptive ? " · adaptive" : ""}</p>}
+                  {d.latest && <p className="text-xs text-muted">{d.latest.questions.length} question{d.latest.questions.length === 1 ? "" : "s"}{d.latest.duration_minutes ? ` · ${d.latest.duration_minutes} min` : " · untimed"} · {d.latest.max_attempts} attempt{d.latest.max_attempts === 1 ? "" : "s"} · valid {d.latest.validity_days} days{d.latest.adaptive ? " · adaptive" : ""}</p>}
                 </Card>
               </Link>
             </StaggerItem>
