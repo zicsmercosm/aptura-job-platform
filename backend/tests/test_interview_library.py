@@ -146,7 +146,13 @@ def test_timed_interview_server_deadline_reconnect_adjustment_and_void(ops):
         clock.set_now(t0)
         s = e.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
         assert s["deadline_at"] is None and s["duration_minutes"] == 20  # the timer starts only when the expert starts
+        # The questions are released by Start, together with the clock: not in the list or detail before it.
+        assert s["questions"] == [] and s["question_count"] >= 1
+        assert all(x["questions"] == [] for x in e.ok("GET", f"{API}/me/interviews") if x["id"] == s["id"])
+        assert e.ok("GET", f"{API}/me/interviews/{s['id']}")["questions"] == []
+        assert ops.ok("GET", f"{API}/ops/interviews/{s['id']}")["questions"]  # ops still see them
         s = e.ok("POST", f"{API}/me/interviews/{s['id']}/start")
+        assert s["questions"]
         deadline = s["deadline_at"]
         clock.set_now(t0 + timedelta(minutes=10))
         e.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/q1", json={"text": "Backoff with jitter."})

@@ -433,10 +433,12 @@ def _version_meta(db: Session, s: InterviewSession) -> dict:
             "followups_left": max(v.max_followups - asked, 0) if v.adaptive else 0, "note": library.NOT_GUARANTEE}
 
 
-def expert_view(db: Session, s: InterviewSession) -> dict:
+def expert_view(db: Session, s: InterviewSession, *, reveal: bool = False) -> dict:
     """What the expert sees: questions, their own answers and the human decision. Not the AI evaluation, the rubric or
-    any reviewer guidance."""
+    any reviewer guidance. A timed interview's questions are released only by Start, which also starts the clock (and
+    restricted assistant mode), so they can't be read before the timed window; ops views pass reveal=True."""
     meta = _version_meta(db, s)
+    held = not reveal and s.status == "invited" and bool((s.timing or {}).get("duration_minutes"))
     return {"id": str(s.id), **meta, "status": s.status, "instructions": s.instructions, "attempt_no": s.attempt_no,
             "source": s.source, "due_at": s.due_at.isoformat() if s.due_at else None,
             "started_at": s.started_at.isoformat() if s.started_at else None,
@@ -444,7 +446,9 @@ def expert_view(db: Session, s: InterviewSession) -> dict:
             "duration_minutes": (s.timing or {}).get("duration_minutes"),
             "timing": {k: v for k, v in (s.timing or {}).items() if k in ("finalised_by", "unanswered", "extra_minutes")},
             "questions": [{"id": q["id"], "prompt": q["prompt"], "max_minutes": q.get("max_minutes"), "type": q.get("type", "open"),
-                           "required": q.get("required", True), "followup": q.get("source") == "adaptive"} for q in s.questions],
+                           "required": q.get("required", True), "followup": q.get("source") == "adaptive"}
+                          for q in ([] if held else s.questions)],
+            "question_count": len(s.questions),
             "answers": s.answers, "outcome": s.outcome if s.status == "decided" else None,
             "valid_until": s.valid_until.isoformat() if s.valid_until and s.status == "decided" else None,
             "feedback": s.decision_reason if s.status == "decided" else None,
@@ -455,7 +459,7 @@ def ops_view(db: Session, s: InterviewSession) -> dict:
     from sqlalchemy import select
 
     audio = db.scalars(select(InterviewAudio).where(InterviewAudio.session_id == s.id).order_by(InterviewAudio.created_at)).all()
-    view = expert_view(db, s)
+    view = expert_view(db, s, reveal=True)
     return {**view, "expert_id": str(s.expert_id), "expert_name": db.get(ExpertProfile, s.expert_id).full_name,
             "template": view["name"], "questions": s.questions, "rubric": s.rubric or [], "evaluation": s.evaluation,
             "decision_scores": s.decision_scores, "timing": s.timing or {},
