@@ -67,3 +67,37 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await expect(t).toContainText("Test transport (scripted)");
   await ctx.close();
 });
+
+test("live interview: ending early shows the outcome and the transcript in the order it was said", async ({ browser }) => {
+  test.setTimeout(120_000);
+  const ctx = await browser.newContext({ permissions: ["microphone", "camera"] });
+  const expert = await ctx.newPage();
+  await login(expert, "maya.chen@example.com", /\/expert/);
+  const avail = await (await expert.request.get("/api/v1/interviews/live/availability")).json();
+  test.skip(avail.transport !== "fixture", "Needs LIVE_INTERVIEW_ENABLED=true and LIVE_INTERVIEW_TRANSPORT=fixture");
+  await expert.goto("/expert/interviews");
+  await expert.getByTestId("catalogue-item").filter({ hasText: NAME }).getByRole("button", { name: /Start interview|Continue/ }).click();
+  const setup = expert.getByTestId("live-setup");
+  await setup.getByRole("checkbox").check();
+  await setup.getByRole("button", { name: "Start live interview" }).click();
+  const call = expert.getByTestId("live-call");
+  // Wait until the scripted candidate has answered once, so the transcript has both speakers.
+  await expect(call.getByTestId("live-captions")).toContainText("You:", { timeout: 20_000 });
+
+  await call.getByRole("button", { name: "End interview" }).click();
+  await expert.getByRole("dialog").getByRole("button", { name: "End interview" }).click();
+  const ended = expert.getByTestId("live-ended");
+  await expect(ended).toBeVisible({ timeout: 15_000 });
+  await expect(ended.getByText("You ended the interview.")).toBeVisible();
+  // Chronological: the interviewer's opening comes before the candidate's first answer.
+  const lines = await ended.getByTestId("live-captions").locator("p").allInnerTexts();
+  const first = lines.findIndex((l) => l.startsWith("Interviewer:"));
+  const answer = lines.findIndex((l) => l.startsWith("You:"));
+  expect(first).toBeGreaterThanOrEqual(0);
+  expect(answer).toBeGreaterThan(first);
+  // A refresh keeps the ended state: no rejoin is offered.
+  await expert.reload();
+  await expect(expert.getByTestId("live-ended")).toBeVisible();
+  await expect(expert.getByRole("button", { name: /Rejoin live interview/ })).toHaveCount(0);
+  await ctx.close();
+});

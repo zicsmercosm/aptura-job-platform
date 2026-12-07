@@ -127,8 +127,11 @@ Synthetic FP&A interview (three questions), 5-minute limit, one candidate on a l
 Latency (run 1, p50): Haiku first token 0.36–0.53 s, Deepgram TTS first audio ~0.20 s, STT ~0.38 s; end of candidate
 speech to interviewer speech ~1.3–2.3 s (most of it is the deliberate hold that stops the interviewer cutting in).
 
-Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`), and a Playwright test
-with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, countdown, refresh and rejoin,
+Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`); the interviewer's
+turn-taking with scripted turns (`test_live_pipeline.py`: repeat requests, late transcripts, the deadline, failed
+saves), which needs the agent's dependencies and is skipped without them
+(`pip install -r requirements-live.txt -r requirements-dev.txt && pytest tests/test_live_pipeline.py`); and Playwright tests
+with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, ending early, countdown, refresh and rejoin,
 captions, finalisation and the ops transcript.
 
 ## Limitations
