@@ -425,7 +425,9 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
     for i in rows:
         st = shown_status(i)
         r = i.request
-        member = i.membership_id is not None or db.scalar(select(ProjectMembership.id).where(
+        # Current membership only: the membership saved when the expert was targeted is history, and a removed or
+        # completed member no longer sees the client project's name or the request's notes.
+        member = db.scalar(select(ProjectMembership.id).where(
             ProjectMembership.project_id == r.project_id, ProjectMembership.expert_id == expert.id,
             ProjectMembership.status.in_(("assigned", "ready", "requirements_pending")))) is not None
         w = weeks.setdefault(i.week_start, {"week_start": i.week_start.isoformat(),
@@ -454,6 +456,8 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
             "can_update": st in ("awaiting_response", "interested", "declined", "withdrawn") and accepting_responses(r),
             "can_withdraw": st in ("interested", "offer_issued") and accepting_responses(r),
             "offer_id": str(i.reservation_id) if st == "offer_issued" and i.reservation_id else None,
+            # Changes with every answer or offer: a withdrawal names it, so a replayed one can't undo later consent.
+            "version": len(i.history or []),
         })
     out = list(weeks.values())
     # Totals per currency only: different currencies are never added together.
@@ -482,7 +486,7 @@ def _shown(comp: dict) -> dict:
 
 def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: str, hours: float | None,
             total_hours: float | None, actor: User, shown_terms: dict | None = None,
-            shown_offer_id: uuid.UUID | None = None) -> StaffingInterest:
+            shown_offer_id: uuid.UUID | None = None, shown_version: int | None = None) -> StaffingInterest:
     peek = db.get(StaffingInterest, interest_id)
     if peek is None or peek.expert_id != expert.id:
         raise not_found("Opportunity")
@@ -535,7 +539,7 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
             raise conflict("nothing_to_withdraw", "There's no interest to withdraw")
         shown = str(shown_offer_id) if shown_offer_id else None
         linked = str(i.reservation_id) if i.status == "offer_issued" and i.reservation_id else None
-        if linked != shown:
+        if linked != shown or shown_version != len(i.history or []):
             raise conflict("offer_changed", "The offer for this opportunity changed since the page loaded. Check it "
                            "and withdraw again", [Blocker("offer_changed", "A different offer is linked now")])
         if i.status == "offer_issued" and i.reservation_id:
@@ -698,6 +702,16 @@ def repair_lapsed_links(db: Session) -> int:
     return len(rows)
 
 
+def _accepted_offer(db: Session, i: StaffingInterest, exclude: uuid.UUID | None = None) -> uuid.UUID | None:
+    """An accepted offer for this opportunity (e.g. one an older API accepted without linking the interest)."""
+    q = select(AllocationReservation.id).where(
+        AllocationReservation.staffing_request_id == i.staffing_request_id, AllocationReservation.expert_id == i.expert_id,
+        AllocationReservation.week_start == i.week_start, AllocationReservation.status == "accepted")
+    if exclude is not None:
+        q = q.where(AllocationReservation.id != exclude)
+    return db.scalar(q.limit(1))
+
+
 def offer_answered(db: Session, res: AllocationReservation) -> None:
     """Called after an expert accepts or declines an offer (and when an offer is released or expires)."""
     i = _for_reservation(db, res)
@@ -711,10 +725,7 @@ def offer_answered(db: Session, res: AllocationReservation) -> None:
         # An offer that lapses or is released isn't an answer: the card goes back to what the expert last said
         # (still interested, declined, withdrawn, or not answered yet), so it never counts as new interest. An earlier
         # acceptance an older API never linked still stands, though: then the card shows that.
-        earlier = db.scalar(select(AllocationReservation.id).where(
-            AllocationReservation.staffing_request_id == i.staffing_request_id,
-            AllocationReservation.expert_id == i.expert_id, AllocationReservation.week_start == i.week_start,
-            AllocationReservation.status == "accepted", AllocationReservation.id != res.id).limit(1))
+        earlier = _accepted_offer(db, i, exclude=res.id)
         if earlier is not None:
             _set(i, "accepted", None, reservation_id=earlier)
         else:
@@ -724,7 +735,12 @@ def offer_answered(db: Session, res: AllocationReservation) -> None:
 def close_request(db: Session, r: StaffingRequest) -> None:
     for i in db.scalars(select(StaffingInterest).where(StaffingInterest.staffing_request_id == r.id,
                                                        StaffingInterest.status.in_(LIVE))).all():
-        _set(i, "expired", None)
+        # Closing releases open offers; an acceptance (one an older API never linked included) still stands.
+        taken = _accepted_offer(db, i)
+        if taken is not None:
+            _set(i, "accepted", None, reservation_id=taken)
+        else:
+            _set(i, "expired", None)
 
 
 __all__ = ["Project"]

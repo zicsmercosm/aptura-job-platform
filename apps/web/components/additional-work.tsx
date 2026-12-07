@@ -16,7 +16,7 @@ type Opp = {
   potential_earnings: { amount: string | null; amount_max?: string | null; currency: string | null; method: string; note: string;
     expected_tasks?: { min: number; max: number } | null };
   task_minutes?: { min: number; max: number } | null;
-  requirements: { code: string; message: string }[]; deadline: string; accepting_responses: boolean; can_update: boolean; can_withdraw: boolean; offer_id: string | null;
+  requirements: { code: string; message: string }[]; deadline: string; accepting_responses: boolean; can_update: boolean; can_withdraw: boolean; offer_id: string | null; version: number;
 };
 type Week = { week_start: string; starts_at: string; capacity: Potential; opportunities: Opp[]; potential_earnings_by_currency: Record<string, string> };
 type Mine = { weeks: Week[]; notice: string; illustrative_weekly_hours: number };
@@ -65,7 +65,7 @@ function OppRow({ o, week, illustrative }: { o: Opp; week: Week; illustrative: n
       // The terms on screen: a first answer is refused if they changed meanwhile, so what's saved is what was shown.
       shown_terms: { rate: o.rate, currency: o.currency, rate_unit: o.rate_unit, rate_basis: o.rate_basis, task_minutes: o.task_minutes },
       // The offer on screen: a withdrawal is refused if another one is linked now, so it never declines an unseen offer.
-      shown_offer_id: o.offer_id }),
+      shown_offer_id: o.offer_id, shown_version: o.version }),
     onSuccess: (_, action) => {
       qc.invalidateQueries({ queryKey: ["my-opportunities"] });
       qc.invalidateQueries({ queryKey: ["availability-next"] });

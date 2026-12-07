@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 
-// PR 6, CodeRabbit round 10: a withdrawal names the offer the card showed, and an offer_changed refusal reloads the card.
+// PR 6, CodeRabbit rounds 10 and 12: a withdrawal names the offer and the card version it showed, and an offer_changed refusal reloads the card.
 async function login(browser: Browser, email: string): Promise<Page> {
   const page = await (await browser.newContext()).newPage();
   await page.goto("/login");
@@ -22,14 +22,14 @@ function mine() {
         role: null, skills: ["Python"], urgency: "normal", remaining_demand_minutes: 600, status: "offer_issued", interested_minutes: 300,
         rate: "50.00", currency: "USD", rate_unit: "hour", rate_indicative: true, rate_basis: "advertised",
         potential_earnings: { amount: null, currency: null, method: "no_hours", note: "" }, task_minutes: null, requirements: [],
-        deadline: "2026-12-11T12:00:00Z", accepting_responses: true, can_update: false, can_withdraw: true, offer_id: OFFER }] }],
+        deadline: "2026-12-11T12:00:00Z", accepting_responses: true, can_update: false, can_withdraw: true, offer_id: OFFER, version: 3 }] }],
   };
 }
 
 test("withdrawing sends the offer on screen, and an offer_changed refusal reloads the card", async ({ browser }) => {
   const page = await login(browser, "maya.chen@example.com");
   let loads = 0;
-  let sent: { shown_offer_id?: unknown } | null = null;
+  let sent: { shown_offer_id?: unknown; shown_version?: unknown } | null = null;
   await page.route("**/api/v1/me/staffing-opportunities", (route) => { loads += 1; return route.fulfill({ json: mine() }); });
   await page.route("**/api/v1/me/staffing-opportunities/*/respond", async (route) => {
     sent = route.request().postDataJSON();
@@ -42,5 +42,6 @@ test("withdrawing sends the offer on screen, and an offer_changed refusal reload
   const before = loads;
   await card.getByRole("button", { name: "Withdraw interest" }).click();
   await expect.poll(() => sent?.shown_offer_id).toBe(OFFER);
+  expect(sent!.shown_version).toBe(3); // round 12: the card's version, so a replay can't undo a later answer
   await expect.poll(() => loads).toBeGreaterThan(before);
 });

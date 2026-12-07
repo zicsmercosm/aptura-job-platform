@@ -154,7 +154,13 @@ selected project.
   them (the card can't show those), as described above.
 - Unlinked offers past their deadline (not yet swept) are expired when the expert answers, so they never block a
   decline. If a linked newer offer lapses or is released while an earlier unlinked acceptance exists, the card shows
-  that acceptance instead of going back to "interested".
+  that acceptance instead of going back to "interested". Closing or cancelling the request does the same (an
+  accepted offer, linked or not, keeps the card on "accepted").
+- A withdrawal also sends the card's `version` (`shown_version`, which changes with every answer or offer): a replayed
+  withdrawal after a later answer is refused (409 `offer_changed`) instead of undoing it.
+- Member-only details on an opportunity card (the client project's name, the request's notes) follow current
+  membership; the membership saved when the expert was targeted is history only. Ending a membership releases its
+  open offers and updates their cards in the same transaction.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so

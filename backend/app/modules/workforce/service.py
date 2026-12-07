@@ -258,6 +258,9 @@ def release_membership(db: Session, membership: ProjectMembership, reason: str |
     for r in db.scalars(select(AllocationReservation).where(AllocationReservation.membership_id == membership.id,
                                                             AllocationReservation.status == "offered")).all():
         r.status = "released"
+        from app.modules.workforce import interest
+
+        interest.offer_answered(db, r)  # the opportunity card stops showing an offer that can't be answered
 
 
 # --- Profile refresh ------------------------------------------------------------------------------------------

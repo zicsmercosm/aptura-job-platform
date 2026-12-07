@@ -78,6 +78,8 @@ class InterestIn(BaseModel):
     # The offer the card showed (None: no offer). A withdrawal is refused if another offer is linked now (e.g. a retry
     # of a withdrawal that already went through, after ops made a replacement offer), so it never declines one unseen.
     shown_offer_id: uuid.UUID | None = None
+    # The card's version (required to withdraw): a replayed withdrawal after a later answer is refused, not reapplied.
+    shown_version: int | None = Field(default=None, ge=0)
 
 
 class OfferIn(BaseModel):
@@ -158,7 +160,7 @@ def respond_opportunity(interest_id: uuid.UUID, body: InterestIn, user: User = D
     e = experts.profile_for_user(db, user)
     interest.respond(db, e, interest_id, body.action, body.hours, body.total_hours, user,
                      shown_terms=body.shown_terms.model_dump() if body.shown_terms else None,
-                     shown_offer_id=body.shown_offer_id)
+                     shown_offer_id=body.shown_offer_id, shown_version=body.shown_version)
     db.commit()
     return interest.my_opportunities(db, e)
 

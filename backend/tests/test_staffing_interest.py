@@ -56,6 +56,8 @@ def answer_raw(e, oid, body):
         body = {**body, "shown_terms": {k: o[k] for k in ("rate", "currency", "rate_unit", "rate_basis", "task_minutes")} if o else None}
     if "shown_offer_id" not in body:
         body = {**body, "shown_offer_id": o["offer_id"] if o else None}
+    if "shown_version" not in body:
+        body = {**body, "shown_version": o["version"] if o else None}
     return e.post(f"{API}/me/staffing-opportunities/{oid}/respond", json=body)
 
 
