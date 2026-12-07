@@ -433,12 +433,16 @@ _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|
                        r"(it|this|that|them|these|those)\b.{0,30}\bfor\s+me\b", re.I | re.S)
 # An explanation that governs the verb directly ("explain how to complete it for me"); a separate request later in the
 # sentence ("explain the upload process, but I want you to write it for me") is not covered.
-_HOW_TO = re.compile(r"\b(?:how\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)|(?:steps?|process|way)\s+to\s+)"
-                     r"(?:\w+ly\s+)*$", re.I)
+_HOW_TO = re.compile(r"(?:\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)"
+                     r"|\b(?:explain|show|tell|describe|list|outline|walk\s+me\s+through)\b[^.?!:;,]{0,30}"
+                     r"\b(?:steps?|process)\s+to\s+)(?:\w+ly\s+)*$", re.I)
 # "Answer these proposal questions for me: where do I upload files?" lists the expert's own logistics questions; it is
-# not a request to write the proposal.
-_LOGISTICS_AFTER = re.compile(r"^\s*[:\-\u2013\u2014]\s*(where|when|how|what|which|who)\b[^.]*\b(upload|deadline|due|submit|"
-                              r"attach|save|find|time\s*zone|pay|payment|send|withdraw|extend|extension)\b", re.I)
+# not a request to write the proposal. Only where/when questions about logistics and "how do I <procedure>" count:
+# "which solution should I submit" or "how do I find the derivative" ask about the work itself.
+_LOGISTICS_AFTER = re.compile(
+    r"^\s*[:\-\u2013\u2014]\s*(?:(?:where|when)\b[^.]*\b(?:upload|deadline|due|submit|attach|save|time\s*zone|pay|"
+    r"payment|send|withdraw|extend|extension)\b|how\s+(?:do|can|should)\s+i\s+(?:upload|submit|attach|send|withdraw|"
+    r"extend|change|save)\b)", re.I)
 _CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
 
 

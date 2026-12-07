@@ -205,7 +205,10 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   from elsewhere for that one question (another tab's record is taken over only once idle, checked every 30 seconds); a
   browser upgrading from the pre-PR local-only draft restores its differing answers over the server draft once (the
   old record has no timestamp to compare); a deadline auto-submit can win against a file replacement still uploading,
-  finalising the previously uploaded file.
+  finalising the previously uploaded file; the job-description publish gate trusts the `ai_assisted` and
+  `human_reviewed` flags saved with the description, so an ops editor or integration could save AI-drafted text
+  without its flag or keep the review flag after changing the text (binding the review to a server-recorded draft
+  revision is the follow-up; experts cannot publish either way).
 - **Task-platform hours** are treated as unverified; an approver (any ops user other than
   the one who entered or imported the record) must confirm them before approving an hourly record. There is no separate
   finance role yet.
@@ -261,13 +264,15 @@ The supported procedure:
    later writes into the restored one table by table, and switch services to the restored database before allowing
    writes again. The audit log is not a complete record of every write, so it can help find changes but is not enough
    to replay them. Rows the older version wrote lack what 0010 adds, and copying them across does not rerun 0010's
-   backfill, so reconcile two kinds explicitly before any decisions are made:
+   backfill, so reconcile these explicitly before any decisions are made:
    - Interview sessions the older version inserted (no `version_id`): set `version_id` to version 1 of the definition
-     whose `legacy_template_id` is the session's template, give each the next `attempt_no` for that expert and
-     version, and for passed decided ones set `valid_until` to `decided_at` plus 365 days. Leave every row the restore
-     already has untouched: a session started from version 2 also carries the template id, and its `version_id`,
-     validity and other sessions' attempt numbers must not change. Then re-check
-     pending interview requirements for that expert, since such a pass may satisfy them.
+     whose `legacy_template_id` is the session's template, and give each the next `attempt_no` for that expert and
+     version. Sessions that already existed before the downgrade keep the `version_id` and `attempt_no` they have in
+     the restored database (a session started from version 2 also carries the template id), but merge the older
+     version's changes to their old-schema fields (status, answers, outcome, decision and timestamps) into them.
+   - Any session, new or existing, that was passed during the window: set `valid_until` to `decided_at` plus its
+     version's `validity_days`, then re-check that expert's pending interview requirements, since the pass may
+     satisfy them.
    - Applications and memberships created during the window have no interview requirement rows, which looks the same
      as an intentionally grandfathered record. List them by `created_at` after the downgrade, and give each the
      requirements its job or project had at the time it was created (from the restored link tables and the transition

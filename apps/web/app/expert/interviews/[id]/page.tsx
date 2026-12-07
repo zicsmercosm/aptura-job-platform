@@ -49,10 +49,12 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
 
 // Saves anything unsaved; resolves true when the stored answer matches what the expert typed.
 type Flush = () => Promise<boolean>;
+// The form the server stores a typed answer in (trimmed, at most 6000 characters), for "is it saved?" comparisons.
+const stored_form = (t: string) => t.trim().slice(0, 6000);
 // Slightly under the server's 15-second grace period for saves sent at the deadline.
 const FLUSH_WAIT_MS = 12_000;
 
-function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, deadlineAt }: { s: S; q: S["questions"][number]; i: number; editable: boolean;
+function QuestionCard({ s, q, i, editable, locked, onBusy, onTimeUp, registerFlush, deadlineAt }: { s: S; q: S["questions"][number]; i: number; editable: boolean; locked: boolean;
   onBusy: (id: string, busy: boolean) => void; onTimeUp: () => void; registerFlush: (id: string, f: Flush | null) => void; deadlineAt: number | null }) {
   const qc = useQueryClient();
   const a = s.answers[q.id] ?? {};
@@ -109,7 +111,7 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
   // Progressive save: a typed answer is saved a moment after typing stops, so a refresh or the deadline loses nothing.
   const saved = a.transcript_source === "typed" ? a.text ?? "" : "";
   useEffect(() => {
-    if (!editable || !text.trim() || text === saved) return;
+    if (!editable || !text.trim() || stored_form(text) === saved) return;
     const t = setTimeout(() => void save(true), 1500);
     return () => clearTimeout(t);
   }, [text, editable]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -149,10 +151,10 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
         stopped.current = null;
       }
       await uploadDone.current;
-      if (formats.includes("text") && textRef.current.trim() && textRef.current !== saved) await save(true);
+      if (formats.includes("text") && textRef.current.trim() && stored_form(textRef.current) !== saved) await save(true);
       await Promise.all([...pending.current]);
       const stored = qc.getQueryData<S>(["interview", s.id])?.answers[q.id];
-      return !(formats.includes("text") && textRef.current.trim() && (stored?.text ?? "") !== textRef.current);
+      return !(formats.includes("text") && textRef.current.trim() && (stored?.text ?? "") !== stored_form(textRef.current));
     });
     return () => registerFlush(q.id, null);
   });
@@ -214,15 +216,15 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
         {a.transcript_source === "simulated" && <p className="rounded-md border border-warning-border bg-warning-soft p-2 text-xs"><Badge tone="warning">Simulated transcript</Badge> {a.text}</p>}</div>}
       {editable ? (
         <>
-          {formats.includes("text") && <Textarea rows={4} aria-label={`Written answer to question ${i + 1}`} placeholder="Type your answer" value={text} onChange={(e) => setText(e.target.value)} />}
+          {formats.includes("text") && <Textarea rows={4} aria-label={`Written answer to question ${i + 1}`} placeholder="Type your answer" value={text} readOnly={locked} onChange={(e) => setText(e.target.value)} />}
           <div className="flex flex-wrap items-center gap-2">
-            {formats.includes("text") && <Button size="sm" disabled={!text.trim()} loading={saveText.isPending && !saveText.variables?.quiet} onClick={() => void save(false)}>Save written answer</Button>}
+            {formats.includes("text") && <Button size="sm" disabled={!text.trim() || locked} loading={saveText.isPending && !saveText.variables?.quiet} onClick={() => void save(false)}>Save written answer</Button>}
             {formats.includes("audio") && <>
-              <Button size="sm" variant="secondary" onClick={toggle} loading={upload.isPending}>{recording ? <><Square className="size-4" /> Stop</> : <><Mic className="size-4" /> Record</>}</Button>
-              <Button size="sm" variant="ghost" onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Upload recording</Button>
+              <Button size="sm" variant="secondary" disabled={locked} onClick={toggle} loading={upload.isPending}>{recording ? <><Square className="size-4" /> Stop</> : <><Mic className="size-4" /> Record</>}</Button>
+              <Button size="sm" variant="ghost" disabled={locked} onClick={() => fileRef.current?.click()}><Upload className="size-4" /> Upload recording</Button>
               <input ref={fileRef} type="file" hidden accept=".webm,.wav,.mp3,.m4a,.ogg" onChange={(e) => { const f = e.target.files?.[0]; if (f) upload.mutate(f); e.target.value = ""; }} />
             </>}
-            {formats.includes("text") && <span className="text-xs text-muted" aria-live="polite">{saveText.isPending ? "Saving…" : text && text === saved ? "Saved" : ""}</span>}
+            {formats.includes("text") && <span className="text-xs text-muted" aria-live="polite">{saveText.isPending ? "Saving…" : text.trim() && stored_form(text) === saved ? "Saved" : ""}</span>}
           </div>
         </>
       ) : a.transcript_source === "typed" && <p className="whitespace-pre-wrap rounded-lg bg-surface-2 p-3 text-sm">{a.text}</p>}
@@ -244,7 +246,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const followup = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/followup`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
   const flushes = useRef(new Map<string, Flush>());
   // Manual submit can wait: an edit still waiting for its autosave is sent and confirmed first, so the attempt is never
-  // closed on an older answer.
+  // closed on an older answer. Answers are read-only while this runs, so a checked answer can't change before submit.
   const [flushing, setFlushing] = useState(false);
   const submitNow = async () => {
     setFlushing(true);
@@ -311,7 +313,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
             const done = !!(s.answers[qq.id]?.text || s.answers[qq.id]?.audio_id);
             return <li key={qq.id} className={`flex items-center gap-1 rounded-md px-2 py-1 ${done ? "bg-success-soft text-success" : "bg-surface-3 text-muted"}`}>{done ? <CheckCircle2 className="size-3.5" aria-hidden /> : <Circle className="size-3.5" aria-hidden />}Q{i + 1}<span className="sr-only">{done ? " answered" : " not answered"}</span></li>;
           })}</ol>
-          {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} onBusy={onBusy} onTimeUp={onTimeUp}
+          {s.questions.map((qq, i) => <QuestionCard key={qq.id} s={s} q={qq} i={i} editable={editable} locked={flushing || submit.isPending} onBusy={onBusy} onTimeUp={onTimeUp}
             registerFlush={registerFlush} deadlineAt={timed ? new Date(s.deadline_at!).getTime() - (new Date(s.server_now!).getTime() - Date.now()) : null} />)}
           {editable && s.adaptive && (s.followups_left ?? 0) > 0 && (
             <Button variant="secondary" size="sm" loading={followup.isPending} onClick={() => followup.mutate()}><MessageSquarePlus className="size-4" aria-hidden />Ask me a follow-up question ({s.followups_left} left)</Button>
