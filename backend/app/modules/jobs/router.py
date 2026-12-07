@@ -28,6 +28,20 @@ def public_jobs(q: str | None = None, job_type: str | None = None, user: User | 
     return [service.to_job_out(db, j, expert_id=eid) for j in jobs]
 
 
+@router.get("/jobs/search-terms")
+def search_terms(q: str, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
+    """What a search was expanded to (synonyms, typo corrections), so the UI can say 'showing results for …'.
+    Computed over jobs this viewer can see only."""
+    from sqlalchemy import select as sel
+
+    from app.modules.jobs.models import Job
+    from app.modules.jobs.search import expand
+    from app.modules.sourcing.access import visible_clause
+
+    base = sel(Job).where(Job.status == "published", visible_clause(_expert_id(db, user)))
+    return expand(db, q[:200], base)
+
+
 @router.get("/jobs/{job_id}", response_model=JobOut)
 def public_job(job_id: uuid.UUID, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
     from app.modules.sourcing import access, service as sourcing

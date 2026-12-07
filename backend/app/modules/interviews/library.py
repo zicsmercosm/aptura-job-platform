@@ -386,14 +386,29 @@ def published_versions(db: Session, ids: list[uuid.UUID]) -> list[uuid.UUID]:
     return out
 
 
+def replace_links(db: Session, owner, attr: str, key: str, ids: list[uuid.UUID], make) -> None:
+    """Set an ordered link collection without tripping its unique constraint: rows for versions that stay are kept
+    (only their position changes), removed rows are deleted before new rows are inserted."""
+    current = {getattr(link, key): link for link in getattr(owner, attr)}
+    keep = []
+    for i, v in enumerate(ids):
+        link = current.pop(v, None) or make(v)
+        link.position = i
+        keep.append(link)
+    if current and getattr(owner, "id", None) is not None:
+        setattr(owner, attr, [link for link in getattr(owner, attr) if getattr(link, key) in ids])
+        db.flush()
+    setattr(owner, attr, keep)
+
+
 def set_job_interviews(db: Session, job, ids: list[uuid.UUID]) -> None:
     ids = published_versions(db, ids)
-    job.interviews = [JobInterview(interview_version_id=v, position=i) for i, v in enumerate(ids)]
+    replace_links(db, job, "interviews", "interview_version_id", ids, lambda v: JobInterview(interview_version_id=v))
 
 
 def set_project_interviews(db: Session, project, ids: list[uuid.UUID]) -> None:
     ids = published_versions(db, ids)
-    project.interviews = [ProjectInterview(interview_version_id=v, position=i) for i, v in enumerate(ids)]
+    replace_links(db, project, "interviews", "interview_version_id", ids, lambda v: ProjectInterview(interview_version_id=v))
 
 
 def steps_out(db: Session, links, expert_id: uuid.UUID | None) -> list[dict]:

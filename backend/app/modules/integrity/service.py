@@ -170,11 +170,70 @@ def for_subject(db: Session, subject_type: str, subject_id: uuid.UUID) -> list[S
                            .order_by(SubmissionSignal.created_at)))
 
 
-def ops_queue(db: Session, status: str | None) -> list[SubmissionSignal]:
-    stmt = select(SubmissionSignal).order_by(SubmissionSignal.created_at.desc()).limit(200)
+def action_required(s: SubmissionSignal) -> str:
+    """What happens next: review (ops to look), awaiting_expert (follow-ups shared, no reply yet), decide (the expert
+    replied), none (decided)."""
+    if s.status in ("dismissed", "confirmed_violation"):
+        return "none"
+    if s.visible_to_expert and not s.responded_at:
+        return "awaiting_expert"
+    if s.responded_at:
+        return "decide"
+    return "review"
+
+
+def subject_context(db: Session, s: SubmissionSignal, cache: dict | None = None) -> dict:
+    """The submission and project behind a signal. An assessment can be a reusable qualification that belongs to
+    several projects or none: it is shown with every live project that uses it, or as 'not tied to a project'; no
+    project is invented."""
+    cache = cache if cache is not None else {}
+    key = (s.subject_type, s.subject_id)
+    if key in cache:
+        return cache[key]
+    from app.modules.assessments.models import AssessmentAttempt
+    from app.modules.projects.models import Project
+    from app.modules.proposals.models import Proposal
+
+    out = {"subject_label": None, "subject_kind": s.subject_type, "projects": [], "submitted_at": None,
+           "subject_link": None, "reusable_qualification": False}
+    if s.subject_type == "attempt":
+        a = db.get(AssessmentAttempt, s.subject_id)
+        if a:
+            from app.modules.assessments.service import attempt_project_ids
+
+            out.update(subject_label=f"{a.version.definition.name} (v{a.version.version}, attempt {a.attempt_no})",
+                       submitted_at=a.submitted_at.isoformat() if a.submitted_at else None,
+                       subject_link=f"/ops/reviews/{a.id}", reusable_qualification=True)
+            out["projects"] = [{"id": str(pid), "name": db.get(Project, pid).name} for pid in attempt_project_ids(db, a)]
+    elif s.subject_type == "proposal":
+        p = db.get(Proposal, s.subject_id)
+        if p:
+            out.update(subject_label=f"Proposal: {p.form.title} (v{p.form.version})",
+                       submitted_at=p.submitted_at.isoformat() if p.submitted_at else None,
+                       subject_link=f"/ops/proposals/{p.id}")
+            out["projects"] = [{"id": str(p.project_id), "name": db.get(Project, p.project_id).name}]
+    cache[key] = out
+    return out
+
+
+def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None = None, subject_type: str | None = None,
+              action: str | None = None, since=None, until=None) -> list[SubmissionSignal]:
+    stmt = select(SubmissionSignal).order_by(SubmissionSignal.created_at.desc()).limit(500)
     if status:
         stmt = stmt.where(SubmissionSignal.status == status)
-    return list(db.scalars(stmt))
+    if subject_type:
+        stmt = stmt.where(SubmissionSignal.subject_type == subject_type)
+    if since:
+        stmt = stmt.where(SubmissionSignal.created_at >= since)
+    if until:
+        stmt = stmt.where(SubmissionSignal.created_at < until)
+    rows = list(db.scalars(stmt))
+    if action:
+        rows = [r for r in rows if action_required(r) == action]
+    if project_id:
+        cache: dict = {}
+        rows = [r for r in rows if any(p["id"] == str(project_id) for p in subject_context(db, r, cache)["projects"])]
+    return rows[:200]
 
 
 def mine(db: Session, expert: ExpertProfile) -> list[SubmissionSignal]:

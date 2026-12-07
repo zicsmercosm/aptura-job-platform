@@ -15,6 +15,15 @@ def _time_zones() -> dict[str, str]:
     return {z.lower(): z for z in available_timezones()}
 
 
+def canonical_timezone(v: str) -> str:
+    """Canonical IANA name or a 422 DomainError (shared by profile and account settings)."""
+    from app.core.errors import DomainError
+
+    if (canonical := _time_zones().get(v.strip().lower())) is None:
+        raise DomainError("invalid_timezone", "Use a time zone name such as Europe/London or America/New_York", 422)
+    return canonical
+
+
 class EvidencedIn(BaseModel):
     name: str = Field(min_length=1, max_length=100)
     evidence: str | None = Field(None, max_length=500)

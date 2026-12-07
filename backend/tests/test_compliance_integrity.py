@@ -365,3 +365,16 @@ def test_fixed_and_on_acceptance_pay_and_unverified_platform_hours():
     assert r.status_code == 409 and r.json()["error"]["code"] == "hours_unverified"
     ok = ops2.ok("POST", f"{API}/ops/work-records/{imported['id']}/decide", json={"approve": True, "confirm_hours": True})
     assert ok["status"] == "approved" and ok["provenance"]["hours_verified"] is True
+
+
+def test_integrity_queue_filters_without_inventing_projects(ops):
+    _, a, _ = _practical_submit(ops, "ada@test.dev", "Ada Lovelace")
+    _, _, att2 = _practical_submit(ops, "bob@test.dev", "Bob Byte", a)
+    q = ops.ok("GET", f"{API}/ops/integrity")
+    assert q["signals"] and q["facets"]["projects"] == []  # evergreen jobs: no artificial project
+    row = q["signals"][0]
+    assert row["context"]["projects"] == [] and row["action_required"] in ("review", "decide", "awaiting_expert")
+    assert ops.ok("GET", f"{API}/ops/integrity", params={"subject_type": "proposal"})["signals"] == []
+    assert ops.ok("GET", f"{API}/ops/integrity", params={"action": row["action_required"]})["signals"]
+    assert ops.ok("GET", f"{API}/ops/integrity", params={"since": "2999-01-01"})["signals"] == []
+    assert ops.get(f"{API}/ops/integrity", params={"action": "punish"}).status_code == 422

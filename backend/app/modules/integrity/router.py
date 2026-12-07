@@ -1,4 +1,5 @@
 import uuid
+from datetime import date
 from typing import Literal
 
 from fastapi import APIRouter, Depends
@@ -34,8 +35,30 @@ class RespondIn(BaseModel):
 
 
 @router.get("/ops/integrity")
-def queue(status: str | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    return {"detector": service.detector_status(), "signals": [service.signal_out(s, True) for s in service.ops_queue(db, status)]}
+def queue(status: str | None = None, project_id: uuid.UUID | None = None, subject_type: Subject | None = None,
+          action: Literal["review", "awaiting_expert", "decide", "none"] | None = None, since: date | None = None,
+          until: date | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    """Filterable by project, submission type, review status, date and the action required. Expert identity is shown
+    to ops only (as before); nothing here changes an outcome."""
+    from datetime import datetime, time, timedelta, timezone
+
+    def at(d, plus=0):
+        return datetime.combine(d + timedelta(days=plus), time.min, tzinfo=timezone.utc) if d else None
+
+    rows = service.ops_queue(db, status, project_id=project_id, subject_type=subject_type, action=action,
+                             since=at(since), until=at(until, 1))
+    cache: dict = {}
+    from app.modules.experts.models import ExpertProfile
+
+    out = []
+    for s in rows:
+        e = db.get(ExpertProfile, s.expert_id)
+        out.append(service.signal_out(s, True) | {"context": service.subject_context(db, s, cache),
+                                                  "action_required": service.action_required(s),
+                                                  "expert_name": e.full_name if e else None})
+    projects = {p["id"]: p["name"] for r in out for p in r["context"]["projects"]}
+    return {"detector": service.detector_status(), "signals": out,
+            "facets": {"projects": [{"id": k, "name": v} for k, v in sorted(projects.items(), key=lambda x: x[1])]}}
 
 
 @router.get("/ops/integrity/{subject_type}/{subject_id}")
@@ -82,8 +105,17 @@ def decide(signal_id: uuid.UUID, body: DecideIn, user: User = Depends(require_op
 
 @router.get("/me/integrity")
 def mine(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    """The expert's own shared signals, with the submission and project they concern."""
     e = experts.profile_for_user(db, user)
-    return [service.signal_out(s, False) for s in service.mine(db, e)]
+    cache: dict = {}
+    out = []
+    for s in service.mine(db, e):
+        ctx = service.subject_context(db, s, cache)
+        # The expert sees the submission name, projects and date: no reviewer links.
+        out.append(service.signal_out(s, False) | {"context": {k: ctx[k] for k in ("subject_label", "projects", "submitted_at",
+                                                                                     "reusable_qualification")},
+                                                   "action_required": service.action_required(s)})
+    return out
 
 
 @router.post("/me/integrity/{signal_id}/respond")

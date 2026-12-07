@@ -41,7 +41,9 @@ def _apply_fields(db: Session, job: Job, body: JobIn) -> None:
             raise DomainError("version_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
         if vid not in versions:
             versions.append(vid)
-    job.assessments = [JobAssessment(assessment_version_id=v, position=i) for i, v in enumerate(versions)]
+    from app.modules.interviews.library import replace_links
+
+    replace_links(db, job, "assessments", "assessment_version_id", versions, lambda v: JobAssessment(assessment_version_id=v))
     if body.interview_version_ids is not None:
         from app.modules.interviews.library import set_job_interviews
 
@@ -102,9 +104,10 @@ def list_jobs(db: Session, *, published_only: bool, q: str | None = None, job_ty
         stmt = stmt.where(Job.status == status)
     if job_type:
         stmt = stmt.where(Job.job_type == job_type)
-    if q:
-        like = f"%{q.strip()}%"
-        stmt = stmt.where(or_(Job.title.ilike(like), Job.summary.ilike(like), Job.domain.ilike(like), func.array_to_string(Job.skills, " ").ilike(like)))
+    if q and q.strip():
+        from app.modules.jobs.search import search
+
+        return search(db, stmt, q.strip()[:200])[0]
     return list(db.scalars(stmt).unique())
 
 
