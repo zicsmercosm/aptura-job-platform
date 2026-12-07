@@ -221,6 +221,10 @@ class InterviewDirector(FrameProcessor):
     async def _send(self, step: Step, context: LLMContext, direction: FrameDirection):
         self.current_step = step
         await self._announce(step)
+        if step.say:
+            # Fixed wording (disclosure, approved questions, repeats, close): spoken directly, no model call.
+            await self.push_frame(TTSSpeakFrame(step.say), direction)
+            return
         ctx = LLMContext()
         history = [m for m in context.messages if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
         history = _merge_roles(history)[-HISTORY_MESSAGES:]
@@ -371,7 +375,10 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         await recorder.event("ending", {"reason": reason})
         await worker.queue_frame(EndFrame())
 
+    system_texts: set[str] = set()
+
     async def speak_system(text: str, kind: str):
+        system_texts.add(text.strip())
         await recorder.segment({"seq": directing.next_seq(), "speaker": "interviewer", "kind": kind, "question_id": None,
                                 "text": text, "started_at": time.time(), "ended_at": None, "interrupted": False})
         await worker.queue_frames([TTSSpeakFrame(text)])
@@ -444,8 +451,8 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         step = directing.current_step
         text = getattr(message, "content", "") or ""
         interrupted = bool(getattr(message, "interrupted", False))
-        if not text.strip():
-            return
+        if not text.strip() or text.strip() in system_texts:
+            return  # warnings and the time-up notice are recorded when they are queued
         directing.delivered(interrupted)
         await recorder.segment({
             "seq": directing.next_seq(), "speaker": "interviewer", "kind": step.kind if step else "other",

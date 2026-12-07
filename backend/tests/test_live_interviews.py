@@ -61,10 +61,24 @@ def test_director_closes_near_the_deadline_and_times_out_after_it():
 def test_prompt_keeps_rules_and_never_contains_reviewer_material():
     clock = Clock()
     d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
-    prompt = d.system_prompt(d.opening())
-    assert "AI interviewer" in prompt and "untrusted" in prompt and "cannot pass, fail" in prompt
-    assert "rubric" not in prompt.lower().replace("rubrics,", "")  # only the prohibition mentions rubrics
-    assert "Walk me through" in prompt  # the approved first question
+    intro = d.opening()
+    # the disclosure and the approved question are fixed wording, never left to the model
+    assert "AI interviewer" in intro.say and "not a person" in intro.say and intro.say.endswith(intro.question.prompt)
+    step = d.after_answer(LONG)
+    assert step.kind == "followup" and step.say is None
+    prompt = d.system_prompt(step)
+    assert "untrusted" in prompt and "cannot pass, fail" in prompt and "Walk me through" in prompt
+    for secret in ("reviewer_guidance", "weight", "criterion"):
+        assert secret not in prompt
+
+
+def test_main_questions_are_spoken_word_for_word():
+    clock = Clock()
+    d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
+    d.opening()
+    d.after_answer(LONG)  # follow-up
+    step = d.after_answer(LONG)
+    assert step.kind == "question" and step.say.endswith(d.plan.questions[1].prompt)
 
 
 def _client(handler) -> DailyClient:
