@@ -65,32 +65,41 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
   const set = (v: S) => qc.setQueryData(["interview", s.id], v);
   const timeUp = (e: unknown) => e instanceof ApiError && e.code === "interview_time_up";
   // Every save is sent at once with a revision one above the newest the server has stored (its revision comes back
-  // with the answer), so ordering never depends on the browser clock. The server ignores a save older than the stored
-  // one: a slow response can never hold back a newer answer, and an older save can't land last.
+  // with the answer), so ordering never depends on the browser clock. The server refuses a save at or below the stored
+  // revision (409 stale_revision): a slow response can never hold back a newer answer, an older save can't land last,
+  // and when another tab saved first, this tab's latest text is sent again above the stored revision.
   const textRef = useRef(text);
   textRef.current = text;
   const revision = useRef(a.revision ?? 0);
   revision.current = Math.max(revision.current, a.revision ?? 0);
+  const lastSent = useRef(0);
   const pending = useRef(new Set<Promise<void>>());
+  const stale = (e: unknown) => e instanceof ApiError && e.code === "stale_revision";
   const saveText = useMutation({
     mutationFn: (v: { quiet?: boolean; revision: number }) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current, revision: v.revision }),
     // Only the newest save's response updates the page, so a late older response can't show stale text as saved.
     onSuccess: (v, vars) => {
-      const stored = v.answers[q.id]?.revision;
-      // The server kept a newer answer (another tab, or a later save): this one was not stored, so don't say it was.
-      if (stored !== undefined && stored !== vars.revision) { revision.current = Math.max(revision.current, stored); return; }
-      if (vars.revision === revision.current) set(v);
+      if (vars.revision === lastSent.current) set(v);
       if (!vars.quiet) toast.success("Answer saved");
     },
-    onError: (e) => { if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
+    onError: (e) => { if (stale(e)) return; if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
   });
-  const save = useCallback((quiet: boolean): Promise<void> => {
+  const save = useCallback((quiet: boolean, retries = 2): Promise<void> => {
     revision.current += 1;
-    const run = saveText.mutateAsync({ quiet, revision: revision.current }).then(() => undefined, () => undefined);
+    const rev = revision.current;
+    lastSent.current = rev;
+    const run = saveText.mutateAsync({ quiet, revision: rev }).then(() => undefined, async (e: unknown) => {
+      if (!stale(e)) return undefined;
+      // Read the stored revision, then go above it.
+      const fresh = await api<S>(`/me/interviews/${s.id}`).catch(() => null);
+      revision.current = Math.max(revision.current, fresh?.answers[q.id]?.revision ?? 0);
+      // Retry only if this is still the newest local save (a newer one already carries the latest text).
+      return rev === lastSent.current && retries > 0 ? save(quiet, retries - 1) : undefined;
+    });
     pending.current.add(run);
     void run.finally(() => pending.current.delete(run));
     return run;
-  }, [saveText]);
+  }, [saveText]); // eslint-disable-line react-hooks/exhaustive-deps
   // Progressive save: a typed answer is saved a moment after typing stops, so a refresh or the deadline loses nothing.
   const saved = a.transcript_source === "typed" ? a.text ?? "" : "";
   useEffect(() => {

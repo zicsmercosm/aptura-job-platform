@@ -221,7 +221,9 @@ def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: st
     _question(s, qid)
     prev = s.answers.get(qid, {})
     if revision is not None and prev.get("revision") is not None and revision <= prev["revision"]:
-        return s  # an older save arriving late (the row lock orders requests): keep the newer answer
+        # An older save arriving late, or another tab that saved the same revision first (the row lock orders them):
+        # keep the stored answer and tell the client, which retries its latest text above the stored revision.
+        raise conflict("stale_revision", "A newer version of this answer is already saved.")
     entry = {**prev, "text": text.strip()[:6000], "transcript_source": "typed"}
     if revision is not None:
         entry["revision"] = revision

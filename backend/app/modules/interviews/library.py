@@ -479,8 +479,13 @@ def steps_out(db: Session, links, expert_id: uuid.UUID | None) -> list[dict]:
 
 def _lock_status(db: Session, model, ident):
     """FOR UPDATE on one row, then re-read only its status. Unlike get_locked this doesn't reload the row's eager
-    relationships, which would overwrite the job or project links this transition has just changed."""
+    relationships, which would overwrite the job or project links this transition has just changed. The expert row is
+    locked first, the same order as starting an attempt (expert, then the application or membership), so the two
+    paths can't deadlock."""
     db.flush()
+    expert_id = db.scalar(select(model.expert_id).where(model.id == ident))
+    if expert_id is not None:
+        lock_expert(db, expert_id)
     db.execute(select(model.id).where(model.id == ident).with_for_update())
     obj = db.get(model, ident)
     if obj is not None:

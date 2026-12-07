@@ -12,8 +12,12 @@ def test_an_older_save_arriving_late_does_not_overwrite_a_newer_answer(ops, expe
     expert.ok("POST", f"{API}/me/interviews/{s['id']}/start")
     url = f"{API}/me/interviews/{s['id']}/answers/q1"
     expert.ok("PUT", url, json={"text": "Newer answer", "revision": 20})
-    out = expert.ok("PUT", url, json={"text": "Older answer", "revision": 10})  # delayed request lands last
-    assert out["answers"]["q1"]["text"] == "Newer answer"
+    r = expert.put(url, json={"text": "Older answer", "revision": 10})  # delayed request lands last
+    assert r.status_code == 409 and r.json()["error"]["code"] == "stale_revision"
+    assert expert.ok("GET", f"{API}/me/interviews/{s['id']}")["answers"]["q1"]["revision"] == 20  # the retry baseline
+    r = expert.put(url, json={"text": "Other tab, same revision", "revision": 20})  # explicit conflict, not "saved"
+    assert r.status_code == 409
+    assert expert.ok("GET", f"{API}/me/interviews/{s['id']}")["answers"]["q1"]["text"] == "Newer answer"
     out = expert.ok("PUT", url, json={"text": "Newest answer", "revision": 30})
     assert out["answers"]["q1"]["text"] == "Newest answer"
     out = expert.ok("PUT", url, json={"text": "No revision: last write wins"})
@@ -25,7 +29,10 @@ def test_write_requests_across_line_breaks_and_after_a_procedural_clause():
     assert is_write_request("How do I submit, and can you write my answer for me?")
     assert not is_write_request("How do I complete my submission?")
     assert not is_write_request("Can I solve this later? My answer is saved.")
-    assert is_write_request("Please ask Dr. Smith to write my answer.")  # an abbreviation doesn't split the request
+    # Without abbreviation masking this splits at "Dr." and the verb loses its object.
+    assert is_write_request("Please write the text for Dr. Smith's assessment.")
+    assert not is_write_request("How do I change my time zone? Can you answer it for me?")
+    assert not is_write_request("How do I complete my proposal? Explain how to complete it for me.")
     assert is_write_request("How do I submit my proposal? Please write it for me.")
     assert not is_write_request("Can you upload it for me?")
 

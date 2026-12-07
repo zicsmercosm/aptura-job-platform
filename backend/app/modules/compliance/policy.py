@@ -431,6 +431,7 @@ _ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e|no|fig|a
 # "write it for me", "can you draft this for me": a pronoun standing for work named elsewhere in the message.
 _WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|answer|fill\s+in|fill\s+out)\s+"
                        r"(it|this|that|them|these|those)\b.{0,20}\bfor\s+me\b", re.I | re.S)
+_HOW_TO = re.compile(r"\b(how|explain|show me how|tell me how)\b[^.?!]*\b(to|i|do)\s*$", re.I)
 _CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
 
 
@@ -447,8 +448,12 @@ def is_write_request(message: str) -> bool:
     rest = [_PROCEDURE_QUESTION.sub(" ", p, count=1) for p in parts]
     if any(_WRITE_REQUEST.search(p) for p in rest):
         return True
-    # A later sentence that points back at the work ("How do I submit my proposal? Please write it for me.").
-    return bool(_CONTENT_NOUN.search(message)) and any(_WRITE_IT.search(p) for p in rest)
+    # A later sentence that points back at the work ("How do I submit my proposal? Please write it for me."). The
+    # work must be named outside the request itself (so "answer it for me" doesn't count its own verb), and a request
+    # to explain how to do it ("explain how to complete it for me") is not a request to do it.
+    asks = [m for p in rest for m in _WRITE_IT.finditer(p) if not _HOW_TO.search(p[:m.start()])]
+    named = _CONTENT_NOUN.search(_WRITE_IT.sub(" ", message))
+    return bool(asks and named)
 
 
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone

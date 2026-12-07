@@ -62,7 +62,12 @@ def create_job(db: Session, body: JobIn, actor: User) -> Job:
 
 
 def update_job(db: Session, job: Job, body: JobIn, actor: User) -> Job:
+    from app.core.db import get_locked
     from app.modules.applications.models import Application
+
+    # The job-row lock that apply, publish and the interview transition take: the application count, the status and
+    # the review flag below are read, and the links written, against state no concurrent writer can change meanwhile.
+    job = get_locked(db, Job, job.id)
 
     has_apps = db.scalar(select(func.count()).where(Application.job_id == job.id))
     old_steps = [a.assessment_version_id for a in job.assessments]
@@ -87,6 +92,9 @@ def update_job(db: Session, job: Job, body: JobIn, actor: User) -> Job:
 
 
 def set_status(db: Session, job: Job, target: str, actor: User) -> Job:
+    from app.core.db import get_locked
+
+    job = get_locked(db, Job, job.id)  # serialised with update_job, so publish checks the description that is saved
     JOB.assert_can(job.status, target)
     if target == "published" and job.job_type == "project" and job.project and job.project.status == "closed":
         raise DomainError("project_closed", "The linked project is closed", 409)
