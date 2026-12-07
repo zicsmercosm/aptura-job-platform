@@ -95,6 +95,26 @@ the assessment and proposal builders, submissions, onboarding, staffing and the 
 - **AI assists only.** The ops compliance assistant explains policies and the backend's findings and may suggest clearer
   declaration wording; it cannot create, change or waive a policy, and its output is labelled as suggestions.
 
+## Compliance workspace and project scope (PR #6)
+
+Project policies are now built in a workspace with four tiers (details in [PROJECT_SCOPE.md](PROJECT_SCOPE.md)):
+
+1. **Locked platform safeguards**, unchanged and still code-defined in `policy.py`.
+2. **Approved templates** (`compliance/workspace.py`): versioned rule and declaration bundles. A compliance owner
+   (`compliance.manage`) drafts them and someone else approves; approving retires older versions. Five defaults are
+   installed on first use.
+3. **Project configuration**: project ops compose approved templates and extra declarations, choose the workflows the
+   policy applies to (proposals, assessments, interviews, onboarding, staffing), preview the expert-facing text and the
+   impact, and publish a new version. Composition keeps the stricter rule; the composed policy is still validated by
+   `policy.py`, so it can't weaken a platform safeguard. Publishing is refused if someone else published meanwhile.
+   Earlier versions and their acknowledgements stay in history and are never silently invalidated.
+4. **Custom requests** for anything templates don't cover, reviewed by a compliance owner who is not the requester. An
+   approved request becomes a project-only template.
+
+`current_project_policy(db, project_id, workflow)` returns a project's policy only for the workflows it applies to.
+Ops see and change only their own projects' policies; the free-form policy endpoint now needs `compliance.manage`.
+The assistant recommends templates and drafts wording for the selected project only; it can't publish.
+
 ## Independent work and the assistant
 
 The backend decides the assistant's mode from database state (`GET /me/assistant/mode`), so it holds on every page, in

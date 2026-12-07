@@ -64,7 +64,7 @@ on the ops dashboard with a retry button.
 | `.env` | Secrets Manager / SSM Parameter Store, task IAM roles instead of keys |
 | Logs | CloudWatch Logs; EventBridge Scheduler for periodic jobs (offer expiry, profile refresh) |
 
-## Data model (63 tables)
+## Data model (79 tables)
 
 ```mermaid
 erDiagram
@@ -127,6 +127,9 @@ Key decisions:
   Weights: skills 35, domain 25, relevant assessments 20, experience 15, past performance 5. Missing data lowers coverage instead of
   counting as zero, and is shown. Mandatory skills and minimum years decide eligibility (eligible, unknown, ineligible, sorted in
   that order), not score. The snapshot is saved with each invitation.
+  Ops pick a preset (Balanced, Skills first, Quality first, Experience first) or custom 0–100 weights, filter (eligibility,
+  readiness, fit, coverage, skills, spare hours, confirmed availability, qualifications, evidence), sort, page and compare
+  2–4 experts; weights never change the guards ([PROJECT_SCOPE.md](PROJECT_SCOPE.md#ranking-policy-match-v3)).
 - **Embeddings** are stored per embedding space (`provider:model:dimensions`; fixture uses its own lexical space). Semantic
   similarity feeds the domain feature only when both vectors are current: same space as the configured embedder, project vector
   computed from the current project text (`projects.embedding_content_hash`), expert vector from the current profile version and
@@ -159,6 +162,14 @@ demo environments, since it writes with a simulated clock), never sends a prompt
 Rollback note for sourcing: once ops publish an internal or invite-only job, an API older than migration `0005` must not
 serve traffic, because it has no audience check and would list the job publicly. Roll back the API only after setting
 such jobs back to public or closing them.
+
+## Project scope (PR #6)
+
+Ops users are assigned to projects (many-to-many, audited); admins see all. A `Scope` dependency loaded on every request
+filters lists and resolves each record's real project on the server (404 outside scope); five delegated permissions cover
+platform tasks; payouts stay cross-project behind `finance.manage`. The web app's project switcher sends
+`X-Project-Scope` and clears caches on switch. Details, the feature and permissions matrix and the implementation matrix:
+[PROJECT_SCOPE.md](PROJECT_SCOPE.md); decision: [ADR 0011](adr/0011-project-scoped-operations.md).
 
 ## Security
 

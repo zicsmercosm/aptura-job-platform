@@ -170,6 +170,33 @@ On a fresh seed (or after `python -m seed --connected` on an existing one, see b
 docker compose run --rm api python -m seed --connected --migrate
 ```
 
+### Project-scoped operations (PR #6)
+
+Ops users now see only the projects an admin assigned to them; `ops@aptura.dev` is the admin and sees everything.
+Synthetic logins (demo password): `ops.atlas@aptura.dev` (Atlas only), `ops.meridian@aptura.dev` (Meridian only),
+`ops.multi@aptura.dev` (both, plus the general talent pool), `ops.unassigned@aptura.dev` (no projects: empty state) and
+`compliance@aptura.dev` (reviews compliance templates and custom requests). Marcus (`finance@aptura.dev`) handles payouts.
+
+1. **Switcher.** Sign in as `ops.multi`, switch between Atlas and Meridian in the header (or the mobile menu): every page
+   and the assistant follow the selected project.
+2. **Team access.** As the admin, *Administration → Team access*: assign or revoke a project (with a reason) and grant
+   platform permissions. The other user's next request reflects it.
+3. **Compliance.** *Compliance* with a project selected: locked platform safeguards, approved templates, a preview of
+   what experts will see, publish a new version, or send a custom request to `compliance@aptura.dev`.
+4. **Ranking.** A project's *Ranked matches*: presets, custom weights, filters, sort and a side-by-side comparison.
+5. **Additional work.** Atlas has an urgent 400-hour staffing request. Sign in as `maya.chen@example.com`: the
+   *Additional work opportunities* card sits next to availability; enter hours to see the estimate, then say you're
+   interested. Ops see responses on the staffing request.
+
+Details and the feature and permissions matrix: [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md).
+
+**Adding PR #6 demo data to an existing database** (additive only, never resets; also assigns the existing demo ops
+accounts to their projects):
+
+```bash
+docker compose run --rm api python -m seed --scoped --migrate
+```
+
 ### Demo on a database that has already been used
 
 The seed describes a fresh database. On the shared demo machine some synthetic records were changed during QA on
