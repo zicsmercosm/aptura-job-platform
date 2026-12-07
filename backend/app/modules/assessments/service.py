@@ -105,6 +105,8 @@ def attempts_used(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> i
 
 def build_requirements(db: Session, expert_id: uuid.UUID, version_ids: list[uuid.UUID], **parent) -> list[AssessmentRequirement]:
     reqs = []
+    if version_ids:  # the decision lock (resolve.lock_decision_subject): a review can't miss a requirement added now
+        db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert_id).with_for_update(key_share=True))
     for pos, vid in enumerate(version_ids):
         prior = valid_pass(db, expert_id, vid)
         req = AssessmentRequirement(

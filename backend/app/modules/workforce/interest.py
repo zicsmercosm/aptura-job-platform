@@ -20,7 +20,7 @@ from __future__ import annotations
 import uuid
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.orm import Session
 
 from app.core import clock
@@ -511,9 +511,15 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
     if action == "withdrawn":
         if i.status not in ("interested", "offer_issued"):
             raise conflict("nothing_to_withdraw", "There's no interest to withdraw")
+        unlinked = _unlinked_offers(db, i)
+        taken = next((o for o in unlinked if o.status == "accepted"), None)
+        if taken is not None:
+            # Accepted on an offer the interest never heard of (made by an older API): reconcile, keep it, refuse.
+            _set(i, "accepted", None, reservation_id=taken.id)
+            db.commit()
+            raise conflict("interest_closed", "You already accepted an offer for this opportunity, so it can't be "
+                           "withdrawn here. Contact the project team to change it")
         if i.status == "offer_issued" and i.reservation_id:
-            from app.modules.workforce import staffing
-
             # Lock order as in the offer flow: membership, then reservation.
             peek_res = db.get(AllocationReservation, i.reservation_id)
             if peek_res is not None:
@@ -528,13 +534,11 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
                     raise conflict("interest_closed", "You already accepted the offer for this opportunity, so it "
                                    "can't be withdrawn here. Contact the project team to change it")
             elif res is not None:
-                if res.expires_at <= clock.now():
-                    # Past its deadline but not yet swept: expire it as the sweep would (declining it would fail with
-                    # offer_expired and roll the withdrawal back), then record the withdrawal.
-                    res.status = "expired"
-                    offer_answered(db, res)
-                else:
-                    staffing.respond(db, expert, res.id, False, actor)
+                # Past its deadline but not yet swept, it's expired as the sweep would (declining it would fail with
+                # offer_expired and roll the withdrawal back); otherwise declined. Then the withdrawal is recorded.
+                _close_for_withdrawal(db, expert, res, actor)
+        for o in unlinked:  # still open: an opt-out declines every offer for this opportunity, linked or not
+            _close_for_withdrawal(db, expert, o, actor)
         _set(i, "withdrawn", actor.id, responded_at=clock.now(), **terms)
     elif action == "declined":
         if i.status == "offer_issued":
@@ -576,6 +580,36 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
                    f"({(i.interested_minutes or 0) / 60:g}h)" if i.status == "interested" else f"{expert.full_name} withdrew interest",
                    r.project.name, f"/ops/capacity?request={r.id}", project_id=r.project_id)
     return i
+
+
+def _unlinked_offers(db: Session, i: StaffingInterest) -> list[AllocationReservation]:
+    """Open or accepted offers for this opportunity that the interest doesn't link to (an older API during a rolling
+    deploy or rollback made them without updating the interest), locked membership first, then offer, as the offer
+    flow does."""
+    rows = db.scalars(select(AllocationReservation).where(
+        AllocationReservation.staffing_request_id == i.staffing_request_id, AllocationReservation.expert_id == i.expert_id,
+        AllocationReservation.week_start == i.week_start, AllocationReservation.status.in_(("offered", "accepted")),
+        AllocationReservation.id != i.reservation_id if i.reservation_id else true())
+        .order_by(AllocationReservation.id)).all()
+    out = []
+    for r in rows:
+        get_locked(db, ProjectMembership, r.membership_id)
+        cur = get_locked(db, AllocationReservation, r.id)
+        if cur is not None and cur.status in ("offered", "accepted"):
+            out.append(cur)
+    return out
+
+
+def _close_for_withdrawal(db: Session, expert: ExpertProfile, res: AllocationReservation, actor: User) -> None:
+    from app.modules.workforce import staffing
+
+    if res.status != "offered":
+        return
+    if res.expires_at <= clock.now():
+        res.status = "expired"  # as the sweep would; declining would fail with offer_expired
+        offer_answered(db, res)
+    else:
+        staffing.respond(db, expert, res.id, False, actor)
 
 
 # --- Hooks from the offer flow ----------------------------------------------------------------------------------

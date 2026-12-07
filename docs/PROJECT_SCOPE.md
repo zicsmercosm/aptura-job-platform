@@ -54,7 +54,7 @@ expert themself. "Revocation" is what happens on the next request after an admin
 | Expert record | Shared | Full: A, D:talent.manage. Project: P sees their projects' records only. Others: purpose-limited summary | n/a | n/a | n/a | Falls back to summary | Same | Done |
 | Multi-project expert hours | Shared | P sees aggregate committed hours, never other projects' names or rates | n/a | n/a | n/a | n/a | Same | Done |
 | Assessments and interviews library | Shared | A, P (published) | A, D:library.manage | A, D:library.manage | Versions immutable | Can still reference published versions in own projects | Same | Done |
-| Attempts, interview sessions, reviews | Project of the job/membership | A, P (any linked project) | n/a | Decide, void, adjust: A, D:talent.manage, or P assigned to every project the action can change (every requirement on the version for that expert, whatever its status; otherwise `409 decision_spans_projects`). Reads use the projects the result counts for | Void with reason | 404 | Same | Done |
+| Attempts, interview sessions, reviews | Project of the job/membership | A, P (any linked project) | n/a | Decide, void, adjust: A, D:talent.manage, or P assigned to every project the action can change (every requirement on the version for that expert, whatever its status; otherwise `409 decision_spans_projects`). The check runs under the expert-row lock every requirement creator takes, so no requirement can join between the check and the write. Reads use the projects the result counts for | Void with reason | 404 | Same | Done |
 | Offers, onboarding board | Project of the job | A, P; platform onboarding D:talent.manage | Send/withdraw: A, P | n/a | Withdraw | 404 | Same | Done |
 | Identity review, MSA template | Platform | A, D:talent.manage | same | same | n/a | Hidden | Same | Done |
 | Staffing requests, staffing interest | Project | A, P | A, P | Offers: A, P | Close | 404 | Same | Done |
@@ -142,6 +142,8 @@ selected project.
   A withdrawal does the same for its own offer before recording anything: if that offer was already accepted, the
   withdrawal is refused (409 `interest_closed`) and the card shows "accepted"; a declined or lapsed one is reconciled
   and the withdrawal is then recorded.
+  It also settles offers for the same opportunity that an older API made without linking them to the interest:
+  an accepted one refuses the withdrawal the same way, open ones are declined (or expired if past their deadline).
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so

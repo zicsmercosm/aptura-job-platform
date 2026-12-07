@@ -232,6 +232,15 @@ def _version_requirement_projects(db: Session, req_model, version_id, expert_id)
     return {job_pid if mem_pid is None else mem_pid for job_pid, mem_pid in rows}
 
 
+def lock_decision_subject(db: Session, expert_id) -> None:
+    """Taken before a decision's all-project check: the expert row, FOR NO KEY UPDATE, the lock every requirement
+    creator takes before adding a requirement for this expert. So no requirement on another project can appear between
+    the check and the decision's write; one created first is seen by the check (each statement reads what's committed)."""
+    from app.modules.experts.models import ExpertProfile
+
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert_id).with_for_update(key_share=True))
+
+
 def decision_projects_of_attempt(db: Session, attempt) -> set[uuid.UUID | None]:
     """Projects a review of this attempt can change: everything the attempt counts for, plus every requirement on the
     same version for this expert (review propagates to all of them). Reads keep using projects_of_attempt."""

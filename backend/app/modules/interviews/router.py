@@ -178,6 +178,7 @@ def evaluate(session_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Sessi
 @router.post("/ops/interviews/{session_id}/decide")
 def decide(session_id: uuid.UUID, body: DecideIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     s = resolve.interview_session(db, scope, session_id)
+    resolve.lock_decision_subject(db, s.expert_id)  # held to commit: no requirement can join after the check
     resolve.check_decide(scope, resolve.decision_projects_of_session(db, s), "talent.manage", "Interview")
     s = service.decide(db, session_id, body.outcome, body.reason, body.scores, scope.user)
     db.commit()
@@ -399,6 +400,7 @@ def requirement_withdraw(requirement_id: uuid.UUID, body: WithdrawIn, scope: Sco
 @router.post("/ops/interviews/{session_id}/adjust")
 def adjust(session_id: uuid.UUID, body: AdjustIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     s = resolve.interview_session(db, scope, session_id)
+    resolve.lock_decision_subject(db, s.expert_id)  # held to commit: no requirement can join after the check
     resolve.check_decide(scope, resolve.decision_projects_of_session(db, s), "talent.manage", "Interview")
     s = service.adjust(db, session_id, body.extra_minutes, body.extend_days, body.reason, scope.user)
     db.commit()
@@ -408,6 +410,7 @@ def adjust(session_id: uuid.UUID, body: AdjustIn, scope: Scope = Depends(ops_sco
 @router.post("/ops/interviews/{session_id}/void")
 def void(session_id: uuid.UUID, body: VoidIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     s = resolve.interview_session(db, scope, session_id)
+    resolve.lock_decision_subject(db, s.expert_id)  # held to commit: no requirement can join after the check
     resolve.check_decide(scope, resolve.decision_projects_of_session(db, s), "talent.manage", "Interview")
     s = service.void(db, session_id, body.reason, scope.user)
     db.commit()

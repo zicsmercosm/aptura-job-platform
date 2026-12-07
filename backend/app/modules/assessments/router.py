@@ -243,6 +243,7 @@ def attempt_detail(attempt_id: uuid.UUID, scope: Scope = Depends(ops_scope), db:
 @router.post("/ops/attempts/{attempt_id}/review")
 def review(attempt_id: uuid.UUID, body: ReviewIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     t = resolve.attempt(db, scope, attempt_id)
+    resolve.lock_decision_subject(db, t.expert_id)  # held to commit: no requirement can join after the check
     resolve.check_decide(scope, resolve.decision_projects_of_attempt(db, t), "talent.manage", "Attempt")
     a = service.review_attempt(db, attempt_id, body.outcome, body.final_score, body.reason, scope.user)
     db.commit()
