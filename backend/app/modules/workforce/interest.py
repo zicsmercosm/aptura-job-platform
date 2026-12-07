@@ -519,7 +519,15 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
             if peek_res is not None:
                 get_locked(db, ProjectMembership, peek_res.membership_id)
             res = get_locked(db, AllocationReservation, i.reservation_id)
-            if res is not None and res.status == "offered":
+            if res is not None and res.status != "offered":
+                # Closed by a writer that didn't update the interest (e.g. an older worker during a rolling deploy):
+                # reconcile first, so an opt-out is never acknowledged over an offer the expert already accepted.
+                offer_answered(db, res)
+                if i.status == "accepted":
+                    db.commit()  # keep the reconciliation; only the withdrawal is refused
+                    raise conflict("interest_closed", "You already accepted the offer for this opportunity, so it "
+                                   "can't be withdrawn here. Contact the project team to change it")
+            elif res is not None:
                 if res.expires_at <= clock.now():
                     # Past its deadline but not yet swept: expire it as the sweep would (declining it would fail with
                     # offer_expired and roll the withdrawal back), then record the withdrawal.

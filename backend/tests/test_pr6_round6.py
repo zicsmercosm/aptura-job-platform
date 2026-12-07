@@ -51,7 +51,9 @@ def test_the_sweep_skips_an_offer_whose_interest_another_transaction_holds(ops):
         holder.scalar(select(StaffingInterest).where(StaffingInterest.id == uuid.UUID(o["id"])).with_for_update(of=StaffingInterest))
         with SessionLocal() as db:
             db.execute(select(1).execution_options()).all()
-            db.connection().exec_driver_sql("SET lock_timeout = '2s'")  # waiting would fail the test, not hang it
+            # Waiting would fail the test, not hang it. LOCAL: the setting ends with this transaction, so the pooled
+            # connection goes back with its default timeout.
+            db.connection().exec_driver_sql("SET LOCAL lock_timeout = '2s'")
             assert staffing.expire_offers(db) == 0
             db.commit()
             assert db.get(AllocationReservation, uuid.UUID(offer["id"])).status == "offered"

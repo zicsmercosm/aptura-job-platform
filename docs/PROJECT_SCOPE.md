@@ -139,6 +139,9 @@ selected project.
   Withdrawing with an offer locks the membership, then the offer, as the offer flow does.
 - Rolling deploys: the expiry sweep also repairs interests still showing an offer that another writer (for example an
   older worker) already closed, so cutover or rollback leaves no stale "offer issued" cards.
+  A withdrawal does the same for its own offer before recording anything: if that offer was already accepted, the
+  withdrawal is refused (409 `interest_closed`) and the card shows "accepted"; a declined or lapsed one is reconciled
+  and the withdrawal is then recorded.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
