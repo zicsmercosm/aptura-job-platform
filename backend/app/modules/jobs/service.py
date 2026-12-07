@@ -84,6 +84,9 @@ def set_status(db: Session, job: Job, target: str, actor: User) -> Job:
     JOB.assert_can(job.status, target)
     if target == "published" and job.job_type == "project" and job.project and job.project.status == "closed":
         raise DomainError("project_closed", "The linked project is closed", 409)
+    if target == "published" and (job.details or {}).get("ai_assisted") and not (job.details or {}).get("human_reviewed"):
+        raise DomainError("ai_draft_unreviewed", "This description includes AI-drafted text. Review it and tick "
+                          "'I have reviewed this description' before publishing.", 409)
     previous = job.status
     job.status = target
     if target == "published" and job.published_at is None:

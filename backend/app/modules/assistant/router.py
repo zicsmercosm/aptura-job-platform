@@ -49,12 +49,21 @@ class OpsAskIn(BaseModel):
     message: str = Field(min_length=2, max_length=1000)
     subject_type: Literal["project", "assessment_version", "proposal_form", "attempt", "proposal"] | None = None
     subject_id: uuid.UUID | None = None
+    page: Literal["compliance", "integrity", "assessments", "proposals", "projects", "jobs", "interviews"] | None = None
+
+
+@router.get("/ops/assistant/subjects")
+def ops_subjects(type: Literal["project", "assessment_version", "proposal_form", "attempt", "proposal"], q: str = "",
+                 user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    from app.modules.assistant import ops
+
+    return ops.subjects(db, type, q)
 
 
 @router.post("/ops/assistant")
 def ask_ops(body: OpsAskIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
     from app.modules.assistant import ops
 
-    out = ops.answer(db, body.message, body.subject_type, body.subject_id, user.id)
+    out = ops.answer(db, body.message, body.subject_type, body.subject_id, user.id, body.page)
     db.commit()  # usage row only
     return out

@@ -199,6 +199,14 @@ def submit(session_id: uuid.UUID, user: User = Depends(require_expert), db: Sess
 
 # --- Library (ops) ----------------------------------------------------------------------------------------------------
 
+@router.post("/ops/interview-library/draft")
+def draft_interview(body: library.InterviewDraftIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    """AI (or template) draft for the builder; nothing is saved."""
+    out = library.draft_interview(db, body, user.id)
+    db.commit()  # usage row only
+    return out
+
+
 @router.get("/ops/interview-library")
 def library_list(_: User = Depends(require_ops), db: Session = Depends(get_db)):
     from app.modules.interviews.models import InterviewDefinition

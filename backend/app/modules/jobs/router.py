@@ -1,6 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -77,6 +78,40 @@ def update(job_id: uuid.UUID, body: JobIn, user: User = Depends(require_ops), db
     job = service.update_job(db, service.get_job(db, job_id), body, user)
     db.commit()
     return service.to_job_out(db, job, with_counts=True)
+
+
+class DraftIn(BaseModel):
+    """The job form as it stands (unsaved is fine); only these facts reach the model."""
+    model_config = {"extra": "ignore"}
+    job_type: str = "evergreen"
+    title: str = Field("", max_length=200)
+    summary: str = Field("", max_length=400)
+    description: str = Field("", max_length=4000)
+    requirements: str = Field("", max_length=4000)
+    skills: list[str] = Field(default_factory=list, max_length=30)
+    domain: str | None = Field(None, max_length=120)
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_unit: str = "hour"
+    currency: str = "GBP"
+    location: str | None = Field(None, max_length=200)
+    weekly_hours: int | None = None
+    assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    interview_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+
+
+@router.post("/ops/jobs/draft-description")
+def draft_description(body: DraftIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    """AI draft of the structured description. Returns a suggestion; nothing is saved."""
+    from app.modules.assessments.models import AssessmentVersion
+    from app.modules.interviews.models import InterviewVersion
+    from app.modules.jobs.drafting import draft
+
+    steps = [v.definition.name for v in (db.get(AssessmentVersion, i) for i in body.assessment_version_ids) if v]
+    interviews = [v.definition.name for v in (db.get(InterviewVersion, i) for i in body.interview_version_ids) if v]
+    out = draft(db, body.model_dump(mode="json"), steps, interviews, user.id)
+    db.commit()  # usage row only
+    return out
 
 
 @router.post("/ops/jobs/{job_id}/{action}", response_model=JobOut)

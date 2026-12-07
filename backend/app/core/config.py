@@ -35,6 +35,11 @@ LLM_CAPABILITIES: dict[str, str] = {
     "interview_evaluation": "interview_evaluation_model",
     "integrity_followups": "integrity_followups_model",
     "compliance_assistant": "compliance_assistant_model",
+    "assistant_restricted": "assistant_restricted_model",
+    "assistant_guard": "assistant_guard_model",
+    "interview_followup": "interview_followup_model",
+    "job_description_draft": "job_description_draft_model",
+    "interview_draft": "interview_draft_model",
 }
 _OPENROUTER_ID = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._:~-]+$")
 
@@ -96,6 +101,11 @@ class Settings(BaseSettings):
     interview_evaluation_model: str | None = None
     integrity_followups_model: str | None = None
     compliance_assistant_model: str | None = None
+    assistant_restricted_model: str | None = None
+    assistant_guard_model: str | None = None
+    interview_followup_model: str | None = None
+    job_description_draft_model: str | None = None
+    interview_draft_model: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: int = 1024
     ai_timeout_seconds: int = 60          # per HTTP call (read timeout); connect timeout is 10 s
@@ -127,7 +137,8 @@ class Settings(BaseSettings):
 
     @field_validator("llm_provider", "embedding_provider", "cv_parser_model", "grading_model", "embedding_model",
                      "assessment_generation_model", "assistant_model", "interview_evaluation_model",
-                     "integrity_followups_model", "compliance_assistant_model",
+                     "integrity_followups_model", "compliance_assistant_model", "assistant_restricted_model",
+                     "assistant_guard_model", "interview_followup_model", "job_description_draft_model", "interview_draft_model",
                      "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", "ai_temperature",
                      mode="before")
     @classmethod

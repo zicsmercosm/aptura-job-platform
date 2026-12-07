@@ -19,6 +19,10 @@ class JobDetails(BaseModel):
     compensation_note: str = Field("", max_length=600)
     payment_schedule: str = Field("", max_length=400)
     process: list[str] = Field(default_factory=list, max_length=10)  # recruitment and onboarding steps, in order
+    # Set when any text came from the AI draft. Publishing then needs a person to tick "reviewed" (and an edit after
+    # review keeps it ticked only if ops re-tick it: the editor clears it whenever AI text is applied again).
+    ai_assisted: bool = False
+    human_reviewed: bool = False
 
     @model_validator(mode="after")
     def _trim(self):
