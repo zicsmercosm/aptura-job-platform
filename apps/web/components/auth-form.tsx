@@ -38,6 +38,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
       delete body.informed;
       if (mode === "register") { body.acknowledged_notices = informedFor ? informedFor.split(",") : []; body.ref = currentRef(); }
       const me = await post<Me>(`/auth/${mode}`, body);
+      qc.clear(); // nothing cached for a previous account survives into this one
       qc.setQueryData(["me"], me);
       const dest = next && next.startsWith("/") ? next : mode === "register" ? "/expert/profile" : homeFor(me);
       router.push(dest);

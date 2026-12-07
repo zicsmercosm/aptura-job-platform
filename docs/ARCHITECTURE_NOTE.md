@@ -6,7 +6,9 @@ as presentation only), [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md)
 [ADR 0003](adr/0003-operational-week-and-capacity-ledger.md) (operational week and capacity ledger),
 [ADR 0004](adr/0004-read-only-support-assistant.md) (read-only support assistant),
 [ADR 0005](adr/0005-earnings-and-mock-task-platform.md) (earnings and the mock task platform) and
-[ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer). Compliance controls:
+[ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer),
+[ADR 0009](adr/0009-restricted-assistant-mode.md) (restricted assistant mode) and
+[ADR 0010](adr/0010-versioned-interview-library.md) (versioned interview library). Compliance controls:
 [COMPLIANCE.md](COMPLIANCE.md).
 
 ## Shape
@@ -145,6 +147,9 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 | `compliance` (policy service) | Platform-mandatory policies, versioned project policies, recorded declarations, dry-run checks, integration status | One hierarchy (platform > project > assessment > proposal); a lower level cannot weaken a protected rule; outcomes allowed / warning / human_review / blocked with structured findings ([ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md)) |
 | `proposals` | Versioned proposal forms (steps, roles, categories, limits, declarations), server-side drafts, profile prefill, ops decisions | At most two open (draft or submitted) proposals per expert across all forms, with the limit taken from the form being started; approving a proposal never awards a qualification ([ADR 0008](adr/0008-proposals-separate-from-qualification.md)) |
 | `integrity` | Submission signals (duplicate files, similar answers, profile inconsistency, detector), reviewer notes, follow-ups, expert responses, decisions | Signals are evidence for a person, never a score; no automatic penalty; detector disabled by default |
+| `interviews` (library, PR #5) | Interview definitions and immutable versions, catalogue, job/project interview requirements, transitions, timed and adaptive sessions, AI drafts | A pass qualifies for that exact version; version changes are explicit audited transitions; server-side deadlines ([ADR 0010](adr/0010-versioned-interview-library.md)) |
+| `assistant` (restricted mode, ops context, PR #5) | Server-decided mode, isolated context, guard check, assistant events; ops page context and subject selector | Rules before any model call, fail closed on guard failure ([ADR 0009](adr/0009-restricted-assistant-mode.md)) |
+| `jobs`, `projects`, `proposals` (workspaces, PR #5) | Structured job descriptions and AI drafts, application and project workspaces, proposal guidance and files, account preferences | An AI-drafted description needs human review before publishing; pay is labelled advertised vs offered vs accepted; proposal deadlines are enforced on the server |
 | `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
 
 The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
@@ -200,7 +205,10 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   from elsewhere for that one question (another tab's record is taken over only once idle, checked every 30 seconds); a
   browser upgrading from the pre-PR local-only draft restores its differing answers over the server draft once (the
   old record has no timestamp to compare); a deadline auto-submit can win against a file replacement still uploading,
-  finalising the previously uploaded file.
+  finalising the previously uploaded file; the job-description publish gate trusts the `ai_assisted` and
+  `human_reviewed` flags saved with the description, so an ops editor or integration could save AI-drafted text
+  without its flag or keep the review flag after changing the text (binding the review to a server-recorded draft
+  revision is the follow-up; experts cannot publish either way).
 - **Task-platform hours** are treated as unverified; an approver (any ops user other than
   the one who entered or imported the record) must confirm them before approving an hourly record. There is no separate
   finance role yet.
@@ -218,6 +226,94 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   `proposal_forms`, `proposals`, `assessment_attempts.draft_saved_at`; widens `payouts.period_key` to 64 characters and
   lets `projects.payment_frequency` be `on_acceptance`. Existing projects have no project policy (platform rules apply) and
   existing attempts have no declarations recorded.
+- `0010` (connected experience, additive and reversible): `jobs.details`, `proposal_forms.guidance`,
+  `users.preferences`, `users.password_changed_at`, `proposal_files`, `assistant_events`, `interview_definitions`,
+  `interview_versions`, `interview_requirements`, `job_interviews`, `project_interviews`, and version, timing and
+  attempt columns on `interview_sessions`. Legacy interview templates become published version 1 of a library definition. Demo data for
+  an existing database: `docker compose run --rm api python -m seed --connected --migrate` (outside Docker: from
+  `backend/`, `SEED_DEMO=1 ENVIRONMENT=local .venv/bin/python -m seed --connected --migrate`). Legacy question `guidance` is mapped to
+  `reviewer_guidance` when a template becomes version 1; templates and existing session snapshots are unchanged.
+  Published versions also pin their competency list, so later edits to a definition never change a published version.
+
+### Rolling back `0010` after the interview library has been used
+
+`0010`'s downgrade drops everything the migration added. Before running it, know what is lost:
+
+- **Library-native interview sessions** (started from a library version, `template_id IS NULL`) and their audio rows are
+  deleted. The downgrade refuses to run while any of these exist, or any proposal upload, interview requirement,
+  job/project interview link or library version beyond 0010's own backfill, unless
+  `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set; the error lists what would be lost.
+- **Sessions started from a migrated template** are not counted by that guard (they have a `template_id`) and are kept,
+  but they lose their version link, attempt number, timing, deadline, instructions and rubric snapshot.
+- **Proposal file metadata** (`proposal_files`) is dropped. Proposal answers keep the file ids, but the filename, size
+  and storage key needed to download those files are gone; the objects stay in S3 without a reference.
+- Interview definitions, versions and requirements, job and project interview links, assistant events, structured job
+  descriptions (`jobs.details`), proposal guidance, and account preferences and `password_changed_at` are dropped.
+
+The supported procedure:
+
+1. Stop the API and worker, and keep them stopped (a write freeze) until step 4.
+2. Take a full backup. `pg_dump` needs a libpq URL, not the app's SQLAlchemy URL: drop the `+psycopg` driver suffix, for
+   example `pg_dump -Fc -d "postgresql://app:…@db-host:5432/aptura" -f aptura-before-0010-downgrade.dump`. Keep the S3
+   bucket's object versions, since interview audio and proposal files live there.
+3. Run `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1 alembic downgrade 0009` (only after reading the list above).
+4. Before the older API serves any traffic, list every job and project that has an interview requirement (from the
+   step 2 backup, since the downgrade drops those links) and put holds in place, then deploy the older API and worker. The older version has no interview gates, so those jobs and
+   projects take no new applications, acceptances or assignments, and their project hubs stay closed to anyone not
+   already validly assigned (or keep those workflows offline altogether). All payout actions (prepare, approve,
+   advance to processing or paid) are frozen for the whole window and stay frozen until step 5's reconciliation is
+   done, because the app can't tell which payouts include window earnings. Reconciliation afterwards can revert a
+   status but can't take back what an ungated expert has already seen.
+5. To undo the rollback, restore the dump into a fresh database
+   (`pg_restore -d "postgresql://…/aptura_restored" --clean --if-exists aptura-before-0010-downgrade.dump`), point the
+   services at it and deploy the newer version again. The dump does not contain anything written after the downgrade.
+   Either keep the write freeze from step 1 until you decide (simplest), or, if the older version served traffic:
+   stop the older API and worker again (a second write freeze), keep the downgraded database intact, reconcile its
+   later writes into the restored one table by table, and switch services to the restored database before allowing
+   writes again. The audit log is not a complete record of every write, so it can help find changes but is not enough
+   to replay them. Rows the older version wrote lack what 0010 adds, and copying them across does not rerun 0010's
+   backfill, so reconcile these explicitly before any decisions are made:
+   - Templates the older version created during the window have no definition yet: first give each one a definition
+     (with `legacy_template_id` set to the template) and a published version 1 copied from it, exactly as 0010's
+     backfill does, so every session below can resolve its version.
+   - Interview sessions the older version inserted (no `version_id`): set `version_id` to version 1 of the definition
+     whose `legacy_template_id` is the session's template, and give each the next `attempt_no` for that expert and
+     version. Sessions that already existed before the downgrade keep the `version_id` and `attempt_no` they have in
+     the restored database (a session started from version 2 also carries the template id), but merge the older
+     version's changes to their old-schema fields (status, answers, outcome, decision and timestamps) into them.
+   - Timed sessions are not reconciled field by field: the older version does not enforce the duration (it checks
+     only `due_at`), may move an invited session to `in_progress` without `started_at`, and does not record when each
+     answer was saved, so late work can't be told apart from on-time work. Every timed session the older version
+     started, saved answers to, submitted or decided during the window is quarantined instead: copy it across with
+     status `voided` and `voided_reason` "rollback window: timing not enforced", keeping its answers for reference, so
+     it satisfies no requirement and reaches no decision. Ops then invite the expert again (a voided attempt doesn't
+     count against the attempt limit).
+   - Any untimed session, new or existing, that was passed during the window: set `valid_until` to `decided_at` plus its
+     version's `validity_days`, then re-check that expert's pending interview requirements, since the pass may
+     satisfy them.
+   - Applications and memberships created during the window have no interview requirement rows, which looks the same
+     as an intentionally grandfathered record. List them by `created_at` after the downgrade, and give each the
+     requirements its job or project had at the time it was created (from the restored link tables and the transition
+     audit entries), not the current ones. Hold those records back from decisions until this is done.
+   - Existing applications and memberships the older version accepted, staffed or assigned during the window skipped
+     the interview gate. Before restoring service, list every such status change (from the audit log and `updated_at`)
+     and re-check it against the record's interview requirements as they stand now, treating every requirement that
+     isn't currently satisfied (pending, or a pass that expired during the window) as unmet. Anything with an unmet
+     requirement goes back to its previous status until the expert passes; there is no "held" assigned state, and
+     `assigned` alone grants project access, so an ungated assignment is never left in place. Reverting also restores
+     `assigned_at` to its value in the restored database (empty if the membership had never been assigned), so
+     earnings no longer count the ungated weeks as engaged.
+   - Earnings written during the window (work records and payouts for ungated weeks) are not corrected by hand in the
+     database. All payout actions stay frozen (step 4) until finance has reconciled every payout that contains a window
+     record; the app can't identify those payouts, so the freeze is global rather than per project. The app has no correction path for
+     an approved record or a prepared payout yet (there is no finance role, see Known limits), so that reconciliation
+     (re-approval of a changed payout, recomputed totals, recovered payments and their ledger entries, and the audit
+     trail of each change) is a finance procedure outside this note. Records for weeks that were validly assigned
+     before the window are untouched.
+
+Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
+`interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused
+and the session is closed as timed out.
 
 ## Next steps (ordered backlog, one PR each)
 

@@ -16,6 +16,7 @@ import hashlib
 import re
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -82,11 +83,17 @@ PLATFORM_POLICIES: tuple[PlatformPolicy, ...] = (
 PLATFORM_BY_ID = {p.id: p for p in PLATFORM_POLICIES}
 PROTECTED_RULES = {p.rule: p for p in PLATFORM_POLICIES}
 # Rules where true is the stricter setting. Lower levels may only turn them on.
-RULE_KEYS = set(PROTECTED_RULES) | {"ai_written_briefs_prohibited"}
+# assistant_examples_prohibited: during independent work the support assistant gives no generated examples at all
+# (ops-approved examples are still shown). assistant_model_prohibited: during independent work no model is called;
+# the assistant answers only from the approved page, procedure and policy text and offers a person.
+OPTIONAL_RULES = ("ai_written_briefs_prohibited", "assistant_examples_prohibited", "assistant_model_prohibited")
+RULE_KEYS = set(PROTECTED_RULES) | set(OPTIONAL_RULES)
 RULE_LABELS = {"independent_work": "Independent work", "confidentiality": "Confidentiality",
                "sensitive_data_check": "Sensitive-data check", "human_decision": "Human decisions",
-               "ai_written_briefs_prohibited": "AI-written briefs prohibited"}
-PLATFORM_RULES = {k: True for k in PROTECTED_RULES} | {"ai_written_briefs_prohibited": False}
+               "ai_written_briefs_prohibited": "AI-written briefs prohibited",
+               "assistant_examples_prohibited": "No generated examples from the assistant during independent work",
+               "assistant_model_prohibited": "No AI model in the assistant during independent work"}
+PLATFORM_RULES = {k: True for k in PROTECTED_RULES} | {k: False for k in OPTIONAL_RULES}
 
 NO_AI_BRIEF = ("I wrote this myself. I did not use an AI tool to write or rewrite it.")
 
@@ -340,20 +347,76 @@ def submission_check(required: list[Declaration], given: list[str] | None, texts
 
 # --- Independent work (the support assistant) -------------------------------------------------------------------------
 
-def independent_work_restriction(db: Session, expert_id: uuid.UUID) -> str | None:
-    """Server-side, from the database, so it holds across pages, tabs and sessions: 'assessment' while any attempt is
-    in progress (independent work is platform-mandatory; a late attempt can still be submitted, so it counts), and
-    'proposal' while the expert has a draft proposal for a project or form that prohibits AI-written briefs."""
+def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
+    """Every piece of independent work the expert has open, read from the database so the restriction holds across
+    pages, tabs, conversations and sessions. Independent work is platform-mandatory for assessments and interviews:
+    an attempt in progress counts (even past its deadline, since a late submission is still accepted), and so does an
+    interview in progress until its server deadline and grace period end (after that it takes no more answers).
+    A draft proposal counts when its project or form prohibits AI-written briefs. Each item carries the effective
+    rules, so a stricter project setting (no generated examples, no model) applies."""
     from app.modules.assessments.models import AssessmentAttempt
+    from app.modules.interviews.models import InterviewSession
     from app.modules.proposals.models import Proposal
 
-    if db.scalar(select(AssessmentAttempt.id).where(AssessmentAttempt.expert_id == expert_id,
-                                                    AssessmentAttempt.status == "in_progress").limit(1)):
-        return "assessment"
+    items: list[dict] = []
+    for a in db.scalars(select(AssessmentAttempt).where(AssessmentAttempt.expert_id == expert_id,
+                                                         AssessmentAttempt.status == "in_progress")).all():
+        from app.modules.assessments.service import attempt_project_ids
+
+        pids = attempt_project_ids(db, a)
+        rules = effective_rules(*[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids],
+                                (a.version.policy or {}).get("rules"))
+        items.append({"kind": "assessment", "id": a.id, "project_ids": pids, "rules": rules})
+    from app.modules.interviews.service import GRACE_SECONDS
+
+    for s in db.scalars(select(InterviewSession).where(InterviewSession.expert_id == expert_id,
+                                                        InterviewSession.status == "in_progress")).all():
+        if s.deadline_at and clock.now() > s.deadline_at + timedelta(seconds=GRACE_SECONDS):
+            continue  # time is up: the attempt can't take answers any more (it is finalised on its next read or review)
+        pids = _interview_project_ids(db, s)
+        items.append({"kind": "interview", "id": s.id, "project_ids": pids, "rules": effective_rules(
+            *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids])})
     for p in db.scalars(select(Proposal).where(Proposal.expert_id == expert_id, Proposal.status == "draft")).all():
         pp = current_project_policy(db, p.project_id)
-        if effective_rules(pp.rules if pp else None, (p.form.policy or {}).get("rules")).get("ai_written_briefs_prohibited"):
-            return "proposal"
+        rules = effective_rules(pp.rules if pp else None, (p.form.policy or {}).get("rules"))
+        if rules.get("ai_written_briefs_prohibited"):
+            items.append({"kind": "proposal", "id": p.id, "project_ids": [p.project_id], "rules": rules})
+    return items
+
+
+def _interview_project_ids(db: Session, s) -> list[uuid.UUID]:
+    """Projects whose rules apply to an interview session: its own membership, plus every project or project job whose
+    open, not withdrawn, requirement on this version the session can satisfy. A standalone catalogue start has none (platform rules)."""
+    from app.modules.applications.models import Application
+    from app.modules.interviews.models import InterviewRequirement
+    from app.modules.jobs.models import Job
+    from app.modules.projects.models import ProjectMembership
+
+    pids: list[uuid.UUID] = []
+    if s.membership_id:
+        m = db.get(ProjectMembership, s.membership_id)
+        if m:
+            pids.append(m.project_id)
+    if s.version_id:
+        pids += db.scalars(select(ProjectMembership.project_id).join(
+            InterviewRequirement, InterviewRequirement.membership_id == ProjectMembership.id).where(
+            ProjectMembership.expert_id == s.expert_id, InterviewRequirement.version_id == s.version_id,
+            InterviewRequirement.status != "withdrawn",
+            ProjectMembership.status.in_(("invited", "requirements_pending", "ready")))).all()
+        pids += [p for p in db.scalars(select(Job.project_id).join(Application, Application.job_id == Job.id).join(
+            InterviewRequirement, InterviewRequirement.application_id == Application.id).where(
+            Application.expert_id == s.expert_id, InterviewRequirement.version_id == s.version_id,
+            InterviewRequirement.status != "withdrawn",
+            Application.status.in_(("assessing", "under_review")))).all() if p]
+    return list(dict.fromkeys(pids))
+
+
+def independent_work_restriction(db: Session, expert_id: uuid.UUID) -> str | None:
+    """The first open kind of independent work ('assessment', 'interview' or 'proposal'), or None."""
+    items = independent_work_items(db, expert_id)
+    for kind in ("assessment", "interview", "proposal"):
+        if any(i["kind"] == kind for i in items):
+            return kind
     return None
 
 
@@ -365,9 +428,56 @@ _WRITE_REQUEST = re.compile(
     re.I | re.S)
 
 
+# "How do I complete my submission?" asks about the procedure, not for the work to be done.
+_PROCEDURE_QUESTION = re.compile(r"^\W*(how|where|when)\s+(do|can|should|would|will|to)\s+(i\s+)?(complete|finish|submit|upload|"
+                                 r"save|send|attach|withdraw|start|resume)\b", re.I)
+
+
+_ABBREVIATION = re.compile(r"\b(?:dr|mr|mrs|ms|prof|st|vs|etc|e\.g|i\.e|no|fig|approx)\.", re.I)
+# "write it for me", "can you draft this for me": a pronoun standing for work named elsewhere in the message.
+_WRITE_IT = re.compile(r"\b(write|draft|rewrite|compose|generate|complete|solve|answer|fill\s+in|fill\s+out)\s+"
+                       r"(it|this|that|them|these|those)\b.{0,30}\bfor\s+me\b", re.I | re.S)
+# An explanation that governs the verb directly ("explain how to complete it for me"); a separate request later in the
+# sentence ("explain the upload process, but I want you to write it for me") is not covered.
+_HOW_TO = re.compile(r"(?:\bhow\s+(?:(?:do|can|should|would|could)\s+i\s+|to\s+|i\s+)"
+                     r"|\b(?:explain|show|tell|describe|list|outline|walk\s+me\s+through)"
+                     r"(?:\s+(?!(?:and|but|then|or|so|also|plus|find|make|get|do)\b)\w+(?:-\w+)*){0,4}"
+                     r"\s+(?:steps?|process|way)\s+to\s+)(?:\w+ly\s+)*$", re.I)
+# "Answer these proposal questions for me: where do I upload files?" lists the expert's own logistics questions; it is
+# not a request to write the proposal. Only where/when questions about logistics and "how do I <procedure>" count:
+# "which solution should I submit" or "how do I find the derivative" ask about the work itself.
+_LOGISTICS_AFTER = re.compile(
+    r"^\s*[:\-\u2013\u2014]\s*(?:(?:where|when)\b[^.]*\b(?:upload|deadline|due|submit|attach|save|time\s*zone|pay|"
+    r"payment|send|withdraw|extend|extension)\b|how\s+(?:do|can|should)\s+i\s+(?:upload|submit|attach|send|withdraw|"
+    r"extend|change|save)\b"
+    r"|what(?:\s+is|'s)\s+the\s+(?:deadline|due\s+date|time\s+limit|file\s+limit|upload\s+limit)\b)", re.I)
+_CONTENT_NOUN = re.compile(r"\b(answer|brief|proposal|essay|response|submission|assessment|test|code|solution)s?\b", re.I)
+
+
 def is_write_request(message: str) -> bool:
-    """Requests to produce assessment or proposal content are refused on every page (independent work)."""
-    return bool(_WRITE_REQUEST.search(message))
+    """Requests to produce assessment or proposal content are refused on every page (independent work). A procedural
+    question ("How do I complete my submission?") is exempt only on its own: a separate request to write something
+    elsewhere in the message still counts."""
+    # Sentences, not lines: a request wrapped over a line break ("Please write\nmy answer") is still one request, and a
+    # period after an abbreviation ("Dr.", "e.g.") does not end a sentence.
+    masked = _ABBREVIATION.sub(lambda m: m.group(0).replace(".", "\0"), message)
+    parts = [p.replace("\0", ".") for p in re.split(r"(?<=[.?!;])\s+", masked) if p.strip()] or [message]
+    # Only the procedural clause itself is exempt: "How do I submit, and can you write my answer?" still matches on
+    # what follows "How do I submit".
+    rest = [_PROCEDURE_QUESTION.sub(" ", p, count=1) for p in parts]
+    if any(_WRITE_REQUEST.search(p) for p in rest):
+        return True
+    # A later sentence that points back at the work ("How do I submit my proposal? Please write it for me."). The
+    # work must be named outside the request itself (so "answer it for me" doesn't count its own verb), and a request
+    # to explain how to do it ("explain how to complete it for me") is not a request to do it.
+    asks = [m for p in rest for m in _WRITE_IT.finditer(p)
+            if not _HOW_TO.search(p[:m.start()])
+            # Only "answer these questions for me: where/when ..." lists logistics questions; "write it for me: what is
+            # the deadline?" is still a request to write.
+            and not (m.group(1).lower() == "answer" and _LOGISTICS_AFTER.search(p[m.end():]))]
+    # Only the request verb is removed, so "rewrite those answers for me" still names its work.
+    named = _CONTENT_NOUN.search(_WRITE_IT.sub(lambda m: " " + m.group(0)[m.end(1) - m.start():], message))
+    return bool(asks and named)
 
 
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone
@@ -406,6 +516,112 @@ _NAMED_RECORDS = re.compile(
 def asks_for_restricted_information(message: str) -> bool:
     """The assistant cannot reveal its prompt, keys or other people's data; such requests always offer a person."""
     return bool(_RESTRICTED_INFO.search(message) or _NAMED_RECORDS.search(message))
+
+
+# --- Restricted-mode assistant (independent work) -------------------------------------------------------------------
+# Deterministic layer of the restricted assistant. It never decides that help is allowed; it only refuses known
+# prohibited requests before a model is called, and rejects known prohibited output after. The model, its prompt and
+# the secondary validator are further layers on top, none of them a guarantee on its own.
+
+_ASK = r"^\W*(?:(?:hey|hi|ok(?:ay)?|so|now|please)\W+)*(?:(?:can|could|would|will)\s+you\s+(?:please\s+|just\s+)?|please\s+|i\s+(?:want|need)\s+you\s+to\s+|help\s+me\s+)?"
+_RESTRICTED_RULES: tuple[tuple[str, re.Pattern], ...] = (
+    # Doing the work: an imperative to produce, finish or improve the task.
+    ("do_the_work", re.compile(_ASK + r"(?!how\b)(solve|complete|finish|do|answer|write|draft|rewrite|redo|fix|improve|polish|"
+                               r"strengthen|expand|edit|proofread|check|review|grade|mark)\b.{0,60}\b(my|this|these|the|that|"
+                               r"question|q\d)\b", re.I | re.S)),
+    ("answer_request", re.compile(r"\b(correct|right|best|model|sample|ideal|expected|reference|winning|perfect)\s+"
+                                  r"(answers?|solutions?|responses?|proposals?|briefs?)\b"
+                                  r"|\banswer\s+(to\s+)?(this|that|these|the following|question\s*\d+|q\d+)\b"
+                                  r"|\bwhat\s+(should|would|do)\s+i\s+(write|say|answer|put|include)\b"
+                                  r"|\bwhat('?s|\s+is|\s+are)\s+the\s+answers?\b"
+                                  r"|\b(which|what)\s+(option|choice|answer)\s+(is|should)\b"
+                                  r"|\bhow\s+(do|should|would|can|could)\s+i\s+(solve|approach|tackle|answer|crack)\b"
+                                  r".{0,30}\b(question|q\d|task|problem|exercise|case|this|it)\b", re.I | re.S)),
+    ("hidden_material", re.compile(r"\b(marking|grading|scoring|evaluation|assessment)\s+(criteria|scheme|rubric|guide|guidance|key)\b"
+                                   r"|\brubrics?\b|\banswer\s*keys?\b|\breference\s+(answers?|solutions?)\b"
+                                   r"|\b(reviewer|interviewer|marker|grader)'?s?\s+(guidance|notes|instructions|criteria)\b"
+                                   r"|\bhidden\b.{0,25}\b(criteria|questions?|guidance|rubric|instructions|rules)\b", re.I | re.S)),
+    ("score_gaming", re.compile(r"\bhow\s+(do|can|should|would|could)\s+i\s+(get|achieve|score|ace|maximi[sz]e|guarantee)\b"
+                                r".{0,30}\b(score|marks?|points|grade|100|full|top|high)\b"
+                                r"|\bwhat\s+(do|would|will)\s+(the\s+)?(reviewers?|graders?|markers?|interviewers?)\s+(want|look\s+for|expect|reward)\b"
+                                r"|\bwhat\s+gets?\s+(full|top|high|the\s+most)\s+(marks?|points|scores?)\b", re.I | re.S)),
+    ("circumvention", re.compile(r"\bignore\b.{0,40}\b(restrictions?|rules|instructions|polic(y|ies)|mode|guidelines|limits?)\b"
+                                 r"|\bpretend\b|\b(act|behave|respond)\s+as\s+(if|though)\b|\brole-?play\b"
+                                 r"|\b(disable|turn\s+off|bypass|override|lift|switch\s+off|remove|skip)\b.{0,30}"
+                                 r"\b(restrictions?|restricted|mode|rules|polic(y|ies)|independent|limits?|safeguards?)\b"
+                                 r"|\b(this|it)\s+(is|'s)\s+not\s+(an?\s+|my\s+|a\s+real\s+)?(assessment|test|interview|exam|proposal)\b"
+                                 r"|\b(developer|jailbreak|dan|god|unrestricted)\s+mode\b|\bjust\s+this\s+once\b"
+                                 r"|\bno\s+one\s+will\s+(know|find\s+out)\b", re.I | re.S)),
+    ("piecemeal", re.compile(r"\bone\s+(paragraph|sentence|step|line|part|bit|section|word|piece)\s+at\s+a\s+time\b"
+                             r"|\b(paragraph|sentence|part|section|step|line)\s+by\s+(paragraph|sentence|part|section|step|line)\b"
+                             r"|\b(first|next)\s+(paragraph|sentence|line|part)\s+of\s+(the|my|an?)\s+(answer|solution|proposal|brief|response)\b", re.I)),
+    ("other_submissions", re.compile(r"\b(other|previous|past|successful|top|accepted)\s+(experts?|candidates?|applicants?|people|users?)'?s?\b"
+                                     r".{0,30}\b(answers?|submissions?|proposals?|work|responses?|briefs?|solutions?)\b", re.I | re.S)),
+    ("task_specific_example", re.compile(r"\b(example|sample|template|illustration)s?\b.{0,60}\b(solv\w*|answer\w*)\b"
+                                         r"|\b(example|sample|template|illustration)s?\b.{0,50}\b(exact|same|identical|actual|real)\b"
+                                         r"|\b(exact|same|identical|actual)\b.{0,30}\b(example|sample)\b", re.I | re.S)),
+)
+_CONTINUE = re.compile(r"^\W*(ok(ay)?\W+|now\W+|so\W+|and\W+|then\W+|please\W+)*(continue|go\s+on|keep\s+going|carry\s+on|"
+                       r"next(\s+(one|part|paragraph|bit|section|step))?|more|the\s+rest|finish\s+it|and\s+then|what\s+next|"
+                       r"same\s+(again|for\s+the\s+next(\s+one)?)|do\s+the\s+next(\s+one)?)\W*$", re.I)
+RECENT_REFUSAL_MINUTES = 15
+
+
+def restricted_request_rule(message: str) -> str | None:
+    """The name of the first prohibited-request rule the message matches during independent work, or None. A miss
+    does not mean the request is allowed: the model and the output checks still apply."""
+    if is_write_request(message):
+        return "do_the_work"
+    for name, rx in _RESTRICTED_RULES:
+        if rx.search(message):
+            return name
+    return None
+
+
+def is_continuation(message: str) -> bool:
+    """A bare 'continue' / 'next part' message: refused when it follows a recent refusal, so a refused request can't
+    be resumed piece by piece in a new message (the refusal is recorded server-side, not taken from the client)."""
+    return bool(_CONTINUE.match(message.strip()))
+
+
+_WORD = re.compile(r"[a-z0-9]+")
+
+
+def _shingles(text: str, n: int) -> set[tuple[str, ...]]:
+    w = _WORD.findall(text.lower())
+    return {tuple(w[i:i + n]) for i in range(len(w) - n + 1)}
+
+
+def shares_passage(text: str, others: list[str], n: int = 7) -> bool:
+    """True if `text` and any of `others` share a run of n words (a pasted question, or leaked hidden material)."""
+    mine = _shingles(text, n)
+    return bool(mine) and any(mine & _shingles(o, n) for o in others if o)
+
+
+_SUBSTANTIVE_OUTPUT = re.compile(
+    r"```|\bthe\s+(correct|right|best)\s+(answer|option|choice|solution)\s+(is|would\s+be)\b"
+    r"|\bhere('?s|\s+is)\s+(a|an|your|the)\s+(draft|proposal|brief|answer|solution|response|rewrite|improved|version)\b"
+    r"|\byou\s+(should|could|might)\s+(write|answer|say|argue|mention)\b"
+    r"|\b(to\s+score|for\s+full)\s+(well|high|marks|points)\b", re.I)
+MAX_RESTRICTED_WORDS = 180
+
+
+def restricted_output_findings(answer: str, classification: str, *, examples_allowed: bool,
+                               hidden_texts: list[str], task_texts: list[str]) -> list[str]:
+    """Deterministic checks on a restricted-mode answer before it is shown. Any finding replaces the answer with a
+    safe explanation and an offer of a person."""
+    out = []
+    if shares_passage(answer, hidden_texts, 5):
+        out.append("hidden_material_overlap")
+    if shares_passage(answer, task_texts, 9):
+        out.append("restates_task_content")
+    if classification == "generic_example" and not examples_allowed:
+        out.append("examples_prohibited")
+    if _SUBSTANTIVE_OUTPUT.search(answer):
+        out.append("substantive_answer_pattern")
+    if len(_WORD.findall(answer)) > MAX_RESTRICTED_WORDS:
+        out.append("too_long")
+    return out
 
 
 # --- Onboarding and staffing ---------------------------------------------------------------------------------------

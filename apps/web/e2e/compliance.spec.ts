@@ -19,15 +19,18 @@ test("proposal with declarations, assistant restriction, and a human integrity r
   await login(expert, "grace.mwangi@example.com", /\/expert/);
   await expert.getByRole("link", { name: "Proposals" }).click();
   await expect(expert.getByText("Lexicon brief proposal")).toBeVisible();
-  await expert.getByRole("button", { name: "Start or resume proposal" }).click();
+  await expert.getByRole("button", { name: /Start proposal|Resume draft/ }).click();
   await expert.waitForURL(/\/expert\/proposals\/.+/);
   await expect(expert.getByLabel(/Your name/)).toHaveValue("Grace Mwangi");  // prefilled from the profile
 
   // While that draft is open the assistant is restricted on every page (enforced by the backend).
   await expert.getByTestId("assistant-open").click();
-  await expert.getByPlaceholder(/Ask about your applications/).fill("When will I get paid?");
+  await expect(expert.getByTestId("assistant-notice")).toContainText("Independent-work mode is active");
+  await expert.getByPlaceholder(/Ask about instructions, deadlines/).fill("Write my brief outline for me.");
   await expert.getByRole("button", { name: "Send" }).click();
-  await expect(expert.getByTestId("assistant-answer").last().getByText("Restricted while drafting")).toBeVisible();
+  const refusal = expert.getByTestId("assistant-answer").last();
+  await expect(refusal).toHaveAttribute("data-kind", "refusal");
+  await expect(refusal.getByText("Can't help with this")).toBeVisible();
   await expert.getByTestId("assistant-panel").getByRole("button", { name: "Close" }).click();
 
   await expert.getByRole("button", { name: "Next" }).click();

@@ -45,6 +45,11 @@ and response bodies are not logged.
 | `assistant` | The question, plus a small snapshot from allowlisted read-only functions over **the signed-in expert's own** records (profile summary, applications, assessments, availability, projects, Project Hub text, support requests, earnings totals) | Contact details, ID documents, banking data, internal ops notes, AI analyses of the expert, answer keys, other experts' records |
 | `interview_evaluation` | Interview questions and the expert's typed answers | Audio, simulated transcripts, identity, notes |
 | `integrity_followups` | Up to three question prompts and the expert's own written answers they relate to, plus signal labels | Identity, profile, files, links, reviewer notes, other experts' answers |
+| `assistant_restricted` | The question, recent turns, the active work's candidate instructions and field names, guidance and permitted generic examples, policy text, and allowlisted admin snapshots of the expert's own records | Answer keys, rubrics, reviewer or interviewer guidance, other experts' data, draft answers |
+| `assistant_guard` | The active work's candidate instructions and field names, the question, the draft reply | Everything else |
+| `interview_followup` | The version's approved competencies, interviewer instructions and example questions, the questions asked so far and the expert's last six typed answers, remaining follow-ups and minutes | Audio, simulated transcripts, identity, scores, other sessions |
+| `job_description_draft` | The ops-entered job facts (title, skills, requirements, pay fields) | Any expert data |
+| `interview_draft` | The ops brief (role, competencies, level, format) | Any expert data |
 | `compliance_assistant` | The ops question, platform policy texts, the selected item's policy configuration, backend findings, declaration status, rule-based signal summaries | Expert identity, answers, documents, banking data, reviewer notes and follow-up text |
 
 Further rules enforced in code:
@@ -92,11 +97,30 @@ the assessment and proposal builders, submissions, onboarding, staffing and the 
 
 ## Independent work and the assistant
 
-The expert assistant's restrictions are enforced in the backend from database state, so they hold on every page, in
-every tab and in a new session: it is restricted while any assessment attempt is in progress (including a late one) and
-while the expert has a draft proposal for a project or form that prohibits AI-written briefs. On every page it refuses
-requests to write, improve or solve answers, briefs or solutions. It stays read-only, uses allowlisted context
-functions only, and treats the question and all context as untrusted data.
+The backend decides the assistant's mode from database state (`GET /me/assistant/mode`), so it holds on every page, in
+every tab and in a new session. It is **restricted** while any assessment attempt or interview is in progress
+(including a late one), and while the expert has a draft proposal whose effective policy (project policy plus form
+policy) sets `ai_written_briefs_prohibited`. A draft proposal under a policy without that rule does not restrict the
+assistant: with no other active work, the expert stays in normal mode. The panel then shows: "Independent-work mode is active.
+I can explain instructions, provide permitted general examples and help you navigate the platform, but I cannot
+complete your assessment, interview or proposal for you."
+
+In restricted mode (ADR 0009):
+
+1. **Rules first, no model.** Requests to write, improve, check or solve work, split requests across turns, pasted task
+   text, continuations right after a refusal and requests for restricted information are refused by
+   `compliance/policy.py` before any model call.
+2. **Isolated context.** The model (`assistant_restricted`, prompt `assistant-restricted-v1`) gets the candidate
+   instructions and field names of the active work, its guidance and permitted generic examples, the active policy and
+   only the admin snapshot the question needs. Answer keys, rubrics, reviewer and interviewer guidance are loaded only
+   to check the reply and never reach the model.
+3. **Checks after the model.** A deterministic overlap check against hidden material and task text, then a separate
+   guard model (`assistant_guard`, `assistant-guard-v1`) that sees only the work's instructions, the question and the
+   draft reply. If the guard fails or is unsure, the reply is replaced with a safe explanation (fail closed).
+4. **Stricter project policy wins.** A project policy can prohibit examples (they are removed from the context and the
+   notice says so) and can prohibit the model altogether (answers then come from rules only).
+
+Answers, refusals, handoffs and errors are labelled and styled differently, and every reply offers a person.
 
 ## Submission integrity
 

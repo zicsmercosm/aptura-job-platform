@@ -35,6 +35,7 @@ from app.modules.pools.models import TalentPool
 from app.modules.projects.models import ProjectMembership
 from app.modules.workforce import calendar
 from app.workers.main import run_db_once
+from seed.connected import connected_demo
 from seed.personas import BY_KEY, SKILLS, profile_body
 
 ROOT = Path(__file__).resolve().parent
@@ -352,6 +353,7 @@ def final_product_demo(ops: "Client", pools: dict, *, swe, atlas, meridian, atla
         who.post(f"/me/proposals/{prop['id']}/submit", {"answers": {"area": "contract", "pitch": answer}, "declarations": keys})
 
 
+
 def seed_state() -> str:
     """'empty', 'complete', or 'partial' (an earlier run failed part-way)."""
     with SessionLocal() as db:
@@ -533,6 +535,7 @@ def seed() -> None:
     settle()
     final_product_demo(ops, pools, swe=swe, atlas=atlas, meridian=meridian, atlas_job=atlas_job, daniel=daniel, priya=priya,
                        maya=maya, lucas_email=BY_KEY["lucas"]["email"], tom=tom, daniel_m=daniel_m, priya_m=priya_m)
+    connected_demo(ops)
     settle()  # the final-product demo queues work too (e.g. the new project's embedding); finish it before marking done
     mark_complete()
     print(f"Done. Ops: {OPS_EMAIL} / {PASSWORD} · Expert: maya.chen@example.com / {PASSWORD}")
@@ -658,6 +661,17 @@ def main() -> None:
     with engine.connect() as lock_conn:
         lock_conn.execute(text("SELECT pg_advisory_lock(:k)"), {"k": LOCK_ID})
         try:
+            if "--connected" in sys.argv:
+                if "--migrate" in sys.argv:
+                    migrate()
+                # Additive only: adds the PR #5 demo data to an existing, completed demo database. Never resets.
+                if seed_state() != "complete":
+                    raise SystemExit("--connected needs a completed demo seed; run the normal seed first.")
+                ops = Client()
+                ops.post("/auth/login", {"email": OPS_EMAIL, "password": PASSWORD})
+                connected_demo(ops)
+                settle()
+                return
             if "--reset" in sys.argv:
                 reset()
             elif "--migrate" in sys.argv:

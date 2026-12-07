@@ -28,6 +28,7 @@ test("availability, staffing, hub, assistant, earnings, sourcing and interviews 
   await expert.getByRole("link", { name: "Projects", exact: true }).click();
   await expert.getByRole("link", { name: "Atlas: AI code evaluation" }).click();
   await expect(expert.getByText("Project Hub")).toBeVisible();
+  await expert.getByRole("button", { name: "Resources", exact: true }).or(expert.getByRole("tab", { name: "Resources" })).first().click();
   await expect(expert.getByText("Review rubric")).toBeVisible();
 
   // Support assistant (fixture mode): answers from allowlisted context, labelled, with a human fallback.

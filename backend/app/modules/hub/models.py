@@ -7,7 +7,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.db import Base, IdMixin, TimestampMixin
 
 KINDS = ("introduction", "instructions", "document", "video", "faq", "announcement", "external_workspace",
-         "working_policy", "payment_policy")
+         "working_policy", "payment_policy", "example", "training")
 
 
 class ProjectResource(IdMixin, TimestampMixin, Base):

@@ -1,6 +1,7 @@
 import uuid
 
 from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -26,6 +27,22 @@ def public_jobs(q: str | None = None, job_type: str | None = None, user: User | 
     eid = _expert_id(db, user)
     jobs = service.list_jobs(db, published_only=True, q=q, job_type=job_type, viewer_expert_id=eid)
     return [service.to_job_out(db, j, expert_id=eid) for j in jobs]
+
+
+@router.get("/jobs/search-terms")
+def search_terms(q: str, job_type: str | None = None, user: User | None = Depends(optional_user), db: Session = Depends(get_db)):
+    """What a search was expanded to (synonyms, typo corrections), so the UI can say 'showing results for …'.
+    Computed over jobs this viewer can see only."""
+    from sqlalchemy import select as sel
+
+    from app.modules.jobs.models import Job
+    from app.modules.jobs.search import expand
+    from app.modules.sourcing.access import visible_clause
+
+    base = sel(Job).where(Job.status == "published", visible_clause(_expert_id(db, user)))
+    if job_type:
+        base = base.where(Job.job_type == job_type)  # same filter as the results, so corrections match them
+    return expand(db, q[:200], base)
 
 
 @router.get("/jobs/{job_id}", response_model=JobOut)
@@ -63,6 +80,60 @@ def update(job_id: uuid.UUID, body: JobIn, user: User = Depends(require_ops), db
     job = service.update_job(db, service.get_job(db, job_id), body, user)
     db.commit()
     return service.to_job_out(db, job, with_counts=True)
+
+
+class DraftIn(BaseModel):
+    """The job form as it stands (unsaved is fine); only these facts reach the model."""
+    model_config = {"extra": "ignore"}
+    job_type: str = "evergreen"
+    title: str = Field("", max_length=200)
+    summary: str = Field("", max_length=400)
+    description: str = Field("", max_length=4000)
+    requirements: list[str] | str = Field(default_factory=list)  # the editor sends a list; older callers a string
+    skills: list[str] = Field(default_factory=list, max_length=30)
+    domain: str | None = Field(None, max_length=120)
+    pay_min: float | None = None
+    pay_max: float | None = None
+    pay_unit: str = "hour"
+    currency: str = "GBP"
+    location: str | None = Field(None, max_length=200)
+    weekly_hours: int | str | None = None  # passed to the draft as a fact, unchanged (the form may hold "10–20 h/week")
+    assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    interview_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+
+    @field_validator("requirements")
+    @classmethod
+    def _reqs(cls, v):
+        # A legacy free-text string (up to 4,000 characters) is kept whole; list items keep the 500-character limit.
+        # Oversized input is rejected rather than truncated, so no fact silently disappears from the draft.
+        items = [x for x in ([v] if isinstance(v, str) else [str(x) for x in v]) if x.strip()]
+        items = [x.strip() for x in items]
+        if len(items) > 30:
+            raise ValueError("At most 30 requirements")
+        if not isinstance(v, str) and any(len(x) > 500 for x in items):
+            raise ValueError("Each requirement can be at most 500 characters")
+        if sum(len(x) for x in items) > 4000:
+            raise ValueError("Requirements are too long (4,000 characters at most)")
+        return items
+
+    @field_validator("weekly_hours")
+    @classmethod
+    def _hours(cls, v):
+        return v[:60] if isinstance(v, str) else v
+
+
+@router.post("/ops/jobs/draft-description")
+def draft_description(body: DraftIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    """AI draft of the structured description. Returns a suggestion; nothing is saved."""
+    from app.modules.assessments.models import AssessmentVersion
+    from app.modules.interviews.models import InterviewVersion
+    from app.modules.jobs.drafting import draft
+
+    steps = [v.definition.name for v in (db.get(AssessmentVersion, i) for i in body.assessment_version_ids) if v]
+    interviews = [v.definition.name for v in (db.get(InterviewVersion, i) for i in body.interview_version_ids) if v]
+    out = draft(db, body.model_dump(mode="json"), steps, interviews, user.id)
+    db.commit()  # usage row only
+    return out
 
 
 @router.post("/ops/jobs/{job_id}/{action}", response_model=JobOut)

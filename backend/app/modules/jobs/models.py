@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base, IdMixin, TimestampMixin
@@ -34,6 +34,8 @@ class Job(IdMixin, TimestampMixin, Base):
     currency: Mapped[str] = mapped_column(String(3), default="USD")
     location: Mapped[str] = mapped_column(String(100), default="Remote")
     weekly_hours: Mapped[str | None] = mapped_column(String(40))
+    # Structured job description (see jobs.schemas.JobDetails). `description` stays as the free-text overview.
+    details: Mapped[dict] = mapped_column(JSONB, default=dict)
     status: Mapped[str] = mapped_column(String(16), default="draft")
     visibility: Mapped[str] = mapped_column(String(16), default="public")  # public | internal | invite_only
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -43,6 +45,9 @@ class Job(IdMixin, TimestampMixin, Base):
     pool: Mapped[TalentPool | None] = relationship(lazy="joined")
     assessments: Mapped[list["JobAssessment"]] = relationship(
         lazy="selectin", cascade="all, delete-orphan", order_by="JobAssessment.position"
+    )
+    interviews: Mapped[list["JobInterview"]] = relationship(
+        "JobInterview", lazy="selectin", cascade="all, delete-orphan", order_by="JobInterview.position"
     )
 
 

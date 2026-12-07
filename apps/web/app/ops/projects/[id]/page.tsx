@@ -5,6 +5,7 @@ import { use, useState } from "react";
 import { toast } from "sonner";
 import { ReasonModal } from "@/components/reason-modal";
 import { HubEditor } from "@/components/hub-editor";
+import { InterviewStepBadges } from "@/components/interview-step-badges";
 import { ProjectPolicyEditor } from "@/components/project-policy";
 import { ProposalFormsPanel } from "@/components/proposal-builder";
 import { StaffingPanel } from "@/components/staffing-panel";
@@ -117,6 +118,8 @@ function Team({ p, active, past, onFind }: { p: Project; active: Membership[]; p
                 <div className="flex items-center gap-2"><Link className="font-semibold hover:text-primary" href={`/ops/experts/${m.expert_id}`}>{m.expert_name}</Link><StatusBadge status={m.status} /></div>
                 {m.terms && <p className="text-sm text-muted">{m.terms.role} · {m.terms.currency} {m.terms.rate}/{m.terms.rate_unit}{m.terms.weekly_hours && ` · ${m.terms.weekly_hours} h/wk`} · terms v{m.terms.version}{m.terms.accepted_at ? " accepted" : ""}</p>}
                 {m.steps.length > 0 && <div className="flex flex-wrap gap-1.5">{m.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "warning"}>{s.name}{s.score != null && ` ${s.score}%`}{s.carried_over && " ↺"}</Badge>)}</div>}
+                {(m.interview_steps ?? []).length > 0 && <div className="flex flex-wrap gap-1.5"><InterviewStepBadges steps={m.interview_steps}
+                  canWithdraw={["invited", "requirements_pending", "ready"].includes(m.status)} onChanged={refresh} /></div>}
                 {m.status !== "assigned" && m.blockers.length > 0 && <ul className="ml-4 list-disc space-y-0.5 text-xs text-warning">{m.blockers.map((b) => <li key={b.code}>{b.message}{b.overridable && " (admin can override with a reason)"}</li>)}</ul>}
                 {m.credit && <p className="text-xs text-muted">Referral credit: {m.credit.channel === "inbound" && !m.credit.credited_to ? "none (found in the pool)" : `${m.credit.channel}${m.credit.credited_to ? ` · ${m.credit.credited_to}` : ""}`}</p>}
                 {m.eligibility_override && <p className="text-xs text-muted" data-testid="override-note"><Badge tone="warning">Override</Badge> {m.eligibility_override.messages.join("; ")}. Reason: {m.eligibility_override.reason}</p>}

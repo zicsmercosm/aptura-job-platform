@@ -1,12 +1,14 @@
 "use client";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { AssessmentPicker } from "@/components/assessment-picker";
+import { InterviewPicker } from "@/components/interview-picker";
+import { JdEditor } from "@/components/jd-editor";
 import { Button, Card, ErrorBox, Field, Input, PageHeader, Select, TagInput, Textarea } from "@/components/ui";
-import { post } from "@/lib/api";
+import { post, put } from "@/lib/api";
 import { usePools, useProjects } from "@/lib/ops-queries";
-import type { Job } from "@/lib/types";
+import type { Job, JobDetails } from "@/lib/types";
 
 export default function NewJob() {
   const router = useRouter();
@@ -17,16 +19,22 @@ export default function NewJob() {
     job_type: "evergreen", project_id: "", pool_id: "", title: "", summary: "", description: "", domain: "",
     pay_min: "", pay_max: "", pay_unit: "hour", currency: "USD", location: "Remote", weekly_hours: "",
     requirements: [] as string[], skills: [] as string[], assessment_version_ids: [] as string[], visibility: "public",
+    interview_version_ids: [] as string[], details: {} as JobDetails,
   });
   const set = (p: Partial<typeof f>) => setF({ ...f, ...p });
+  const createdId = useRef<string | null>(null);
   const create = useMutation({
     mutationFn: async (publish: boolean) => {
-      const job = await post<Job>("/ops/jobs", {
+      const body = {
         ...f, project_id: f.job_type === "project" ? f.project_id || null : null, pool_id: f.pool_id || null,
         domain: f.domain || null, weekly_hours: f.weekly_hours || null,
         pay_min: f.pay_min ? Number(f.pay_min) : null, pay_max: f.pay_max ? Number(f.pay_max) : null,
-      });
-      if (publish) await post(`/ops/jobs/${job.id}/publish`);
+      };
+      // If an earlier attempt already created the job (e.g. publish was refused because the AI draft
+      // is unreviewed), update and retry that same job instead of creating a duplicate.
+      const job = createdId.current ? await put<Job>(`/ops/jobs/${createdId.current}`, body) : await post<Job>("/ops/jobs", body);
+      createdId.current = job.id;
+      if (publish && job.status !== "published") await post(`/ops/jobs/${job.id}/publish`);  // a retry may find it already live
       return job;
     },
     onSuccess: (job) => { qc.invalidateQueries(); router.push(`/ops/jobs/${job.id}`); },
@@ -69,6 +77,11 @@ export default function NewJob() {
           </div>
           <Field label="Requirements" htmlFor="reqs" hint="Press Enter after each"><TagInput id="reqs" value={f.requirements} onChange={(requirements) => set({ requirements })} placeholder="e.g. 3+ years clinical practice" /></Field>
         </Card>
+        <Card className="space-y-3">
+          <h2 className="font-semibold">Structured job description</h2>
+          <JdEditor value={f.details} onChange={(details) => set({ details })}
+            draftInput={() => ({ ...f, pay_min: f.pay_min ? Number(f.pay_min) : null, pay_max: f.pay_max ? Number(f.pay_max) : null, weekly_hours: null, domain: f.domain || null })} />
+        </Card>
         <Card className="space-y-4">
           <h2 className="font-semibold">Pay and hours</h2>
           <div className="grid gap-4 sm:grid-cols-5">
@@ -90,6 +103,11 @@ export default function NewJob() {
           <h2 className="font-semibold">Assessment steps</h2>
           <p className="text-sm text-muted">Experts who already passed the same assessment version skip that step.</p>
           <AssessmentPicker value={f.assessment_version_ids} onChange={(assessment_version_ids) => set({ assessment_version_ids })} />
+        </Card>
+        <Card className="space-y-3">
+          <h2 className="font-semibold">Required interviews</h2>
+          <p className="text-sm text-muted">Separate from quizzes and written assessments. A human-approved pass of the same version is reused.</p>
+          <InterviewPicker value={f.interview_version_ids} onChange={(interview_version_ids) => set({ interview_version_ids })} />
         </Card>
         <ErrorBox error={create.error} />
         <div className="flex justify-end gap-2">

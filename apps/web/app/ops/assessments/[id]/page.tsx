@@ -110,6 +110,7 @@ export default function AssessmentDetail({ params }: { params: Promise<{ id: str
           </Select>
           {draft ? <Button loading={publish.isPending} disabled={editorDirty} title={editorDirty ? "Save the draft first" : undefined} onClick={() => publish.mutate()}><CheckCircle2 className="size-4" /> {editorDirty ? "Save before publishing" : "Approve and publish"}</Button>
             : !data.versions_full.some((x) => x.status === "draft") && <Button variant="secondary" loading={newDraft.isPending} onClick={() => newDraft.mutate()}>New draft version</Button>}
+          <a className="text-xs text-primary hover:underline" href={`/ops/compliance?subject_type=assessment_version&subject_id=${v.id}&label=${encodeURIComponent(`${data.name} v${v.version}`)}`}>Ask compliance</a>
         </div>} />
       <ErrorBox error={publish.error ?? newDraft.error} />
       <div className="mb-4 flex flex-wrap items-center gap-2">

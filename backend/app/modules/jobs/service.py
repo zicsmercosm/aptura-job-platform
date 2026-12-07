@@ -41,7 +41,15 @@ def _apply_fields(db: Session, job: Job, body: JobIn) -> None:
             raise DomainError("version_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
         if vid not in versions:
             versions.append(vid)
-    job.assessments = [JobAssessment(assessment_version_id=v, position=i) for i, v in enumerate(versions)]
+    from app.modules.interviews.library import replace_links
+
+    replace_links(db, job, "assessments", "assessment_version_id", versions, lambda v: JobAssessment(assessment_version_id=v))
+    if body.interview_version_ids is not None:
+        from app.modules.interviews.library import set_job_interviews
+
+        set_job_interviews(db, job, body.interview_version_ids)
+    if body.details is not None:
+        job.details = body.details.model_dump(mode="json")
 
 
 def create_job(db: Session, body: JobIn, actor: User) -> Job:
@@ -54,21 +62,45 @@ def create_job(db: Session, body: JobIn, actor: User) -> Job:
 
 
 def update_job(db: Session, job: Job, body: JobIn, actor: User) -> Job:
+    from app.core.db import get_locked
     from app.modules.applications.models import Application
+
+    # The job-row lock that apply, publish and the interview transition take: the application count, the status and
+    # the review flag below are read, and the links written, against state no concurrent writer can change meanwhile.
+    job = get_locked(db, Job, job.id)
 
     has_apps = db.scalar(select(func.count()).where(Application.job_id == job.id))
     old_steps = [a.assessment_version_id for a in job.assessments]
     if has_apps and old_steps != body.assessment_version_ids:
         raise DomainError("steps_locked", "Assessment steps can't change once people have applied. Close this job and publish a new one.", 409)
+    old_interviews = [i.interview_version_id for i in job.interviews]
+    if (has_apps and body.interview_version_ids is not None
+            and list(dict.fromkeys(body.interview_version_ids)) != old_interviews):
+        raise DomainError("use_interview_transition", "People have applied to this job, so its interviews change only "
+                          "through the interview library's 'Use on jobs and projects' step, with a reason.", 409)
+    details = body.details.model_dump(mode="json") if body.details is not None else (job.details or {})
+    if job.status == "published" and details.get("ai_assisted") and not details.get("human_reviewed"):
+        raise DomainError("ai_draft_unreviewed", "This job is live. Review the AI-drafted description and tick "
+                          "'I have reviewed this description' before saving it.", 409)
     _apply_fields(db, job, body)
-    audit.record(db, actor_id=actor.id, entity_type="job", entity_id=job.id, action="job_updated")
+    new_interviews = [i.interview_version_id for i in job.interviews]
+    meta = None
+    if old_interviews != new_interviews:
+        meta = {"interviews": {"from": [str(x) for x in old_interviews], "to": [str(x) for x in new_interviews]}}
+    audit.record(db, actor_id=actor.id, entity_type="job", entity_id=job.id, action="job_updated", meta=meta)
     return job
 
 
 def set_status(db: Session, job: Job, target: str, actor: User) -> Job:
+    from app.core.db import get_locked
+
+    job = get_locked(db, Job, job.id)  # serialised with update_job, so publish checks the description that is saved
     JOB.assert_can(job.status, target)
     if target == "published" and job.job_type == "project" and job.project and job.project.status == "closed":
         raise DomainError("project_closed", "The linked project is closed", 409)
+    if target == "published" and (job.details or {}).get("ai_assisted") and not (job.details or {}).get("human_reviewed"):
+        raise DomainError("ai_draft_unreviewed", "This description includes AI-drafted text. Review it and tick "
+                          "'I have reviewed this description' before publishing.", 409)
     previous = job.status
     job.status = target
     if target == "published" and job.published_at is None:
@@ -89,13 +121,16 @@ def list_jobs(db: Session, *, published_only: bool, q: str | None = None, job_ty
         stmt = stmt.where(Job.status == status)
     if job_type:
         stmt = stmt.where(Job.job_type == job_type)
-    if q:
-        like = f"%{q.strip()}%"
-        stmt = stmt.where(or_(Job.title.ilike(like), Job.summary.ilike(like), Job.domain.ilike(like), func.array_to_string(Job.skills, " ").ilike(like)))
+    if q and q.strip():
+        from app.modules.jobs.search import search
+
+        return search(db, stmt, q.strip()[:200])[0]
     return list(db.scalars(stmt).unique())
 
 
 def to_job_out(db: Session, job: Job, *, expert_id: uuid.UUID | None = None, with_counts: bool = False) -> JobOut:
+    from app.modules.interviews.library import steps_out
+
     from app.modules.applications.models import Application
 
     steps = []
@@ -125,4 +160,6 @@ def to_job_out(db: Session, job: Job, *, expert_id: uuid.UUID | None = None, wit
         pay_min=job.pay_min, pay_max=job.pay_max, pay_unit=job.pay_unit, currency=job.currency,
         location=job.location, weekly_hours=job.weekly_hours, status=job.status, visibility=job.visibility, published_at=job.published_at,
         steps=steps, applicant_count=count, my_application=my_app,
+        interview_steps=steps_out(db, job.interviews, expert_id),
+        details=job.details or {},
     )

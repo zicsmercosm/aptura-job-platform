@@ -28,6 +28,9 @@ class ProposalForm(IdMixin, TimestampMixin, Base):
     categories: Mapped[list] = mapped_column(JSONB, default=list)
     max_open_per_expert: Mapped[int] = mapped_column(Integer, default=2)
     policy: Mapped[dict] = mapped_column(JSONB, default=dict)  # {rules, declarations}
+    # Candidate-facing guidance set by ops: purpose, deliverables, submission requirements, approved examples,
+    # permitted tools, deadline. Versioned with the form.
+    guidance: Mapped[dict] = mapped_column(JSONB, default=dict)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
@@ -52,3 +55,16 @@ class Proposal(IdMixin, TimestampMixin, Base):
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     decision_reason: Mapped[str | None] = mapped_column(Text)
     form: Mapped[ProposalForm] = relationship(lazy="joined")
+
+
+class ProposalFile(IdMixin, TimestampMixin, Base):
+    """A file uploaded for a proposal's file field. Stored privately like assessment deliverables; only the expert and
+    ops can open it, and it is never sent to a model."""
+    __tablename__ = "proposal_files"
+    proposal_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("proposals.id", ondelete="CASCADE"), index=True)
+    field_id: Mapped[str] = mapped_column(String(40))
+    filename: Mapped[str] = mapped_column(String(255))
+    content_type: Mapped[str] = mapped_column(String(100))
+    storage_key: Mapped[str] = mapped_column(String(400))
+    sha256: Mapped[str] = mapped_column(String(64))
+    size_bytes: Mapped[int] = mapped_column(Integer)

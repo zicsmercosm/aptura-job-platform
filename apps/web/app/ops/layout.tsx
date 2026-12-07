@@ -1,5 +1,5 @@
 "use client";
-import { Banknote, Briefcase, CalendarRange, ClipboardCheck, FileSignature, FolderKanban, Gavel, LayoutDashboard, LifeBuoy, Library, Megaphone, MessagesSquare, NotebookPen, Scale, ShieldCheck, Users } from "lucide-react";
+import { Banknote, BookOpenCheck, Briefcase, CalendarRange, ClipboardCheck, FileSignature, FolderKanban, Gavel, LayoutDashboard, LifeBuoy, Library, Megaphone, MessagesSquare, NotebookPen, Scale, Settings, ShieldCheck, Users } from "lucide-react";
 import { Shell, type NavGroup } from "@/components/shell";
 
 // Route paths and permissions are unchanged; only the grouping is presentational.
@@ -13,6 +13,7 @@ const nav: NavGroup[] = [
   { label: "Qualification", items: [
     { href: "/ops/assessments", label: "Assessment library", icon: Library },
     { href: "/ops/reviews", label: "Assessment reviews", icon: ClipboardCheck },
+    { href: "/ops/interview-library", label: "Interview library", icon: BookOpenCheck },
     { href: "/ops/interviews", label: "Interviews", icon: MessagesSquare },
     { href: "/ops/proposals", label: "Proposals", icon: NotebookPen },
   ] },
@@ -27,6 +28,7 @@ const nav: NavGroup[] = [
     { href: "/ops/compliance", label: "Compliance", icon: Gavel },
     { href: "/ops/integrity", label: "Integrity review", icon: Scale },
     { href: "/ops/support", label: "Support", icon: LifeBuoy },
+    { href: "/ops/settings", label: "Settings", icon: Settings },
   ] },
 ];
 

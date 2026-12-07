@@ -6,11 +6,54 @@ import { toast } from "sonner";
 import { OfferModal } from "@/components/offer-modal";
 import { ProfileSummary } from "@/components/profile-summary";
 import { ReasonModal } from "@/components/reason-modal";
+import { InterviewPicker } from "@/components/interview-picker";
+import { InterviewStepBadges } from "@/components/interview-step-badges";
+import { JdEditor } from "@/components/jd-editor";
+import { Reveal } from "@/components/motion";
 import { SourcingPanel } from "@/components/sourcing-panel";
 import { Badge, Button, Card, Empty, ErrorBox, PageHeader, Spinner, StatusBadge } from "@/components/ui";
-import { api, post } from "@/lib/api";
+import { api, post, put } from "@/lib/api";
 import { date, money } from "@/lib/format";
-import type { Application, Job, Profile } from "@/lib/types";
+import type { Application, InterviewRequirementOut, Job, JobDetails, Profile } from "@/lib/types";
+
+const JOB_KEYS = ["job_type", "project_id", "pool_id", "title", "summary", "description", "requirements", "skills", "domain",
+  "pay_min", "pay_max", "pay_unit", "currency", "location", "weekly_hours", "visibility"] as const;
+
+/** Edits the structured description and required interviews. Assessment steps are kept as they are (they lock once
+ * people apply); interview changes apply to new applicants only. */
+function DescriptionPanel({ j }: { j: Job }) {
+  const qc = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState<JobDetails>(j.details ?? {});
+  const [interviews, setInterviews] = useState<string[]>((j.interview_steps ?? []).map((i) => i.version_id));
+  const body = () => ({ ...Object.fromEntries(JOB_KEYS.map((k) => [k, j[k]])), pay_min: j.pay_min ? Number(j.pay_min) : null,
+    pay_max: j.pay_max ? Number(j.pay_max) : null, assessment_version_ids: j.steps.map((s) => s.version_id) });
+  const save = useMutation({
+    mutationFn: () => put<Job>(`/ops/jobs/${j.id}`, { ...body(), details, interview_version_ids: interviews }),
+    onSuccess: (n) => { qc.setQueryData(["ops-job", j.id], n); toast.success("Job description saved"); setOpen(false); },
+    onError: (e) => toast.error((e as Error).message),
+  });
+  return (
+    <Card className="mb-6 space-y-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="font-semibold">Job description and interviews</h2>
+          <p className="text-sm text-muted">{j.details?.overview ? "Structured description set" : "No structured description yet"}
+            {(j.interview_steps ?? []).length > 0 && <> · interviews: {(j.interview_steps ?? []).map((i) => <Badge key={i.version_id} className="ml-1">{i.name} v{i.version}</Badge>)}</>}
+            {j.details?.ai_assisted && !j.details?.human_reviewed && <Badge tone="warning" className="ml-1">AI draft not reviewed</Badge>}</p>
+        </div>
+        <Button size="sm" variant="secondary" onClick={() => setOpen((o) => !o)} aria-expanded={open}>{open ? "Cancel" : "Edit"}</Button>
+      </div>
+      <Reveal show={open}>
+        <div className="space-y-5 pt-2">
+          <JdEditor value={details} onChange={setDetails} draftInput={() => ({ ...body(), interview_version_ids: interviews })} />
+          <div className="space-y-2"><h3 className="text-sm font-semibold">Required interviews</h3><InterviewPicker value={interviews} onChange={setInterviews} /></div>
+          <div className="flex justify-end"><Button loading={save.isPending} onClick={() => save.mutate()}>Save</Button></div>
+        </div>
+      </Reveal>
+    </Card>
+  );
+}
 
 type Applicant = {
   application: Application; expert: Profile; has_integrity_flags: boolean;
@@ -53,6 +96,7 @@ export default function OpsJob({ params }: { params: Promise<{ id: string }> }) 
         </div>
       </Card>
 
+      <DescriptionPanel key={j.id} j={j} />
       <details className="mb-6" data-testid="sourcing-details">
         <summary className="mb-3 cursor-pointer text-lg font-semibold">Sourcing: invitations, links and funnel <Badge tone={j.visibility === "public" ? "neutral" : "warning"}>{j.visibility.replace("_", " ")}</Badge></summary>
         <SourcingPanel jobId={j.id} published={j.status === "published"} />
@@ -72,7 +116,8 @@ export default function OpsJob({ params }: { params: Promise<{ id: string }> }) 
                       <p className="text-xs text-muted">{a.expert.headline} · applied {date(a.application.submitted_at)}</p>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">{a.application.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "neutral"}>{s.latest_attempt?.final_score ?? s.latest_attempt?.auto_score ?? "–"}{s.carried_over && " ↺"}</Badge>)}</div>
+                      <div className="flex flex-wrap gap-1">{a.application.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "neutral"}>{s.latest_attempt?.final_score ?? s.latest_attempt?.auto_score ?? "–"}{s.carried_over && " ↺"}</Badge>)}<InterviewStepBadges steps={(a.application as Application & { interview_steps?: InterviewRequirementOut[] }).interview_steps}
+                        canWithdraw={["assessing", "under_review"].includes(a.application.status)} onChanged={() => qc.invalidateQueries({ queryKey: ["applicants", id] })} /></div>
                     </td>
                     <td className="px-4 py-3"><StatusBadge status={a.application.status} /></td>
                   </tr>

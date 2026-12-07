@@ -4,9 +4,9 @@ Strict modes (OpenAI-style, Anthropic structured outputs) need every object clos
 with every property listed as required, and reject some keywords. Optional fields stay nullable, so the model
 returns null rather than omitting them. Numeric and length bounds are dropped from the request schema only: the
 response is still validated against the original Pydantic model, which enforces them."""
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, BeforeValidator
 
 _DROP = {"default", "title", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "minLength", "maxLength",
          "minItems", "maxItems", "pattern", "format"}
@@ -37,3 +37,19 @@ def _strict(node: Any) -> Any:
 
 def strict_schema(model: type[BaseModel]) -> dict:
     return _strict(model.model_json_schema())
+
+
+def _clip_value(n: int):
+    def clip(v: Any) -> Any:
+        if isinstance(v, str):
+            return v[:n].rstrip()
+        if isinstance(v, list):
+            return v[:n]
+        return v
+    return clip
+
+
+def Clip(tp: Any, n: int) -> Any:  # noqa: N802 (reads like a type)
+    """For AI drafts that a person reviews anyway: the request schema can't carry length bounds (see above), so an
+    over-long string or list is cut to `n` instead of failing the whole draft. Not for answers shown as-is."""
+    return Annotated[tp, BeforeValidator(_clip_value(n))]

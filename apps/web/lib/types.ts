@@ -1,5 +1,5 @@
 // Shapes returned by the API (mirrors backend Pydantic models; regenerate full types with `npm run gen:api`).
-export type Me = { id: string; email: string; full_name: string; roles: string[]; expert_id: string | null };
+export type Me = { id: string; email: string; full_name: string; roles: string[]; expert_id: string | null; timezone?: string | null };
 
 export type Step = {
   version_id: string; assessment_id: string; name: string; kind: string; version: number; question_count: number;
@@ -14,6 +14,27 @@ export type Job = {
   visibility: "public" | "internal" | "invite_only";
   published_at: string | null; steps: Step[]; applicant_count: number | null;
   my_application: { id: string; status: string } | null;
+  details?: JobDetails; interview_steps?: InterviewStep[];
+};
+
+export type JobDetails = {
+  overview?: string; project_context?: string; responsibilities?: string[]; mandatory_qualifications?: string[];
+  preferred_qualifications?: string[]; commitment?: string; compensation_note?: string; payment_schedule?: string;
+  process?: string[]; ai_assisted?: boolean; human_reviewed?: boolean;
+};
+
+export type InterviewStep = {
+  version_id: string; definition_id: string; name: string; version: number; question_count: number;
+  duration_minutes: number | null; answer_formats: string[]; max_attempts: number; visibility: "catalogue" | "invitation";
+  carried_over: boolean;
+};
+
+/** An interview requirement on an application or project membership (snapshot of the version required). */
+export type InterviewRequirementOut = {
+  requirement_id: string; version_id: string; definition_id: string; name: string; version: number; status: string;
+  carried_over: boolean; added_by_transition?: boolean; duration_minutes: number | null; answer_formats: string[];
+  attempts_used: number; max_attempts: number; passed_older_version: boolean;
+  session: { id: string; status: string; outcome: string | null } | null;
 };
 
 export type AppStep = {
@@ -45,6 +66,7 @@ export type Membership = {
   status: string; invited_at: string | null; assigned_at: string | null; ended_at: string | null; end_reason: string | null;
   terms: { version: number; role: string; rate: string; currency: string; rate_unit: string; weekly_hours: number | null; notes: string; accepted_at: string | null } | null;
   steps: { requirement_id: string; name: string; status: string; carried_over: boolean; score: number | null }[];
+  interview_steps?: InterviewRequirementOut[];
   blockers: { code: string; message: string; overridable?: boolean }[];
   eligibility_override: { codes: string[]; messages: string[]; reason: string; by: string; at: string } | null;
   credit?: { channel: string; via: "application" | "project_invitation"; credited_to: string | null } | null;

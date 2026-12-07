@@ -19,3 +19,4 @@ from app.modules.earnings import models as _earnings  # noqa: F401
 from app.modules.interviews import models as _interviews  # noqa: F401
 from app.modules.integrity import models as _integrity  # noqa: F401
 from app.modules.proposals import models as _proposals  # noqa: F401
+from app.modules.assistant import models as _assistant  # noqa: F401
