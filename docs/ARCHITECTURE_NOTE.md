@@ -296,7 +296,11 @@ The supported procedure:
      `assigned_at` to its value in the restored database (empty if the membership had never been assigned), so
      earnings no longer count the ungated weeks as engaged. Work records the older version wrote for those weeks are
      not deleted: list them by membership and week, and leave them for ops to confirm or void like any disputed record;
-     records for weeks the membership was validly assigned before the window are untouched.
+     records for weeks the membership was validly assigned before the window are untouched. The app can't void an
+     approved record, so before writes resume, set every ungated-week record the older version approved back to
+     `submitted` (ops then decide it again) and remove it from any payout still `pending` or `approved`. A record
+     already in a `processing` or `paid` payout is not changed in the database: list it for finance to reconcile
+     outside the app (recover or accept the payment), and record that decision in the audit log.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

@@ -273,7 +273,13 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const [resync, setResync] = useState(0);
   const submit = useMutation({
     mutationFn: (expected: Record<string, Snap>) => post<S>(`/me/interviews/${id}/submit`, { expected }),
-    onSuccess: (v) => { qc.setQueryData(["interview", id], v); toast.success("Submitted for review"); },
+    onSuccess: (v) => {
+      qc.setQueryData(["interview", id], v);
+      // A submit that arrives after the grace period doesn't confirm anything: the attempt was closed at the deadline
+      // with the answers saved by then, which may differ from what this page showed.
+      if (v.timing?.finalised_by === "deadline") toast.warning("Time ran out before your submit arrived", { description: "Your answers saved by the deadline were sent for review." });
+      else toast.success("Submitted for review");
+    },
     onError: async (e) => {
       if (!(e instanceof ApiError && e.code === "answers_changed")) { toast.error((e as Error).message); return; }
       await qc.refetchQueries({ queryKey: ["interview", id] });

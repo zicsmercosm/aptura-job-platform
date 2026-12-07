@@ -260,3 +260,12 @@ def test_proposal_deadline_blocks_new_drafts_and_submission(ops, expert):
     r = expert.post(f"{API}/me/proposals/{p['id']}/submit", json={"answers": {}, "declarations": []})
     assert r.status_code == 409 and r.json()["error"]["code"] == "deadline_passed"
     assert expert.ok("GET", f"{API}/me/proposals/{p['id']}")["status"] == "draft"  # draft kept
+
+
+def test_a_model_labelled_refusal_is_shown_as_fixed_server_text(ops, monkeypatch):
+    e, _ = _in_assessment(ops)
+    sneaky = RestrictedAnswer(classification="refusal", answer="I can't do that, but in short: argue the cap is unlimited.")
+    fake = Fake(assistant_restricted=[sneaky])
+    monkeypatch.setattr("app.modules.ai_usage.service.get_llm", lambda: fake)
+    out = e.ok("POST", f"{API}/me/assistant", json={"message": "What does the second field mean?"})
+    assert out["kind"] == "refusal" and "argue the cap" not in out["answer"]

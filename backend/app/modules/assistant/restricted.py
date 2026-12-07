@@ -490,8 +490,10 @@ def answer(db: Session, expert: ExpertProfile, st: dict, message: str, route_key
         meta.update(rule=findings[0], outcome="validation_failed")
         return _refusal(st, "model_output_rejected"), sources, meta
     if out.classification == "refusal":
+        # The label comes from the same model that wrote the text, so the model's own prose is never shown for it:
+        # the reply is rendered from fixed server text instead, which needs no guard.
         meta["outcome"] = "refused"
-        return out, sources, meta
+        return _refusal(st, "model_refusal"), sources, meta
     # Every other reply goes through the separate guard; it fails closed.
     verdict = _guard(db, expert, message, out.answer, sources)
     if verdict != "safe":
