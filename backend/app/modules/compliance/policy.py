@@ -16,6 +16,7 @@ import hashlib
 import re
 import uuid
 from dataclasses import asdict, dataclass, field
+from datetime import timedelta
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -349,7 +350,8 @@ def submission_check(required: list[Declaration], given: list[str] | None, texts
 def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
     """Every piece of independent work the expert has open, read from the database so the restriction holds across
     pages, tabs, conversations and sessions. Independent work is platform-mandatory for assessments and interviews:
-    an attempt or interview in progress counts (even past its deadline, since a late submission is still accepted).
+    an attempt in progress counts (even past its deadline, since a late submission is still accepted), and so does an
+    interview in progress until its server deadline and grace period end (after that it takes no more answers).
     A draft proposal counts when its project or form prohibits AI-written briefs. Each item carries the effective
     rules, so a stricter project setting (no generated examples, no model) applies."""
     from app.modules.assessments.models import AssessmentAttempt
@@ -365,10 +367,12 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
         rules = effective_rules(*[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids],
                                 (a.version.policy or {}).get("rules"))
         items.append({"kind": "assessment", "id": a.id, "project_ids": pids, "rules": rules})
+    from app.modules.interviews.service import GRACE_SECONDS
+
     for s in db.scalars(select(InterviewSession).where(InterviewSession.expert_id == expert_id,
                                                         InterviewSession.status == "in_progress")).all():
-        from app.modules.projects.models import ProjectMembership
-
+        if s.deadline_at and clock.now() > s.deadline_at + timedelta(seconds=GRACE_SECONDS):
+            continue  # time is up: the attempt can't take answers any more (it is finalised on its next read or review)
         pids = _interview_project_ids(db, s)
         items.append({"kind": "interview", "id": s.id, "project_ids": pids, "rules": effective_rules(
             *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids])})

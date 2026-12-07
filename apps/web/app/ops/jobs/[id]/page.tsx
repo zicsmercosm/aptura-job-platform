@@ -7,6 +7,7 @@ import { OfferModal } from "@/components/offer-modal";
 import { ProfileSummary } from "@/components/profile-summary";
 import { ReasonModal } from "@/components/reason-modal";
 import { InterviewPicker } from "@/components/interview-picker";
+import { InterviewStepBadges } from "@/components/interview-step-badges";
 import { JdEditor } from "@/components/jd-editor";
 import { Reveal } from "@/components/motion";
 import { SourcingPanel } from "@/components/sourcing-panel";
@@ -52,11 +53,6 @@ function DescriptionPanel({ j }: { j: Job }) {
       </Reveal>
     </Card>
   );
-}
-
-function InterviewBadges({ steps }: { steps?: InterviewRequirementOut[] }) {
-  if (!steps?.length) return null;
-  return <>{steps.map((i) => <Badge key={i.requirement_id} tone={i.status === "satisfied" ? "success" : i.status === "failed" ? "danger" : "info"}>{i.name.split(" ")[0]} {i.status === "satisfied" ? "✓" : i.status.replace("_", " ")}</Badge>)}</>;
 }
 
 type Applicant = {
@@ -120,7 +116,8 @@ export default function OpsJob({ params }: { params: Promise<{ id: string }> }) 
                       <p className="text-xs text-muted">{a.expert.headline} · applied {date(a.application.submitted_at)}</p>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="flex flex-wrap gap-1">{a.application.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "neutral"}>{s.latest_attempt?.final_score ?? s.latest_attempt?.auto_score ?? "–"}{s.carried_over && " ↺"}</Badge>)}<InterviewBadges steps={(a.application as Application & { interview_steps?: InterviewRequirementOut[] }).interview_steps} /></div>
+                      <div className="flex flex-wrap gap-1">{a.application.steps.map((s) => <Badge key={s.requirement_id} tone={s.status === "satisfied" ? "success" : s.status === "failed" ? "danger" : "neutral"}>{s.latest_attempt?.final_score ?? s.latest_attempt?.auto_score ?? "–"}{s.carried_over && " ↺"}</Badge>)}<InterviewStepBadges steps={(a.application as Application & { interview_steps?: InterviewRequirementOut[] }).interview_steps}
+                        canWithdraw={["assessing", "under_review"].includes(a.application.status)} onChanged={() => qc.invalidateQueries({ queryKey: ["applicants", id] })} /></div>
                     </td>
                     <td className="px-4 py-3"><StatusBadge status={a.application.status} /></td>
                   </tr>

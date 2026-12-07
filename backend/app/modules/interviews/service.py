@@ -315,6 +315,7 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
     s = get_locked(db, InterviewSession, session_id)
     if s is None:
         raise not_found("Interview")
+    finalise_if_expired(db, s)  # a timed attempt left open past its deadline is ready for review without a list visit
     if s.status not in ("submitted", "evaluated"):
         raise conflict("not_submitted", "Only submitted interviews can be evaluated")
     items = _evaluable(s)
@@ -352,6 +353,7 @@ def decide(db: Session, session_id: uuid.UUID, outcome: str, reason: str, scores
     s = get_locked(db, InterviewSession, session_id)
     if s is None:
         raise not_found("Interview")
+    finalise_if_expired(db, s)  # a timed attempt left open past its deadline is ready for review without a list visit
     if s.status not in ("submitted", "evaluated"):
         raise conflict("not_decidable", f"An interview that is {s.status} can't be decided")
     if scores and set(scores) - set(DIMENSIONS):

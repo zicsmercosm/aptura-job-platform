@@ -322,8 +322,10 @@ def build_requirements(db: Session, expert_id: uuid.UUID, version_ids: list[uuid
 
 
 def requirements_for(db: Session, *, application_id=None, membership_id=None) -> list[InterviewRequirement]:
+    """The requirements in force on an application or membership. A withdrawn one is kept for the record only."""
     col = InterviewRequirement.application_id if application_id else InterviewRequirement.membership_id
-    return list(db.scalars(select(InterviewRequirement).where(col == (application_id or membership_id))
+    return list(db.scalars(select(InterviewRequirement).where(col == (application_id or membership_id),
+                                                              InterviewRequirement.status != "withdrawn")
                            .order_by(InterviewRequirement.position)))
 
 
@@ -601,6 +603,46 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
     return {"changed": changed, "requirements_added": added, "assigned_unchanged": len(kept_assigned)}
 
 
+def withdraw_requirement(db: Session, requirement_id: uuid.UUID, reason: str, actor: User) -> InterviewRequirement:
+    """Audited undo of a transition's opt-in on one open record: a requirement that an interview transition added to an
+    open application or pending membership (for example, after the job or project went back to its former version) is
+    withdrawn, so it no longer gates that record. The row is kept, marked withdrawn, and no session or pass is touched.
+    Requirements snapshotted when the record was created are never withdrawn this way."""
+    from app.modules.applications.models import Application
+    from app.modules.projects.models import ProjectMembership
+
+    if len(reason.strip()) < 10:
+        raise DomainError("reason_required", "Give a reason of at least 10 characters", 422)
+    r = db.get(InterviewRequirement, requirement_id)
+    if r is None:
+        raise not_found("Interview requirement")
+    # Same locks as the transition and the decisions (expert, then the record), re-checked under them.
+    parent = (_lock_status(db, Application, r.application_id) if r.application_id
+              else _lock_status(db, ProjectMembership, r.membership_id))
+    db.refresh(r)
+    if not r.added_by_transition:
+        raise conflict("requirement_not_from_transition", "Only an interview step added by a transition can be withdrawn here")
+    if r.status == "withdrawn":
+        raise conflict("requirement_withdrawn", "This interview step is already withdrawn")
+    open_states = ("assessing", "under_review") if r.application_id else ("invited", "requirements_pending", "ready")
+    if parent is None or parent.status not in open_states:
+        raise conflict("record_closed", "Only a step on an open application or pending membership can be withdrawn")
+    previous = r.status
+    r.status = "withdrawn"
+    db.flush()
+    refresh_parent(db, r)
+    expert_id = parent.expert_id
+    audit.record(db, actor_id=actor.id, entity_type="interview_requirement", entity_id=r.id, expert_id=expert_id,
+                 action="interview_requirement_withdrawn", from_state=previous, to_state="withdrawn", reason=reason,
+                 meta={"version_id": str(r.version_id), "application_id": str(r.application_id) if r.application_id else None,
+                       "membership_id": str(r.membership_id) if r.membership_id else None})
+    e = db.get(ExpertProfile, expert_id)
+    link = f"/expert/applications/{r.application_id}" if r.application_id else f"/expert/projects/{parent.project_id}"
+    notify(db, e.user_id, "interview_requirement_withdrawn", "An interview step was removed",
+           f"'{r.version.definition.name}' (version {r.version.version}) is no longer required here.", link)
+    return r
+
+
 # --- Catalogue (expert) ----------------------------------------------------------------------------------------------
 
 def _required_by(db: Session, expert: ExpertProfile, version_ids: set[uuid.UUID]) -> dict[uuid.UUID, list[dict]]:
@@ -632,9 +674,11 @@ def _pending_requirement(db: Session, expert_id: uuid.UUID, version_id: uuid.UUI
 
     rows = list(db.scalars(select(InterviewRequirement).join(Application, Application.id == InterviewRequirement.application_id)
                            .where(Application.expert_id == expert_id, InterviewRequirement.version_id == version_id,
+                                  InterviewRequirement.status != "withdrawn",
                                   Application.status.in_(("assessing", "under_review")))))
     rows += list(db.scalars(select(InterviewRequirement).join(ProjectMembership, ProjectMembership.id == InterviewRequirement.membership_id)
                             .where(ProjectMembership.expert_id == expert_id, InterviewRequirement.version_id == version_id,
+                                   InterviewRequirement.status != "withdrawn",
                                    ProjectMembership.status.in_(("invited", "requirements_pending", "ready")))))
     return next((r for r in rows if r.status == "pending" or requirement_state(db, r, expert_id) == "expired"), None)
 

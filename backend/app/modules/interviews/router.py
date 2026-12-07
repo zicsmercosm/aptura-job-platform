@@ -56,6 +56,10 @@ class PublishIn(BaseModel):
     change_note: str | None = Field(None, max_length=1000)
 
 
+class WithdrawIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=2000)
+
+
 class TransitionIn(BaseModel):
     job_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
     project_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
@@ -132,9 +136,15 @@ def list_interviews(status: str | None = None, _: User = Depends(require_ops), d
 
 @router.get("/ops/interviews/{session_id}")
 def ops_detail(session_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    from app.core.db import get_locked
+
     s = db.get(InterviewSession, session_id)
     if s is None:
         raise not_found("Interview")
+    if s.status == "in_progress" and s.deadline_at is not None and s.deadline_at < clock.now():
+        s = get_locked(db, InterviewSession, session_id)  # re-read under lock, as the list sweep does
+        if service.finalise_if_expired(db, s):
+            db.commit()
     return service.ops_view(db, s)
 
 
@@ -288,6 +298,14 @@ def version_transition(version_id: uuid.UUID, body: TransitionIn, user: User = D
     out = library.transition(db, version_id, body.job_ids, body.project_ids, body.apply_to_open, body.reason, user)
     db.commit()
     return out
+
+
+@router.post("/ops/interview-requirements/{requirement_id}/withdraw")
+def requirement_withdraw(requirement_id: uuid.UUID, body: WithdrawIn, user: User = Depends(require_ops),
+                         db: Session = Depends(get_db)):
+    r = library.withdraw_requirement(db, requirement_id, body.reason, user)
+    db.commit()
+    return {"requirement_id": str(r.id), "status": r.status}
 
 
 @router.post("/ops/interviews/{session_id}/adjust")

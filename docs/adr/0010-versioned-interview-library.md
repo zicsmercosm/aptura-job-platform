@@ -17,8 +17,10 @@ that experts can take without waiting for an invitation, and whose passes keep t
   transition: the owner's requirement is replaced by the new version and the old pass stays in history.
 - Moving a job or project to a new version is an explicit **transition** with a reason and an audit entry. With
   `apply_to_open`, open applications go back to their steps; nobody is rejected or removed automatically. Repeating a
-  transition is idempotent.
+  transition is idempotent. Reverting the owner to its former version affects new entrants only; a step the
+  transition added to an open record is removed by an audited withdrawal (reason required, row and passes kept).
 - Timed interviews keep their deadline on the server; reconnects resume it; ops can extend or void with a reason.
+  Past the deadline and grace period, the ops detail, evaluation and decision finalise the attempt themselves.
 - Adaptive follow-ups are generated within the version's competencies, stored with the session and capped per version.
 - AI can draft a version from a brief; off-competency and protected-characteristic questions are dropped and shown,
   and the draft must be reviewed and published by a person. People decide every outcome.

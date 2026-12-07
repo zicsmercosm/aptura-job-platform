@@ -158,3 +158,70 @@ def test_a_proposal_file_is_selected_only_by_its_own_field():
     p = NS(answers={"cv_file": "f-new", "summary": "f-old"})
     assert is_selected(p, new) and not is_selected(p, old)
     assert not is_selected(NS(answers=None), new)
+
+
+def test_round17_closed_timed_interview_is_ready_for_review_without_a_list_visit(ops):
+    """Past the deadline and grace period, an untouched timed attempt no longer restricts the assistant, and ops can
+    open and decide it directly: the detail read and the decision finalise it with the saved answers."""
+    from datetime import timedelta
+
+    from app.core import clock
+    from tests.test_workforce import ready_expert
+
+    v = publish_interview(ops, name="Timed review", duration_minutes=20)
+    e, _ = ready_expert(ops, "round17timed@test.dev", "Round Seventeen")
+    t0 = clock.now()
+    try:
+        clock.set_now(t0)
+        s = e.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+        e.ok("POST", f"{API}/me/interviews/{s['id']}/start")
+        e.ok("PUT", f"{API}/me/interviews/{s['id']}/answers/q1", json={"text": "Backoff with jitter and a DLQ."})
+        assert e.ok("GET", f"{API}/me/assistant/mode")["restriction"] == "interview"
+        clock.set_now(t0 + timedelta(minutes=30))
+        assert e.ok("GET", f"{API}/me/assistant/mode")["mode"] != "restricted"
+        got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+        assert got["status"] == "submitted" and got["timing"]["finalised_by"] == "deadline"
+        assert got["answers"]["q1"]["text"] == "Backoff with jitter and a DLQ."
+        # A second session, decided straight away without any read first.
+        s2 = e.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+        e.ok("POST", f"{API}/me/interviews/{s2['id']}/start")
+        clock.set_now(t0 + timedelta(minutes=60))
+        out = ops.ok("POST", f"{API}/ops/interviews/{s2['id']}/decide", json={"outcome": "failed", "reason": "Nothing was answered."})
+        assert out["status"] == "decided" and out["timing"]["finalised_by"] == "deadline"
+    finally:
+        clock.set_now(None)
+
+
+def test_round17_withdraw_a_transition_requirement_after_reverting_the_version(ops):
+    """Reverting a job to its former interview version doesn't undo the transition's opt-in on open applications;
+    ops can withdraw that added step (audited, reason required), keeping the row and the pass history."""
+    from tests.test_interview_library import job_with, pass_interview
+    from tests.test_workforce import ready_expert
+
+    v1 = publish_interview(ops, name="Revert interview")
+    e, _ = ready_expert(ops, "round17revert@test.dev", "Re Vert")
+    pass_interview(ops, e, v1["id"])
+    job = job_with(ops, [v1["id"]])
+    app_ = e.ok("POST", f"{API}/jobs/{job['id']}/apply", 201, json={})
+    draft = ops.ok("POST", f"{API}/ops/interview-library/{v1['definition_id']}/drafts", 201)
+    v2 = ops.ok("POST", f"{API}/ops/interview-versions/{draft['id']}/publish", json={"change_note": "New scenario"})
+    ops.ok("POST", f"{API}/ops/interview-versions/{v2['id']}/transition", json={
+        "job_ids": [job["id"]], "apply_to_open": True, "reason": "Client asked for the new scenario today"})
+    ops.ok("POST", f"{API}/ops/interview-versions/{v1['id']}/transition", json={
+        "job_ids": [job["id"]], "apply_to_open": False, "reason": "Client withdrew the request; back to v1"})
+    got = e.ok("GET", f"{API}/me/applications/{app_['id']}")
+    assert got["status"] == "assessing"
+    added = next(s for s in got["interview_steps"] if s["added_by_transition"])
+    original = next(s for s in got["interview_steps"] if not s["added_by_transition"])
+    # Snapshotted steps can't be withdrawn this way, and a reason is required.
+    r = ops.post(f"{API}/ops/interview-requirements/{original['requirement_id']}/withdraw", json={"reason": "Not a transition step"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "requirement_not_from_transition"
+    assert ops.post(f"{API}/ops/interview-requirements/{added['requirement_id']}/withdraw", json={"reason": "short"}).status_code == 422
+    ops.ok("POST", f"{API}/ops/interview-requirements/{added['requirement_id']}/withdraw",
+           json={"reason": "Job went back to v1; the v2 step no longer applies"})
+    got = e.ok("GET", f"{API}/me/applications/{app_['id']}")
+    assert got["status"] == "under_review" and [s["version"] for s in got["interview_steps"]] == [1]
+    r = ops.post(f"{API}/ops/interview-requirements/{added['requirement_id']}/withdraw", json={"reason": "Withdrawing it twice"})
+    assert r.status_code == 409 and r.json()["error"]["code"] == "requirement_withdrawn"
+    ops.ok("POST", f"{API}/ops/applications/{app_['id']}/decision", json={"decision": "accept"})
+    assert e.ok("GET", f"{API}/me/interview-catalogue")["completed"][0]["outcome"] == "passed"

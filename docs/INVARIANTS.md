@@ -25,10 +25,14 @@ Tested in `backend/tests/test_interview_library.py` (test names in brackets).
    Moving a job or project to it is an explicit transition with a reason and an audit entry; with `apply_to_open`, open
    applications go back to their steps (never rejected), and the older pass stays in history and still counts wherever
    the older version is required. Repeating a transition adds nothing (`test_qualification_reuse_version_change_and_audited_transition`).
+   Reverting the owner doesn't undo that opt-in; ops withdraw a transition-added step on an open record with a reason
+   and an audit entry, keeping the row and every pass (`test_round17_withdraw_a_transition_requirement_after_reverting_the_version`).
 7. **Every required interview must be passed before assignment**; the 409 names each missing one in `blocked_by`
    (`test_multiple_required_interviews_block_assignment_until_passed`).
 8. **The deadline is the server's.** Reconnecting does not reset it; extensions and voids are ops actions with a reason
-   and an audit entry (`test_timed_interview_server_deadline_reconnect_adjustment_and_void`).
+   and an audit entry (`test_timed_interview_server_deadline_reconnect_adjustment_and_void`). Past the deadline and grace
+   period the attempt is finalised with its saved answers by any read or review, ops' own detail and decision included,
+   and it no longer restricts the assistant (`test_round17_closed_timed_interview_is_ready_for_review_without_a_list_visit`).
 9. **Attempts are per expert and version** for catalogue starts and ops invitations alike, and concurrent starts create
    one session (`test_catalogue_visibility_eligibility_and_concurrent_starts`, `test_ops_invite_names_the_exact_version_and_respects_attempts`).
 10. **Adaptive follow-ups stay inside the version's competencies**, are stored with the session, and never decide an

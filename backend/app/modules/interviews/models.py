@@ -77,7 +77,7 @@ class InterviewRequirement(IdMixin, TimestampMixin, Base):
     membership_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project_memberships.id", ondelete="CASCADE"), index=True)
     version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_versions.id"))
     position: Mapped[int] = mapped_column(Integer, default=0)
-    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | satisfied
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | satisfied | withdrawn (kept for the record)
     satisfying_session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("interview_sessions.id"))
     carried_over: Mapped[bool] = mapped_column(Boolean, default=False)
     added_by_transition: Mapped[bool] = mapped_column(Boolean, default=False)
