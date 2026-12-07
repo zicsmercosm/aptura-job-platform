@@ -9,7 +9,8 @@ from app.modules.notifications.models import Notification
 
 def notify(db: Session, user_id: uuid.UUID, kind: str, title: str, body: str = "", link: str | None = None,
            project_id: uuid.UUID | None = None) -> None:
-    db.add(Notification(user_id=user_id, kind=kind, title=title, body=body, link=link, project_id=project_id))
+    db.add(Notification(user_id=user_id, kind=kind, title=title, body=body, link=link, project_id=project_id,
+                        scope_unresolved=False))  # explicit: the column's server default quarantines (0016)
 
 
 def ops_recipients(db: Session, project_id: uuid.UUID | None, permission: str = "talent.manage") -> set[uuid.UUID]:

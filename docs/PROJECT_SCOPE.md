@@ -215,6 +215,10 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   The upgrade sets the project from the notification's link where it can (`/ops/projects/<id>`, `/ops/jobs/<id>`);
   the remaining pre-0013 ops notifications are marked `scope_unresolved` and shown to admins only. Experts' own
   notifications are untouched. Support-request and job-invitation audit events get their project too.
+- **Old producers after the upgrade (migration 0016).** A pre-PR #6 worker or API still running during the rollout
+  writes project notifications without a project id. The flag's database default is now `true`, so those rows are
+  admins-only (never platform-level for every ops user); current code always sets it explicitly. Stop old producers
+  as well as old readers, then admins can clear or act on anything quarantined meanwhile.
 - **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
   assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
   re-upgrade.

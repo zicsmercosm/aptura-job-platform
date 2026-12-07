@@ -18,5 +18,6 @@ class Notification(IdMixin, TimestampMixin, Base):
     read_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # The project an ops notification is about (None: platform-level or an expert's own); used to scope ops inboxes.
     project_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
-    # A pre-scoping ops notification whose project couldn't be worked out (migration 0015): admins only.
-    scope_unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # A pre-scoping ops notification whose project couldn't be worked out (migration 0015): admins only. The server
+    # default is true (0016): a write from pre-scoping code, which doesn't know this column, is quarantined too.
+    scope_unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="true")
