@@ -213,3 +213,32 @@ def test_ops_invite_names_the_exact_version_and_respects_attempts(ops):
     assert any("Backend reliability (version 1)" in n["title"] for n in items)
     other = make_expert("x@test.dev", "Other Person")
     assert other.get(f"{API}/me/interviews/{s['id']}").status_code == 404
+
+
+def test_project_transition_blocks_assignment_until_new_version_passed(ops):
+    """A project can require only one version of an interview; moving it to a new version is a transition, which adds
+    the new version to pending memberships and blocks assignment until it is passed (the v1 pass stays in history)."""
+    v1 = publish_interview(ops, name="Project interview")
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "Versioned project", "capacity": 2,
+                                                         "interview_version_ids": [v1["id"]]})
+    e, eid = ready_expert(ops, "projtransition@test.dev", "Proj Transition")
+    pass_interview(ops, e, v1["id"])
+    m = ops.ok("POST", f"{API}/ops/projects/{p['id']}/invitations", 201, json={"expert_id": eid, "rate": 50})
+    accept_invitation(e, m["id"])
+
+    draft = ops.ok("POST", f"{API}/ops/interview-library/{v1['definition_id']}/drafts", 201)
+    v2 = ops.ok("POST", f"{API}/ops/interview-versions/{draft['id']}/publish", json={"change_note": "Updated scenario"})
+    r = ops.post(f"{API}/ops/projects", json={"name": "Both versions", "capacity": 2,
+                                              "interview_version_ids": [v1["id"], v2["id"]]})
+    assert r.status_code == 422 and r.json()["error"]["code"] == "duplicate_interview"
+
+    out = ops.ok("POST", f"{API}/ops/interview-versions/{v2['id']}/transition", json={
+        "project_ids": [p["id"]], "apply_to_open": True, "reason": "Client requires the updated scenario from today"})
+    assert out["requirements_added"] == 1
+    r = ops.post(f"{API}/ops/memberships/{m['id']}/assign")
+    blocked = [x for x in r.json()["error"]["blocked_by"] if x["code"] == "interview_required"]
+    assert r.status_code == 409 and len(blocked) == 1 and "(v2)" in blocked[0]["message"]
+    pass_interview(ops, e, v2["id"])
+    ops.ok("POST", f"{API}/ops/memberships/{m['id']}/assign")
+    versions = {(c["version"], c["outcome"]) for c in e.ok("GET", f"{API}/me/interview-catalogue")["completed"]}
+    assert {(1, "passed"), (2, "passed")} <= versions

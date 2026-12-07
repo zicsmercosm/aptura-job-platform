@@ -434,7 +434,8 @@ def published_versions(db: Session, ids: list[uuid.UUID]) -> list[uuid.UUID]:
         if v.status != "published":
             raise DomainError("interview_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
         if any(db.get(InterviewVersion, o).definition_id == v.definition_id for o in out):
-            raise DomainError("duplicate_interview", f"Require only one version of '{v.definition.name}'", 422)
+            raise DomainError("duplicate_interview", f"Require only one version of '{v.definition.name}'; "
+                              "use a version transition to move to a newer one", 422)
         if vid not in out:
             out.append(vid)
     return out
