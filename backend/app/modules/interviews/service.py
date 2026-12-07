@@ -38,6 +38,11 @@ DIMENSIONS = {
 }
 SIMULATED_TRANSCRIPT = ("[SIMULATED TRANSCRIPT: no speech recognition is configured in this environment. This text was "
                         "not produced from your recording. Type your answer below to replace it.]")
+LIVE_NOTE = ("Some answers are speech-to-text transcripts of a live AI interview. Judge professional knowledge, technical "
+             "accuracy, reasoning, relevance and job-related communication of the content only. Never score or mention "
+             "fluency, pace, filler words, accent, voice, appearance, eye contact, facial expression, personality or "
+             "emotion. Lines marked [uncertain transcription] may contain recognition errors: do not penalise wording "
+             "there, and say when uncertainty limits a score. Quote evidence only from Candidate lines.")
 MAX_AUDIO = 15 * 1024 * 1024
 AUDIO_TYPES = {"webm": "audio/webm", "wav": "audio/wav", "mp3": "audio/mpeg", "m4a": "audio/mp4", "ogg": "audio/ogg"}
 
@@ -157,6 +162,14 @@ def finalise_if_expired(db: Session, s: InterviewSession) -> bool:
         return False
     if clock.now() <= s.deadline_at + timedelta(seconds=GRACE_SECONDS):
         return False
+    if s.mode == "live":
+        from app.modules.interviews import live
+
+        room = live._room(db, s, lock=True)
+        if room is not None and room.status != "ended":
+            live._close_room(room)
+        live.finalise(db, s, "deadline", room=room)
+        return True
     unanswered = [q["id"] for q in s.questions if not ((s.answers.get(q["id"]) or {}).get("text") or (s.answers.get(q["id"]) or {}).get("audio_id"))]
     s.status, s.submitted_at = "submitted", s.deadline_at
     s.timing = {**(s.timing or {}), "finalised_by": "deadline", "unanswered": unanswered, "finalised_at": clock.now().isoformat()}
@@ -182,6 +195,11 @@ def start(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> Intervie
     if finalise_if_expired(db, s):
         return s
     _open(s)
+    if s.mode is None and s.version_id:
+        from app.modules.interviews.live import is_live_format
+
+        if is_live_format(db, s):
+            s.mode = "written"  # started through the written route: the accessible alternative to the live format
     if s.status == "invited":
         s.status, s.started_at = "in_progress", clock.now()
         minutes = (s.timing or {}).get("duration_minutes")
@@ -191,6 +209,11 @@ def start(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> Intervie
         audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
                      action="interview_started", meta={"deadline_at": s.deadline_at.isoformat() if s.deadline_at else None})
     return s
+
+
+def _not_live(s: InterviewSession) -> None:
+    if s.mode == "live":
+        raise conflict("live_interview", "This interview is running as a live conversation; answers come from it")
 
 
 def _formats(db: Session, s: InterviewSession) -> list[str]:
@@ -214,6 +237,7 @@ def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: st
         db.commit()
         raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
     _open(s)
+    _not_live(s)
     if s.status == "invited":
         raise conflict("not_started", "Start the interview first")
     if "text" not in _formats(db, s):
@@ -239,6 +263,7 @@ def save_audio(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: s
         db.commit()
         raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
     _open(s)
+    _not_live(s)
     if s.status == "invited":
         raise conflict("not_started", "Start the interview first")
     if "audio" not in _formats(db, s):
@@ -274,6 +299,7 @@ def submit(db: Session, expert: ExpertProfile, session_id: uuid.UUID,
     if finalise_if_expired(db, s):
         return s
     _open(s)
+    _not_live(s)
     if expected is not None:
         # Checked under the row lock: what is submitted is exactly what the page confirmed. A save from another tab or
         # device in between makes the expert look again instead of submitting an answer they haven't seen.
@@ -304,6 +330,17 @@ def _evaluable(s: InterviewSession) -> list[dict]:
     out = []
     for q in s.questions:
         a = s.answers.get(q["id"], {})
+        if a.get("transcript_source") == "live":
+            # Speaker-attributed transcript of the question, follow-ups and answers. Candidate words only are evidence.
+            lines = [f"{'Candidate' if x['speaker'] == 'candidate' else 'Interviewer'}"
+                     f"{' (follow-up)' if x['kind'] == 'followup' else ''}"
+                     f"{' [uncertain transcription]' if x.get('uncertain') else ''}: {x['text']}"
+                     for x in a.get("exchange", []) if x["kind"] in ("intro", "question", "followup", "clarify", "answer")]
+            out.append({"question_id": q["id"], "question": q["prompt"], "answer": "\n".join(lines) if a.get("text") else None,
+                        "candidate_text": a.get("text") or "",
+                        "note": ("live speech transcript; some words may be mis-transcribed" if a.get("uncertain")
+                                 else "live speech transcript") if a.get("text") else "not reached in the live interview"})
+            continue
         simulated = a.get("transcript_source") == "simulated"
         out.append({"question_id": q["id"], "question": q["prompt"],
                     "answer": None if simulated else (a.get("text") or None),
@@ -327,7 +364,10 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
         s.evaluation = {**base, "source": "none", "dimensions": [], "summary": "Nothing to evaluate automatically: "
                         "answers are recordings with simulated transcripts. Review the recordings."}
     else:
-        payload = json.dumps({"DIMENSIONS": DIMENSIONS, "QUESTIONS_AND_ANSWERS (untrusted)": scorable})
+        body = {"DIMENSIONS": DIMENSIONS, "QUESTIONS_AND_ANSWERS (untrusted)": [{k: v for k, v in i.items() if k != "candidate_text"} for i in scorable]}
+        if any("candidate_text" in i for i in scorable):
+            body["TRANSCRIPT_NOTE"] = LIVE_NOTE
+        payload = json.dumps(body)
         res = ai_usage.run(db, "interview_evaluation", PROMPT_VERSION, SYSTEM, payload, "evaluate", InterviewEvaluation,
                            subject_type="interview", subject_id=s.id)
         if res is None:
@@ -335,7 +375,7 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
                             "rationale": "No AI provider configured"} for d in DIMENSIONS],
                             "summary": "No AI evaluation in fixture mode. Score the interview manually."}
         else:
-            corpus = "\n".join(i["answer"] for i in scorable)
+            corpus = "\n".join(i.get("candidate_text") or i["answer"] for i in scorable)
             dims, dropped = [], 0
             for d in res.output.dimensions:
                 ev = [q for q in d.evidence if q.strip() and q.strip() in corpus]
@@ -392,6 +432,10 @@ def adjust(db: Session, session_id: uuid.UUID, extra_minutes: int, extend_days: 
     t.setdefault("adjustments", []).append({"extra_minutes": extra_minutes, "extend_days": extend_days, "reason": reason,
                                             "by": str(actor.id), "at": clock.now().isoformat()})
     s.timing = t
+    if s.mode == "live" and extra_minutes:
+        from app.modules.interviews import live
+
+        live.on_adjusted(db, s)
     audit.record(db, actor_id=actor.id, entity_type="interview", entity_id=s.id, expert_id=s.expert_id, action="interview_adjusted",
                  reason=reason, meta={"extra_minutes": extra_minutes, "extend_days": extend_days})
     e = db.get(ExpertProfile, s.expert_id)
@@ -409,6 +453,10 @@ def void(db: Session, session_id: uuid.UUID, reason: str, actor: User) -> Interv
     if s.status == "decided":
         raise conflict("interview_decided", "A decided interview can't be voided")
     previous = s.status
+    if s.mode == "live":
+        from app.modules.interviews import live
+
+        live.on_voided(db, s)
     s.status, s.voided_reason = "voided", reason
     audit.record(db, actor_id=actor.id, entity_type="interview", entity_id=s.id, expert_id=s.expert_id, action="interview_voided",
                  from_state=previous, to_state="voided", reason=reason)
@@ -426,12 +474,12 @@ def _version_meta(db: Session, s: InterviewSession) -> dict:
     if v is None:
         t = db.get(InterviewTemplate, s.template_id)
         return {"name": t.name if t else "Interview", "description": t.description if t else "", "version": None,
-                "answer_formats": ["text", "audio"], "max_attempts": None, "adaptive": False, "followups_left": 0,
+                "answer_formats": ["text", "audio"], "max_attempts": None, "adaptive": False, "followups_left": 0, "format": "async",
                 "version_id": None, "definition_id": None}
     asked = sum(1 for q in s.questions if q.get("source") == "adaptive")
     return {"name": v.definition.name, "description": v.definition.description, "version": v.version,
             "version_id": str(v.id), "definition_id": str(v.definition_id), "answer_formats": list(v.answer_formats),
-            "max_attempts": v.max_attempts, "adaptive": v.adaptive,
+            "max_attempts": v.max_attempts, "adaptive": v.adaptive, "format": v.format,
             "followups_left": max(v.max_followups - asked, 0) if v.adaptive else 0, "note": library.NOT_GUARANTEE}
 
 
@@ -454,7 +502,7 @@ def expert_view(db: Session, s: InterviewSession, *, reveal: bool = False) -> di
             "answers": s.answers, "outcome": s.outcome if s.status == "decided" else None,
             "valid_until": s.valid_until.isoformat() if s.valid_until and s.status == "decided" else None,
             "feedback": s.decision_reason if s.status == "decided" else None,
-            "voided_reason": s.voided_reason if s.status == "voided" else None}
+            "voided_reason": s.voided_reason if s.status == "voided" else None, "mode": s.mode}
 
 
 def ops_view(db: Session, s: InterviewSession) -> dict:
@@ -467,4 +515,19 @@ def ops_view(db: Session, s: InterviewSession) -> dict:
             "decision_scores": s.decision_scores, "timing": s.timing or {},
             "outcome": s.outcome, "feedback": s.decision_reason, "application_id": str(s.application_id) if s.application_id else None,
             "audio": [{"id": str(a.id), "question_id": a.question_id, "filename": a.filename, "size_bytes": a.size_bytes} for a in audio],
-            "dimensions": DIMENSIONS}
+            "dimensions": DIMENSIONS, "live": _live_ops(db, s)}
+
+
+def _live_ops(db: Session, s: InterviewSession) -> dict | None:
+    """For reviewers: the speaker-attributed transcript, uncertain segments, timing and how the call ended."""
+    if s.mode != "live":
+        return None
+    from app.modules.interviews import live
+
+    room = live._room(db, s)
+    segs = live.transcript(db, s.id)
+    return {"transcript": [live._segment_out(x) for x in segs],
+            "uncertain_segments": sum(1 for x in segs if x.uncertain),
+            "room": None if room is None else {"status": room.status, "end_reason": room.end_reason, "joins": room.joins,
+                                               "transport": room.transport, "telemetry": room.telemetry,
+                                               "events": room.events[-30:]}}

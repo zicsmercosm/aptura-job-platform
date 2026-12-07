@@ -7,13 +7,49 @@ import { AiOriginBadge, AiWorking, HumanDecisionBadge } from "@/components/ai";
 import { Badge, Button, Callout, Card, ErrorBox, Field, Input, PageHeader, PageSkeleton, SectionHeader, Select, StatusBadge, Textarea } from "@/components/ui";
 import { api, post } from "@/lib/api";
 
+type LiveSeg = { seq: number; speaker: string; kind: string; question_id: string | null; text: string; uncertain: boolean; interrupted: boolean; at: string | null };
+type LiveOps = { transcript: LiveSeg[]; uncertain_segments: number;
+  room: { status: string; end_reason: string | null; joins: number; transport: string; events: { at?: string; event?: string }[];
+    telemetry: { model?: string; llm_tokens?: { prompt?: number; completion?: number }; response_latency?: { p50?: number; max?: number }; errors?: unknown[]; technical_failure?: boolean } } | null };
+const TECH_END = new Set(["provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop"]);
+
+/** The live interview's speaker-attributed transcript and how the call went. Reviewers decide; nothing here is a score. */
+function LiveTranscript({ live }: { live: LiveOps }) {
+  const r = live.room, t = r?.telemetry ?? {};
+  return (
+    <Card className="space-y-3" data-testid="live-transcript">
+      <SectionHeader title="Live AI interview transcript" description="Speech-to-text from a spoken interview. No audio or video was recorded; nothing about voice, accent or appearance was analysed." />
+      <p className="flex flex-wrap gap-1.5 text-xs">
+        {r && <Badge tone={r.end_reason && TECH_END.has(r.end_reason) ? "warning" : "neutral"}>Ended: {(r.end_reason ?? r.status).replaceAll("_", " ")}</Badge>}
+        {r && <Badge>{r.joins} join{r.joins === 1 ? "" : "s"}</Badge>}
+        {r?.transport === "fixture" && <Badge tone="warning">Test transport (scripted)</Badge>}
+        {live.uncertain_segments > 0 && <Badge tone="warning">{live.uncertain_segments} unclear segment(s)</Badge>}
+        {t.model && <Badge>{t.model}</Badge>}
+        {t.response_latency?.p50 != null && <Badge>Response p50 {t.response_latency.p50.toFixed(1)} s</Badge>}
+        {t.llm_tokens && <Badge>{(t.llm_tokens.prompt ?? 0) + (t.llm_tokens.completion ?? 0)} tokens</Badge>}
+      </p>
+      {r?.end_reason && TECH_END.has(r.end_reason) && <Callout tone="warning" title="Technical failure">The call stopped for a technical reason. This is not a fail: review what was said, or void the attempt so it doesn&apos;t count.</Callout>}
+      <ol className="max-h-[28rem] space-y-1.5 overflow-y-auto text-sm">
+        {live.transcript.filter((x) => x.speaker !== "system").map((x) => (
+          <li key={x.seq} className={x.speaker === "candidate" ? "rounded-md bg-surface-2 px-2 py-1" : "px-2 py-1 text-muted"}>
+            <span className="font-medium text-foreground">{x.speaker === "candidate" ? "Candidate" : "AI interviewer"}{x.at ? <span className="tnum ml-1 text-xs font-normal text-muted">{new Date(x.at).toLocaleTimeString()}</span> : null}: </span>
+            {x.text}{x.uncertain && <Badge tone="warning" className="ml-1.5">Unclear transcription</Badge>}{x.interrupted && <Badge className="ml-1.5">Interrupted</Badge>}
+          </li>
+        ))}
+        {live.transcript.length === 0 && <li className="text-muted">Nothing was said.</li>}
+      </ol>
+    </Card>
+  );
+}
+
 type Dim = { dimension: string; score: number | null; evidence: string[]; rationale: string };
 type S = { id: string; expert_name: string; template: string; status: string; version?: number | null; attempt_no?: number; source?: string;
   deadline_at?: string | null; due_at?: string | null; voided_reason?: string | null;
   timing?: { duration_minutes?: number; extra_minutes?: number; finalised_by?: string; unanswered?: string[]; started_at?: string; submitted_at?: string };
   rubric?: { criterion: string; competency?: string | null; description?: string; weight?: number }[];
   questions: { id: string; prompt: string; guidance?: string; reviewer_guidance?: string; competency?: string | null; source?: string; required?: boolean }[];
-  answers: Record<string, { text?: string; transcript_source?: string; audio_id?: string }>; audio: { id: string; question_id: string; filename: string }[];
+  live?: LiveOps | null;
+  answers: Record<string, { text?: string; transcript_source?: string; audio_id?: string; uncertain?: boolean }>; audio: { id: string; question_id: string; filename: string }[];
   evaluation: { source: string; model?: string; dimensions: Dim[]; summary: string; unscored_questions: string[]; dropped_unverified_evidence?: number; follow_up_questions?: string[] } | null;
   dimensions: Record<string, string>; outcome: string | null; feedback: string | null; decision_scores: Record<string, number> | null };
 
@@ -50,6 +86,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
       {s.status === "voided" && <Callout className="mb-4" tone="neutral" title="Attempt cancelled">{s.voided_reason}</Callout>}
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
         <div className="space-y-4">
+          {s.live && <LiveTranscript live={s.live} />}
           {s.questions.map((qq, i) => {
             const a = s.answers[qq.id] ?? {};
             return (

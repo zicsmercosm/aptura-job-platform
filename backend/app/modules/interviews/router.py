@@ -15,7 +15,7 @@ from app.modules.assessments.router import _send
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile
-from app.modules.interviews import library, service
+from app.modules.interviews import library, live, service
 from app.modules.interviews.models import InterviewAudio, InterviewSession, InterviewTemplate
 
 router = APIRouter(prefix="/api/v1", tags=["interviews"])
@@ -220,6 +220,49 @@ def save_audio(session_id: uuid.UUID, question_id: str, file: UploadFile = File(
 def submit(session_id: uuid.UUID, body: SubmitIn | None = None, user: User = Depends(require_expert),
            db: Session = Depends(get_db)):
     s = service.submit(db, experts.profile_for_user(db, user), session_id, expected=body.expected if body else None)
+    db.commit()
+    return service.expert_view(db, s)
+
+
+# --- Live AI interview (experimental) ----------------------------------------------------------------------------------
+
+class LiveJoinIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    consent: bool = False
+
+
+@router.get("/interviews/live/availability")
+def live_availability(_: User = Depends(current_user), db: Session = Depends(get_db)):
+    return {**live.availability(db), "disclosure": live.DISCLOSURE}
+
+
+@router.get("/me/interviews/{session_id}/live")
+def live_state(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    e = experts.profile_for_user(db, user)
+    s = service._mine(db, e, session_id, lock=True)
+    service.finalise_if_expired(db, s)
+    out = live.state(db, e, session_id, locked=s)
+    db.commit()
+    return out
+
+
+@router.post("/me/interviews/{session_id}/live/join")
+def live_join(session_id: uuid.UUID, body: LiveJoinIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    out = live.join(db, experts.profile_for_user(db, user), user, session_id, body.consent)
+    db.commit()
+    return out
+
+
+@router.post("/me/interviews/{session_id}/live/end")
+def live_end(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    out = live.request_end(db, experts.profile_for_user(db, user), session_id)
+    db.commit()
+    return out
+
+
+@router.post("/me/interviews/{session_id}/written")
+def choose_written(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    s = live.choose_written(db, experts.profile_for_user(db, user), session_id)
     db.commit()
     return service.expert_view(db, s)
 

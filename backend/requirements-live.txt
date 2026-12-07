@@ -1,0 +1,6 @@
+# Live interview agent only (not installed in the api/worker images). Versions checked against PyPI on 2026-12-07:
+# pipecat-ai 1.18.0 requires daily-python>=0.36,<1 and deepgram-sdk>=6.1.1,<8 for these extras.
+-r requirements.txt
+pipecat-ai[daily,deepgram,openrouter,silero]==1.18.0
+daily-python==0.38.0
+deepgram-sdk==7.21.0

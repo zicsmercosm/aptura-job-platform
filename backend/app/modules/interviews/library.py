@@ -70,6 +70,10 @@ class VersionIn(BaseModel):
     adaptive: bool = False
     max_followups: int = Field(0, ge=0, le=5)
     change_note: str = Field("", max_length=1000)
+    # Live AI interview (experimental): format, how many main questions the AI asks, and ops guidance for its tone.
+    format: Literal["async", "live"] = "async"
+    max_questions: int | None = Field(None, ge=1, le=20)
+    interviewer_instructions: str = Field("", max_length=2000)
 
     @field_validator("example_questions")
     @classmethod
@@ -87,6 +91,9 @@ class VersionIn(BaseModel):
             raise ValueError("An adaptive interview needs written answers: follow-ups build on typed text")
         if not self.adaptive:
             self.max_followups = 0
+        if self.format == "live" and "text" not in self.answer_formats:
+            raise ValueError("A live interview needs written answers enabled: the written timed format is its "
+                             "accessible alternative")
         return self
 
 
@@ -111,7 +118,7 @@ class DefinitionMetaIn(BaseModel):
 
 VERSION_FIELDS = ("instructions", "questions", "example_questions", "rubric", "reviewer_guidance", "answer_formats",
                   "max_attempts", "validity_days", "duration_minutes", "invitation_expiry_days", "adaptive", "max_followups",
-                  "change_note")
+                  "change_note", "format", "max_questions", "interviewer_instructions")
 
 
 def _apply_version(v: InterviewVersion, body: VersionIn) -> None:
@@ -217,6 +224,18 @@ def publication_problems(d: InterviewDefinition, v: InterviewVersion) -> list[st
     for x in v.example_questions or []:
         if _PROTECTED.search(x):
             out.append(f"Example question '{x[:60]}' touches a protected characteristic")
+    if v.format == "live":
+        from app.core.config import get_settings
+
+        limit = get_settings().live_interview_max_minutes
+        if not v.duration_minutes:
+            out.append("A live interview needs a duration: the server deadline ends the call")
+        elif v.duration_minutes > limit:
+            out.append(f"A live interview can last at most {limit} minutes")
+        if "text" not in (v.answer_formats or []):
+            out.append("A live interview needs written answers enabled as its accessible alternative")
+        if _PROTECTED.search(v.interviewer_instructions or ""):
+            out.append("The interviewer instructions touch a protected characteristic")
     return out
 
 
@@ -727,6 +746,7 @@ def catalogue(db: Session, expert: ExpertProfile) -> dict:
             "domain": d.domain, "competencies": d.competencies, "visibility": d.visibility, "version": v.version,
             "instructions": v.instructions, "question_count": len(v.questions), "duration_minutes": v.duration_minutes,
             "answer_formats": list(v.answer_formats), "max_attempts": v.max_attempts, "validity_days": v.validity_days,
+            "format": v.format,
             "attempts_used": attempts_used(db, expert.id, v.id), "adaptive": v.adaptive,
             "can_start": ok or session is not None, "blocked_reason": None if ok or session else why,
             "open_session_id": str(session.id) if session else None,
@@ -814,6 +834,8 @@ def next_followup(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> 
     if s is None or s.expert_id != expert.id:
         raise not_found("Interview")
     _closed_unless_open(db, s)
+    if s.mode == "live":
+        raise conflict("live_interview", "Follow-ups in a live interview are asked in the conversation")
     v = db.get(InterviewVersion, s.version_id) if s.version_id else None
     if v is None or not v.adaptive:
         raise conflict("not_adaptive", "This interview has no follow-up questions")
@@ -872,6 +894,7 @@ def version_out(db: Session, v: InterviewVersion, usage: bool = False) -> dict:
            "max_attempts": v.max_attempts, "validity_days": v.validity_days, "duration_minutes": v.duration_minutes,
            "invitation_expiry_days": v.invitation_expiry_days, "adaptive": v.adaptive, "max_followups": v.max_followups,
            "change_note": v.change_note, "published_at": v.published_at.isoformat() if v.published_at else None,
+           "format": v.format, "max_questions": v.max_questions, "interviewer_instructions": v.interviewer_instructions,
            "publication_problems": publication_problems(v.definition, v) if v.status == "draft" else []}
     if usage:
         from app.modules.jobs.models import Job

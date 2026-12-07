@@ -68,6 +68,24 @@ export function InterviewBuilder({ v, onChange, competencies, disabled }: { v: V
 
       <section className="space-y-3">
         <h3 className="font-semibold">Format and limits</h3>
+        <fieldset className="space-y-2 text-sm">
+          <legend className="sr-only">Interview format</legend>
+          <label className="flex items-center gap-2"><input type="radio" name="iv-format" checked={v.format !== "live"} onChange={() => set({ format: "async" })} />Timed written or recorded answers</label>
+          <label className="flex items-center gap-2"><input type="radio" name="iv-format" checked={v.format === "live"}
+            onChange={() => set({ format: "live", answer_formats: v.answer_formats.includes("text") ? v.answer_formats : [...v.answer_formats, "text"], duration_minutes: v.duration_minutes ?? 15 })} />
+            Live AI interview (experimental): a spoken conversation with an AI interviewer</label>
+        </fieldset>
+        {v.format === "live" && (
+          <div className="space-y-3 rounded-lg border border-border p-3" data-testid="live-settings">
+            <p className="text-xs text-muted">Candidates can always choose the written timed format instead (same questions and time). The interviewer asks the approved questions in order, may ask follow-ups within the competencies, and never gives hints, answers or criteria. Only the transcript is kept; a person decides.</p>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <Field label="Questions to ask" htmlFor="iv-maxq" hint="Empty = all"><Input id="iv-maxq" type="number" min={1} max={20} value={v.max_questions ?? ""} onChange={(e) => set({ max_questions: e.target.value ? Number(e.target.value) : null })} /></Field>
+            </div>
+            <Field label="Interviewer instructions" htmlFor="iv-ivi" hint="Tone and focus for the AI interviewer, e.g. 'Ask for concrete examples'. Never mention protected characteristics.">
+              <Textarea id="iv-ivi" rows={2} maxLength={2000} value={v.interviewer_instructions} onChange={(e) => set({ interviewer_instructions: e.target.value })} />
+            </Field>
+          </div>
+        )}
         <div className="flex flex-wrap gap-4 text-sm">
           {(["text", "audio"] as const).map((f) => (
             <label key={f} className="flex items-center gap-2"><input type="checkbox" checked={v.answer_formats.includes(f)}
