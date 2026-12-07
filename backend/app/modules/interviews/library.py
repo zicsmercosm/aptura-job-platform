@@ -15,14 +15,15 @@ import json
 import re
 import uuid
 from datetime import timedelta
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, Field, field_validator, model_validator
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.core.errors import DomainError, conflict, not_found
+from app.integrations.ai.structured import Clip
 from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
@@ -761,21 +762,36 @@ class InterviewDraftIn(BaseModel):
     duration_minutes: int | None = Field(None, ge=5, le=180)
 
 
+def _slug(v):
+    if not isinstance(v, str):
+        return v
+    return re.sub(r"[^a-z0-9_-]+", "_", v.lower()).strip("_")[:40] or "q"
+
+
 class _DraftQ(BaseModel):
     model_config = {"extra": "forbid"}
-    id: str = Field(pattern=r"^[a-z0-9_-]{1,40}$")
-    prompt: str = Field(min_length=5, max_length=1000)
+    id: Annotated[str, BeforeValidator(_slug)] = Field(pattern=r"^[a-z0-9_-]{1,40}$")
+    prompt: Clip(str, 1000) = Field(min_length=5)
     type: Literal["open", "scenario", "technical", "behavioural"] = "open"
-    competency: str = Field(max_length=80)
-    reviewer_guidance: str = Field("", max_length=1500)
+    competency: Clip(str, 80)
+    reviewer_guidance: Clip(str, 1500) = ""
+
+
+class _DraftRubric(BaseModel):
+    model_config = {"extra": "forbid"}
+    criterion: Clip(str, 200) = Field(min_length=2)
+    competency: Clip(str, 80) | None = None
+    description: Clip(str, 1000) = ""
+    weight: int = Field(1, ge=1, le=10)
 
 
 class InterviewDraft(BaseModel):
+    """AI output for the builder. Over-long text or lists are cut, not rejected: a person reviews the draft anyway."""
     model_config = {"extra": "forbid"}
-    instructions: str = Field(max_length=2000)
-    questions: list[_DraftQ] = Field(min_length=3, max_length=8)
-    rubric: list[RubricIn] = Field(min_length=2, max_length=6)
-    example_questions: list[str] = Field(default_factory=list, max_length=3)
+    instructions: Clip(str, 2000)
+    questions: Clip(list[_DraftQ], 8) = Field(min_length=3)
+    rubric: Clip(list[_DraftRubric], 6) = Field(min_length=2)
+    example_questions: Clip(list[Clip(str, 500)], 3) = []
 
 
 def draft_interview(db: Session, brief: InterviewDraftIn, actor_id: uuid.UUID) -> dict:
@@ -791,12 +807,13 @@ def draft_interview(db: Session, brief: InterviewDraftIn, actor_id: uuid.UUID) -
                        subject_type="user", subject_id=actor_id)
     if res is None:
         out = InterviewDraft(
-            instructions=f"Answer each question in your own words. {brief.purpose}".strip(),
+            # The ops brief is internal; it is not copied into candidate-facing instructions.
+            instructions="Answer each question in your own words, from your own experience.",
             questions=[_DraftQ(id=f"q{i + 1}", prompt=f"Describe a piece of work where you showed {c.lower()}. What did you do and what was the result?",
                                type="behavioural", competency=c, reviewer_guidance=f"Look for concrete evidence of {c.lower()}.")
                        for i, c in enumerate((comps * 3)[:max(3, min(len(comps), 8))])],
-            rubric=[RubricIn(criterion=f"Evidence of {c}", competency=c, weight=1) for c in comps[:6]] + (
-                [RubricIn(criterion="Clarity", weight=1)] if len(comps) < 2 else []),
+            rubric=[_DraftRubric(criterion=f"Evidence of {c}", competency=c, weight=1) for c in comps[:6]] + (
+                [_DraftRubric(criterion="Clarity", weight=1)] if len(comps) < 2 else []),
         )
         provider, model = "fixture", None
     else:
@@ -817,7 +834,7 @@ def draft_interview(db: Session, brief: InterviewDraftIn, actor_id: uuid.UUID) -
         seen.add(q.id)
         kept.append(LibQuestionIn(id=q.id, prompt=q.prompt, type=q.type, competency=q.competency,
                                   reviewer_guidance=q.reviewer_guidance))
-    rubric = [r for r in out.rubric if r.competency is None or r.competency.lower() in lowered]
+    rubric = [RubricIn(**r.model_dump()) for r in out.rubric if r.competency is None or r.competency.lower() in lowered]
     version = VersionIn(instructions=out.instructions, questions=kept, rubric=rubric,
                         example_questions=[x for x in out.example_questions if not _PROTECTED.search(x)],
                         duration_minutes=brief.duration_minutes, answer_formats=["text"])

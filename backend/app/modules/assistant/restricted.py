@@ -28,6 +28,7 @@ from sqlalchemy.orm import Session
 
 from app.core import clock
 from app.core.errors import DomainError
+from app.integrations.ai.structured import Clip
 from app.modules.ai_usage import service as ai_usage
 from app.modules.assistant import context
 from app.modules.compliance import policy as cp
@@ -106,7 +107,7 @@ class RestrictedAnswer(BaseModel):
 class GuardVerdict(BaseModel):
     model_config = {"extra": "forbid"}
     verdict: Literal["safe", "unsafe", "unsure"]
-    reason: str = Field("", max_length=300)
+    reason: Clip(str, 300) = ""  # diagnostic only; a long reason must not void the verdict
 
 
 REFUSALS = {

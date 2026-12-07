@@ -9,6 +9,7 @@ import json
 from pydantic import BaseModel, Field
 
 from app.core.errors import DomainError
+from app.integrations.ai.structured import Clip
 from app.modules.ai_usage import service as ai_usage
 from app.modules.jobs.schemas import JobDetails
 
@@ -27,13 +28,13 @@ evaluation work. Use ONLY the JOB facts given. Rules:
 
 class JdDraft(BaseModel):
     model_config = {"extra": "forbid"}
-    overview: str = Field("", max_length=1500)
-    project_context: str = Field("", max_length=1200)
-    responsibilities: list[str] = Field(default_factory=list, max_length=8)
-    mandatory_qualifications: list[str] = Field(default_factory=list, max_length=8)
-    preferred_qualifications: list[str] = Field(default_factory=list, max_length=8)
-    commitment: str = Field("", max_length=300)
-    process: list[str] = Field(default_factory=list, max_length=8)
+    overview: Clip(str, 1500) = ""
+    project_context: Clip(str, 1200) = ""
+    responsibilities: Clip(list[Clip(str, 300)], 8) = []
+    mandatory_qualifications: Clip(list[Clip(str, 300)], 8) = []
+    preferred_qualifications: Clip(list[Clip(str, 300)], 8) = []
+    commitment: Clip(str, 300) = ""
+    process: Clip(list[Clip(str, 300)], 8) = []
 
 
 def _facts(job_in: dict, steps: list[str], interviews: list[str]) -> dict:

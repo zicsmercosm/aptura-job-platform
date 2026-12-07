@@ -73,3 +73,21 @@ def test_ops_assistant_subjects_and_page_context(ops):
     out = ops.ok("POST", f"{API}/ops/assistant", json={"message": "What is this page for?", "page": "integrity",
                                                        "subject_type": "project", "subject_id": p["id"]})
     assert out["links"][0]["href"] == "/ops/integrity" and out["escalation"]
+
+
+def test_oversized_ai_drafts_are_cut_not_rejected():
+    """The request schema can't carry length bounds, so a live model may overrun them. Drafts a person reviews are cut
+    to size instead of failing the whole request; the guard keeps its verdict even with a long reason."""
+    from app.modules.assistant.restricted import GuardVerdict
+
+    q = {"id": "Question 1!", "prompt": "Describe how you escalate an unsafe triage answer.", "type": "scenario",
+         "competency": "Clinical safety", "reviewer_guidance": "g" * 3000}
+    d = InterviewDraft.model_validate({"instructions": "i" * 5000, "questions": [q] * 12,
+                                       "rubric": [{"criterion": "Safety", "competency": None, "description": "", "weight": 2}] * 9,
+                                       "example_questions": ["e" * 900] * 6})
+    assert len(d.instructions) == 2000 and len(d.questions) == 8 and d.questions[0].id == "question_1"
+    assert len(d.questions[0].reviewer_guidance) == 1500 and len(d.rubric) == 6
+    assert len(d.example_questions) == 3 and len(d.example_questions[0]) == 500
+    jd = JdDraft.model_validate({"overview": "o" * 4000, "responsibilities": ["r" * 900] * 20})
+    assert len(jd.overview) == 1500 and len(jd.responsibilities) == 8 and len(jd.responsibilities[0]) == 300
+    assert GuardVerdict.model_validate({"verdict": "unsafe", "reason": "x" * 2000}).verdict == "unsafe"
