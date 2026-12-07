@@ -137,6 +137,9 @@ class Settings(BaseSettings):
     # missing pieces make the live format unavailable (reported by /api/interviews/live/availability), never a
     # startup failure. Keys stay server-side: the browser only ever receives a short-lived, room-scoped Daily token.
     live_interview_enabled: bool = False
+    # daily: real calls (needs the keys below and the live-agent process). fixture: no media and no providers; a scripted,
+    # clearly labelled conversation for automated tests, hosted verification and offline demos.
+    live_interview_transport: Literal["daily", "fixture"] = "daily"
     daily_api_key: SecretStr | None = None
     daily_api_url: str = "https://api.daily.co/v1"
     deepgram_api_key: SecretStr | None = None

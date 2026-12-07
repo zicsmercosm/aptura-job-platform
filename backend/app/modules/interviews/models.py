@@ -3,7 +3,7 @@ decided by a person. Recordings are reviewed by people only; nothing is inferred
 import uuid
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -62,6 +62,11 @@ class InterviewVersion(IdMixin, TimestampMixin, Base):
     invitation_expiry_days: Mapped[int] = mapped_column(Integer, default=7)
     adaptive: Mapped[bool] = mapped_column(Boolean, default=False)
     max_followups: Mapped[int] = mapped_column(Integer, default=0)
+    # async: written/recorded answers (PR 5). live: a real-time AI voice/video conversation (experimental), with the
+    # written timed format as the accessible alternative. Same qualification, attempts and human decision either way.
+    format: Mapped[str] = mapped_column(String(16), default="async")
+    max_questions: Mapped[int | None] = mapped_column(Integer)  # live: main questions asked (None = all)
+    interviewer_instructions: Mapped[str] = mapped_column(Text, default="")  # live: tone/focus for the AI interviewer
     change_note: Mapped[str] = mapped_column(Text, default="")
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     published_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
@@ -129,6 +134,47 @@ class InterviewSession(IdMixin, TimestampMixin, Base):
     decided_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     invited_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    mode: Mapped[str | None] = mapped_column(String(16))  # live | written, fixed when a live-format session starts
+
+
+class LiveInterviewRoom(IdMixin, TimestampMixin, Base):
+    """One private Daily room per live interview session (unique), and the lease of the agent process running it.
+    The server deadline stays on the session; the room's expiry follows it."""
+    __tablename__ = "live_interview_rooms"
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_sessions.id"), unique=True)
+    room_name: Mapped[str] = mapped_column(String(128), unique=True)
+    room_url: Mapped[str] = mapped_column(String(300))
+    transport: Mapped[str] = mapped_column(String(16), default="daily")  # daily | fixture
+    candidate_user_id: Mapped[str] = mapped_column(String(36))
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # requested -> claimed -> active -> ended
+    status: Mapped[str] = mapped_column(String(16), default="requested", index=True)
+    agent_id: Mapped[str | None] = mapped_column(String(80))
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_requested: Mapped[str | None] = mapped_column(String(32))
+    joins: Mapped[int] = mapped_column(Integer, default=0)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    end_reason: Mapped[str | None] = mapped_column(String(32))
+    telemetry: Mapped[dict] = mapped_column(JSONB, default=dict)  # providers, model, latency, tokens, errors
+    events: Mapped[list] = mapped_column(JSONB, default=list)  # bounded list of {kind, at, ...}
+
+
+class InterviewTranscriptSegment(IdMixin, Base):
+    """A finished piece of a live interview, saved as soon as it exists. `seq` is stable: a growing answer (the candidate
+    paused and went on) updates its row."""
+    __tablename__ = "interview_transcript_segments"
+    __table_args__ = (UniqueConstraint("session_id", "seq", name="uq_transcript_seq"),)
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_sessions.id", ondelete="CASCADE"), index=True)
+    seq: Mapped[int] = mapped_column(Integer)
+    speaker: Mapped[str] = mapped_column(String(16))  # interviewer | candidate
+    kind: Mapped[str] = mapped_column(String(16))  # intro | question | followup | clarify | answer | remark | warning | close | timeout | resume
+    question_id: Mapped[str | None] = mapped_column(String(64))
+    text: Mapped[str] = mapped_column(Text)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    stt_confidence: Mapped[float | None] = mapped_column(Float)
+    uncertain: Mapped[bool] = mapped_column(Boolean, default=False)
+    interrupted: Mapped[bool] = mapped_column(Boolean, default=False)
 
 
 class InterviewAudio(IdMixin, TimestampMixin, Base):

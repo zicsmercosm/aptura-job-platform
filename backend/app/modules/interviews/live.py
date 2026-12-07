@@ -1,0 +1,398 @@
+"""Live AI interviews (experimental): a real-time voice/video conversation as an optional format of a published
+interview version. Everything else is the existing interview system: the version, its attempts, the server deadline,
+qualification reuse, job and project requirements, evaluation and the human decision.
+
+FastAPI owns the session: who may join, the attempt, the deadline and the result. The live agent process
+(`python -m live_agent.service`) only runs calls for rooms this module created, writes the transcript as it goes, and
+hands the session back through `finalise`. The model never decides an outcome or changes time.
+
+Video is communication only: the agent never receives camera frames, and nothing is recorded.
+"""
+from __future__ import annotations
+
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core import clock
+from app.core.config import get_settings
+from app.core.db import get_locked
+from app.core.errors import DomainError, conflict, not_found
+from app.integrations.live.daily import DailyClient, DailyError
+from app.modules.audit import service as audit
+from app.modules.auth.models import User
+from app.modules.experts.models import ExpertProfile
+from app.modules.interviews.models import (InterviewSession, InterviewTranscriptSegment, InterviewVersion,
+                                           LiveInterviewRoom)
+from app.modules.notifications.service import notify_ops
+
+# The room (and the candidate's ability to stay in it) ends this long after the server deadline: enough for the
+# interviewer's "time is up" sentence, never enough for another answer (the agent stops accepting at the deadline).
+ROOM_GRACE_SECONDS = 20
+# Agent leases: an agent renews every few seconds; a room whose lease lapsed this long is treated as abandoned.
+LEASE_SECONDS = 30
+TECHNICAL_ENDINGS = {"provider_failure", "agent_lost", "agent_error", "room_error"}
+DISCLOSURE = (
+    "This is an AI interview. An automated interviewer (not a person) speaks with you in real time. Your speech is sent "
+    "to Deepgram for transcription and the interviewer's voice, and the transcript to an AI model (Claude Haiku 5.5 via "
+    "OpenRouter) to run the conversation. Audio and video are not recorded; only the transcript and timing are kept "
+    "for review. Your camera is shown to you only: video is not analysed and nothing is inferred from your face, "
+    "voice, accent or manner. A person at Aptura reviews the transcript and makes the decision. You can choose the "
+    "written timed format instead, or ask Support for an adjustment.")
+
+
+def get_daily() -> DailyClient:
+    """Factory so tests can replace the Daily client with a mock transport."""
+    return DailyClient()
+
+
+def availability() -> dict:
+    """Whether the live format can run here. Missing configuration only makes it unavailable; it never stops startup."""
+    s = get_settings()
+    if not s.live_interview_enabled:
+        return {"available": False, "transport": None, "reason": "Live AI interviews are turned off in this environment."}
+    if s.live_interview_transport == "fixture":
+        return {"available": True, "transport": "fixture", "reason": None}
+    missing = [n for n, v in (("DAILY_API_KEY", s.daily_api_key), ("DEEPGRAM_API_KEY", s.deepgram_api_key)) if not v]
+    if s.resolved_llm_provider != "openrouter" or not s.openrouter_api_key:
+        missing.append("an OpenRouter LLM (LLM_PROVIDER=openrouter and OPENROUTER_API_KEY)")
+    if missing:
+        return {"available": False, "transport": "daily", "reason": "Live AI interviews are not configured here."}
+    return {"available": True, "transport": "daily", "reason": None}
+
+
+def version_of(db: Session, s: InterviewSession) -> InterviewVersion | None:
+    return db.get(InterviewVersion, s.version_id) if s.version_id else None
+
+
+def is_live_format(db: Session, s: InterviewSession) -> bool:
+    v = version_of(db, s)
+    return bool(v and v.format == "live")
+
+
+def plan_for(db: Session, s: InterviewSession) -> dict:
+    """The candidate-safe interview plan the agent receives: no rubric, reviewer guidance or answer keys."""
+    v = version_of(db, s)
+    minutes = (s.timing or {}).get("duration_minutes") or (v.duration_minutes if v else 20)
+    main = [q for q in s.questions if q.get("source") != "adaptive"]
+    return {
+        "title": v.definition.name if v else "Interview",
+        "instructions": s.instructions or "",
+        "questions": [{"id": q["id"], "prompt": q["prompt"], "competency": q.get("competency")} for q in main],
+        "competencies": list(v.competencies or v.definition.competencies or []) if v else [],
+        "duration_seconds": int(minutes * 60),
+        "max_questions": (v.max_questions if v and v.max_questions else len(main)),
+        "max_followups": v.max_followups if v and v.adaptive else 0,
+        "adaptive": bool(v and v.adaptive),
+        "interviewer_instructions": v.interviewer_instructions if v else "",
+        "example_questions": list(v.example_questions or []) if v else [],
+    }
+
+
+def _mine(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> InterviewSession:
+    s = get_locked(db, InterviewSession, session_id)
+    if s is None or s.expert_id != expert.id:
+        raise not_found("Interview")  # never reveals another account's interview
+    return s
+
+
+def _room(db: Session, s: InterviewSession, lock: bool = False) -> LiveInterviewRoom | None:
+    q = select(LiveInterviewRoom).where(LiveInterviewRoom.session_id == s.id)
+    if lock:
+        q = q.with_for_update()
+    return db.scalar(q)
+
+
+def _expiry(s: InterviewSession) -> datetime:
+    return s.deadline_at + timedelta(seconds=ROOM_GRACE_SECONDS)
+
+
+def choose_written(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> InterviewSession:
+    """The accessible alternative: answer the same interview in the written timed format. Only before a live call has
+    started; afterwards a change needs an audited ops void or adjustment."""
+    s = _mine(db, expert, session_id)
+    if not is_live_format(db, s):
+        raise conflict("not_live", "This interview is already in the written format")
+    if s.mode == "live" or _room(db, s) is not None:
+        raise conflict("live_started", "The live interview has started; ask Support if you need another format")
+    if s.status not in ("invited", "in_progress"):
+        raise conflict("interview_closed", "This interview has already been submitted")
+    s.mode = "written"
+    audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
+                 action="interview_format_chosen", meta={"mode": "written"})
+    return s
+
+
+def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, consent: bool) -> dict:
+    """Start (or rejoin) the live interview: one private room per session, a fresh short-lived room-scoped token for
+    this candidate only. Rejoining never moves the deadline."""
+    from app.modules.interviews import service
+
+    avail = availability()
+    if not avail["available"]:
+        raise DomainError("live_unavailable", avail["reason"] or "Live interviews are unavailable", 409)
+    s = _mine(db, expert, session_id)
+    if not is_live_format(db, s):
+        raise conflict("not_live", "This interview uses the written format")
+    if s.mode == "written":
+        raise conflict("written_chosen", "You chose the written format for this interview")
+    if not consent:
+        raise DomainError("consent_required", "Confirm that you have read the AI and audio-processing notice", 422)
+    if service.finalise_if_expired(db, s):
+        db.commit()
+        raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
+    room = _room(db, s, lock=True)
+    if room is not None and room.status == "ended":
+        raise conflict("live_ended", "This live interview has ended. Your answers were sent for review.")
+    first = s.mode != "live"
+    s.mode = "live"
+    db.flush()  # service.start re-reads the row under its lock
+    if s.status == "invited":
+        service.start(db, expert, s.id)  # sets started_at and the server deadline, audited; attempt rules unchanged
+    else:
+        service._open(s)
+    if s.deadline_at is None:
+        raise DomainError("live_needs_duration", "This live interview has no duration configured", 409)
+    exp = _expiry(s)
+    if room is None:
+        name = f"iv-{secrets.token_hex(10)}"
+        candidate_id = str(uuid.uuid4())
+        if avail["transport"] == "fixture":
+            url = f"fixture://live/{name}"
+        else:
+            try:
+                url = get_daily().create_room(name, int(exp.timestamp())).url
+            except DailyError:
+                raise DomainError("live_room_failed", "The interview room could not be created. Please try again; "
+                                  "this does not use an attempt.", 503) from None
+        room = LiveInterviewRoom(session_id=s.id, room_name=name, room_url=url, transport=avail["transport"],
+                                 candidate_user_id=candidate_id, expires_at=exp, status="requested", events=[], telemetry={})
+        db.add(room)
+        db.flush()
+    room.joins += 1
+    if avail["transport"] == "fixture":
+        token = "fixture"
+    else:
+        try:
+            token = get_daily().create_token(room.room_name, user_id=room.candidate_user_id, user_name=expert.full_name[:60],
+                                             expires_at=int(exp.timestamp()), eject_at_expiry=False)
+        except DailyError:
+            raise DomainError("live_token_failed", "Could not connect you to the interview room. Please try again.", 503) from None
+    audit.record(db, actor_id=user.id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
+                 action="live_interview_joined" if first else "live_interview_rejoined",
+                 meta={"room": room.room_name, "join": room.joins, "deadline_at": s.deadline_at.isoformat()})
+    return {"room_url": room.room_url, "token": token, "transport": room.transport,
+            "deadline_at": s.deadline_at.isoformat(), "server_now": clock.now().isoformat()}
+
+
+def request_end(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> dict:
+    """The candidate ends the interview early (after a confirmation in the UI). The call is closed and what was said
+    is finalised for review."""
+    s = _mine(db, expert, session_id)
+    room = _room(db, s, lock=True)
+    if room is None or room.status == "ended":
+        return state(db, expert, session_id, locked=s)
+    room.end_requested = "candidate_ended"
+    _close_room(room)
+    finalise(db, s, "candidate_ended", room=room)
+    audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
+                 action="live_interview_ended_by_candidate")
+    return state(db, expert, session_id, locked=s)
+
+
+def _close_room(room: LiveInterviewRoom) -> None:
+    if room.transport == "daily":
+        try:
+            get_daily().delete_room(room.room_name)  # disconnects everyone; the agent sees the call end
+        except DailyError:
+            pass  # the room expires at the deadline anyway; the sweeper retries
+    room.status = "ended"
+    room.ended_at = room.ended_at or clock.now()
+
+
+def state(db: Session, expert: ExpertProfile, session_id: uuid.UUID, locked: InterviewSession | None = None) -> dict:
+    """What the interview page polls: availability, the authoritative deadline and the saved transcript."""
+    s = locked or _mine(db, expert, session_id)
+    room = _room(db, s)
+    if room is not None and room.transport == "fixture" and room.status != "ended":
+        _fixture_advance(db, s, room)
+    return {
+        "format": "live" if is_live_format(db, s) else "async", "mode": s.mode, "status": s.status,
+        "availability": availability(), "disclosure": DISCLOSURE,
+        "deadline_at": s.deadline_at.isoformat() if s.deadline_at else None, "server_now": clock.now().isoformat(),
+        "room": None if room is None else {"status": room.status, "end_reason": room.end_reason, "transport": room.transport},
+        "transcript": [_segment_out(x) for x in transcript(db, s.id)],
+    }
+
+
+def _segment_out(x: InterviewTranscriptSegment) -> dict:
+    return {"seq": x.seq, "speaker": x.speaker, "kind": x.kind, "question_id": x.question_id, "text": x.text,
+            "uncertain": x.uncertain, "interrupted": x.interrupted,
+            "at": (x.ended_at or x.started_at).isoformat() if (x.ended_at or x.started_at) else None}
+
+
+def transcript(db: Session, session_id: uuid.UUID) -> list[InterviewTranscriptSegment]:
+    return list(db.scalars(select(InterviewTranscriptSegment).where(InterviewTranscriptSegment.session_id == session_id)
+                           .order_by(InterviewTranscriptSegment.seq)))
+
+
+def save_segment(db: Session, session_id: uuid.UUID, seg: dict) -> None:
+    """Insert or update one transcript segment (a growing answer keeps its seq). Text is bounded."""
+    row = db.scalar(select(InterviewTranscriptSegment).where(InterviewTranscriptSegment.session_id == session_id,
+                                                             InterviewTranscriptSegment.seq == int(seg["seq"])))
+    if row is None:
+        row = InterviewTranscriptSegment(session_id=session_id, seq=int(seg["seq"]))
+        db.add(row)
+    row.speaker = str(seg.get("speaker", "interviewer"))[:16]
+    row.kind = str(seg.get("kind", "other"))[:16]
+    row.question_id = (str(seg["question_id"])[:64] if seg.get("question_id") else None)
+    row.text = str(seg.get("text", ""))[:8000]
+    row.started_at = _ts(seg.get("started_at"))
+    row.ended_at = _ts(seg.get("ended_at"))
+    c = seg.get("stt_confidence")
+    row.stt_confidence = float(c) if isinstance(c, (int, float)) else None
+    row.uncertain = bool(seg.get("uncertain"))
+    row.interrupted = bool(seg.get("interrupted"))
+
+
+def _ts(v) -> datetime | None:
+    if isinstance(v, (int, float)):
+        return datetime.fromtimestamp(v, tz=timezone.utc)
+    return v if isinstance(v, datetime) else None
+
+
+def build_answers(db: Session, s: InterviewSession) -> dict:
+    """Turn the speaker-attributed transcript into the session's answers, one entry per main question: the candidate's
+    words (answers and follow-up answers) plus the exchange itself for reviewers. Questions never reached stay empty."""
+    answers: dict = {}
+    for x in transcript(db, s.id):
+        if not x.question_id:
+            continue
+        a = answers.setdefault(x.question_id, {"text": "", "transcript_source": "live", "uncertain": False, "exchange": []})
+        a["exchange"].append({"speaker": x.speaker, "kind": x.kind, "text": x.text, "uncertain": x.uncertain})
+        if x.speaker == "candidate" and x.kind == "answer" and x.text.strip():
+            a["text"] = f"{a['text']}\n{x.text.strip()}".strip()
+            a["uncertain"] = a["uncertain"] or x.uncertain
+    return {k: v for k, v in answers.items() if v["text"] or v["exchange"]}
+
+
+def finalise(db: Session, s: InterviewSession, reason: str, room: LiveInterviewRoom | None = None,
+             telemetry: dict | None = None) -> None:
+    """Hand a live session back for review. Idempotent: called by the agent when a call ends, by the candidate ending
+    early, by the sweeper and by the deadline check; whichever comes later only refreshes the answers. A technical
+    ending is flagged for ops (who can void it so it does not count) and is never a failed result."""
+    room = room or _room(db, s, lock=True)
+    if room is not None:
+        if room.status != "ended":
+            room.status, room.ended_at = "ended", clock.now()
+        room.end_reason = room.end_reason or reason
+        if telemetry:
+            room.telemetry = telemetry
+    if s.status in ("in_progress", "submitted") and s.mode == "live":
+        s.answers = {**{k: v for k, v in (s.answers or {}).items() if v.get("transcript_source") != "live"}, **build_answers(db, s)}
+    if s.status != "in_progress":
+        return
+    now = clock.now()
+    s.status = "submitted"
+    s.submitted_at = min(now, s.deadline_at) if s.deadline_at else now
+    main = [q["id"] for q in s.questions if q.get("source") != "adaptive"]
+    unanswered = [q for q in main if not (s.answers.get(q) or {}).get("text")]
+    technical = reason in TECHNICAL_ENDINGS
+    s.timing = {**(s.timing or {}), "finalised_by": "live", "end_reason": reason, "unanswered": unanswered,
+                "finalised_at": now.isoformat(), **({"technical_failure": True} if technical else {})}
+    audit.record(db, actor_id=None, entity_type="interview", entity_id=s.id, expert_id=s.expert_id,
+                 action="live_interview_finalised", meta={"reason": reason, "unanswered": unanswered, "technical": technical})
+    e = db.get(ExpertProfile, s.expert_id)
+    title = (f"Live interview ended by a technical problem: {e.full_name} (review or void; never counted as a fail)"
+             if technical else f"Live interview submitted: {e.full_name}")
+    notify_ops(db, "interview_submitted", title, "", f"/ops/interviews/{s.id}")
+
+
+def on_adjusted(db: Session, s: InterviewSession) -> None:
+    """After an audited extension, the live room's expiry follows the new deadline (the agent re-reads it too)."""
+    room = _room(db, s, lock=True)
+    if room is None or room.status == "ended" or s.deadline_at is None:
+        return
+    room.expires_at = _expiry(s)
+    if room.transport == "daily":
+        try:
+            get_daily().set_room_expiry(room.room_name, int(room.expires_at.timestamp()))
+        except DailyError:
+            room.events = [*room.events[-49:], {"kind": "expiry_update_failed", "at": clock.now().isoformat()}]
+
+
+def on_voided(db: Session, s: InterviewSession) -> None:
+    room = _room(db, s, lock=True)
+    if room is not None and room.status != "ended":
+        room.end_requested = "voided"
+        room.end_reason = "voided"
+        _close_room(room)
+
+
+def sweep(db: Session) -> int:
+    """Close rooms nobody is running any more: past the deadline, or whose agent stopped renewing its lease. Run by
+    the live agent service and safe to run anywhere (row locks, idempotent)."""
+    now = clock.now()
+    rows = db.scalars(select(LiveInterviewRoom).where(LiveInterviewRoom.status != "ended")
+                      .with_for_update(skip_locked=True)).all()
+    closed = 0
+    for room in rows:
+        s = db.get(InterviewSession, room.session_id)
+        lost = room.status in ("claimed", "active") and room.lease_until is not None and \
+            room.lease_until < now - timedelta(seconds=LEASE_SECONDS)
+        expired = room.expires_at < now
+        unclaimed_too_long = room.status == "requested" and s is not None and s.deadline_at is not None and \
+            s.deadline_at < now
+        if room.transport == "fixture" and not (expired or lost):
+            continue
+        if lost or expired or unclaimed_too_long:
+            reason = "agent_lost" if lost else ("deadline" if room.status != "requested" else "agent_error")
+            _close_room(room)
+            if s is not None:
+                finalise(db, s, reason, room=room)
+            closed += 1
+    return closed
+
+
+# --- Fixture transport ---------------------------------------------------------------------------------------------
+# No media and no providers: a scripted, labelled conversation revealed as time passes, so the UI, persistence,
+# finalisation, evaluation and the human decision can be exercised in tests and hosted verification.
+
+FIXTURE_STEP_SECONDS = 4
+
+
+def _fixture_script(db: Session, s: InterviewSession) -> list[dict]:
+    plan = plan_for(db, s)
+    qs = plan["questions"][: plan["max_questions"]]
+    out = [{"speaker": "interviewer", "kind": "intro", "question_id": qs[0]["id"] if qs else None,
+            "text": f"[Fixture] Hello, I'm Aptura's AI interviewer, not a person. {qs[0]['prompt'] if qs else ''}"}]
+    for i, q in enumerate(qs):
+        if i:
+            out.append({"speaker": "interviewer", "kind": "question", "question_id": q["id"], "text": f"[Fixture] {q['prompt']}"})
+        out.append({"speaker": "candidate", "kind": "answer", "question_id": q["id"],
+                    "text": f"[Fixture transcript] Synthetic spoken answer to question {i + 1}, describing the approach step by step."})
+    out.append({"speaker": "interviewer", "kind": "close", "question_id": None,
+                "text": "[Fixture] Thank you, that's the end of the interview. A person will review your answers."})
+    return out
+
+
+def _fixture_advance(db: Session, s: InterviewSession, room: LiveInterviewRoom) -> None:
+    if s.started_at is None:
+        return
+    script = _fixture_script(db, s)
+    elapsed = (clock.now() - s.started_at).total_seconds()
+    shown = min(len(script), int(elapsed // FIXTURE_STEP_SECONDS) + 1)
+    have = {x.seq for x in transcript(db, s.id)}
+    for i, seg in enumerate(script[:shown], start=1):
+        if i not in have:
+            save_segment(db, s.id, {**seg, "seq": i, "ended_at": clock.now()})
+    room.status = "active"
+    db.flush()
+    if shown == len(script):
+        finalise(db, s, "completed", room=room,
+                 telemetry={"transport": "fixture", "stt": None, "tts": None, "llm": None, "note": "scripted fixture"})
+    elif s.deadline_at and clock.now() > s.deadline_at:
+        finalise(db, s, "deadline", room=room, telemetry={"transport": "fixture"})

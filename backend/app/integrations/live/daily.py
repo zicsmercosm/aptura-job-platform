@@ -84,15 +84,22 @@ class DailyClient:
             raise DailyError("Daily create room returned an unexpected response")
         return DailyRoom(name=name, url=url, expires_at=int(expires_at))
 
+    def set_room_expiry(self, name: str, expires_at: int) -> None:
+        """Move the room's expiry (and so its ejection) after an audited deadline extension."""
+        if not _ROOM_NAME.match(name):
+            raise DailyError("Invalid room name")
+        self._call("update room", "POST", f"/rooms/{name}", {"properties": {"exp": int(expires_at), "eject_at_room_exp": True}})
+
     def create_token(self, room_name: str, *, user_id: str, user_name: str, expires_at: int,
-                     not_before: int | None = None) -> str:
-        """A meeting token for exactly one room, never an owner, without admin permissions, ejected at expiry."""
+                     not_before: int | None = None, eject_at_expiry: bool = True) -> str:
+        """A meeting token for exactly one room, never an owner, without admin permissions. With eject_at_expiry the
+        holder is removed at `expires_at`; otherwise `expires_at` only ends joining and the room's expiry ejects."""
         if not _ROOM_NAME.match(room_name):
             raise DailyError("Invalid room name")
         props = {
             "room_name": room_name,
             "exp": int(expires_at),
-            "eject_at_token_exp": True,
+            "eject_at_token_exp": eject_at_expiry,
             "is_owner": False,
             "user_id": user_id[:36],
             "user_name": user_name[:60],
