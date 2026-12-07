@@ -1,0 +1,137 @@
+"""Database side of the live interview agent (no Pipecat imports, so it is unit-tested with the backend): room
+claims with leases, lease renewal with deadline/stop sync, the sweeper, and the recorder that writes the transcript and
+finalises the session through the API module."""
+from __future__ import annotations
+
+import asyncio
+import os
+import socket
+import uuid
+from datetime import timedelta
+
+from sqlalchemy import select
+
+from app.core import clock
+from app.core.db import SessionLocal
+from app.modules.ai_usage import service as ai_usage
+from app.modules.interviews import live
+from app.modules.interviews.models import InterviewSession, LiveAgentHeartbeat, LiveInterviewRoom
+from live_agent.plan import PROMPT_VERSION, InterviewPlan, PlannedQuestion
+
+AGENT_ID = f"{socket.gethostname()[:40]}-{os.getpid()}"
+
+
+def plan_from(d: dict) -> InterviewPlan:
+    return InterviewPlan(
+        title=d["title"], instructions=d["instructions"],
+        questions=tuple(PlannedQuestion(q["id"], q["prompt"], q.get("competency")) for q in d["questions"]),
+        competencies=tuple(d["competencies"]), duration_seconds=d["duration_seconds"], max_questions=d["max_questions"],
+        max_followups=d["max_followups"], adaptive=d["adaptive"], interviewer_instructions=d["interviewer_instructions"],
+        example_questions=tuple(d["example_questions"]))
+
+
+class DbRecorder:
+    """Writes the call's transcript and events to Postgres from a worker thread (the event loop never blocks)."""
+
+    def __init__(self, room_id: uuid.UUID, session_id: uuid.UUID, model: str):
+        self.room_id, self.session_id, self.model = room_id, session_id, model
+
+    async def segment(self, seg: dict) -> None:
+        await asyncio.to_thread(self._segment, seg)
+
+    def _segment(self, seg: dict) -> None:
+        with SessionLocal() as db:
+            s = db.get(InterviewSession, self.session_id)
+            # After the deadline only the interviewer's closing lines are kept; no new candidate answers.
+            if seg.get("speaker") == "candidate" and s.deadline_at and clock.now() > s.deadline_at:
+                return
+            live.save_segment(db, self.session_id, seg)
+            db.commit()
+
+    async def event(self, kind: str, data: dict) -> None:
+        await asyncio.to_thread(self._event, kind, data)
+
+    def _event(self, kind: str, data: dict) -> None:
+        with SessionLocal() as db:
+            room = db.get(LiveInterviewRoom, self.room_id, with_for_update=True)
+            room.events = [*room.events[-49:], {"kind": kind, "at": clock.now().isoformat(),
+                                                **{k: v for k, v in data.items() if isinstance(v, (str, int, float, bool))}}]
+            if kind == "candidate_joined" and room.status == "claimed":
+                room.status = "active"
+            db.commit()
+
+    async def finish(self, reason: str, summary: dict) -> None:
+        await asyncio.to_thread(self._finish, reason, summary)
+
+    def _finish(self, reason: str, summary: dict) -> None:
+        with SessionLocal() as db:
+            s = db.get(InterviewSession, self.session_id, with_for_update=True)
+            room = db.get(LiveInterviewRoom, self.room_id, with_for_update=True)
+            reason = room.end_requested or reason
+            if reason == "candidate_never_joined":
+                reason = "abandoned"
+            live._close_room(room)
+            live.finalise(db, s, reason, room=room, telemetry=summary)
+            db.commit()
+        tokens = summary.get("llm_tokens") or {}
+        if tokens.get("calls"):
+            ai_usage.record(None, "live_interview", PROMPT_VERSION, self.model,
+                            {"provider": "openrouter", "prompt_tokens": tokens.get("prompt"),
+                             "completion_tokens": tokens.get("completion"), "total_tokens": tokens.get("total")},
+                            subject_type="interview", subject_id=self.session_id)
+
+
+def claim(n: int) -> list[uuid.UUID]:
+    if n <= 0:
+        return []
+    with SessionLocal() as db:
+        rows = db.scalars(select(LiveInterviewRoom).where(LiveInterviewRoom.status == "requested",
+                                                          LiveInterviewRoom.transport == "daily")
+                          .order_by(LiveInterviewRoom.created_at).limit(n).with_for_update(skip_locked=True)).all()
+        for r in rows:
+            r.status, r.agent_id, r.lease_until = "claimed", AGENT_ID, clock.now() + timedelta(seconds=live.LEASE_SECONDS)
+        db.commit()
+        return [r.id for r in rows]
+
+
+def renew(room_ids: list[uuid.UUID]) -> dict[uuid.UUID, tuple[float | None, str | None]]:
+    """Renew leases; return each room's current deadline (unix) and any outside stop reason."""
+    out = {}
+    with SessionLocal() as db:
+        for rid in room_ids:
+            room = db.get(LiveInterviewRoom, rid, with_for_update=True)
+            if room is None:
+                continue
+            s = db.get(InterviewSession, room.session_id)
+            if room.status != "ended":
+                room.lease_until = clock.now() + timedelta(seconds=live.LEASE_SECONDS)
+            stop = room.end_requested or ("ended" if room.status == "ended" else None) or \
+                (s.status if s.status not in ("in_progress",) else None)
+            out[rid] = (s.deadline_at.timestamp() if s.deadline_at else None, stop)
+        db.commit()
+    return out
+
+
+def sweep() -> None:
+    with SessionLocal() as db:
+        live.sweep(db)
+        db.commit()
+
+
+def heartbeat(capacity: int, running: int) -> None:
+    """Report this agent as available (only called while its configuration is complete)."""
+    with SessionLocal() as db:
+        row = db.get(LiveAgentHeartbeat, AGENT_ID, with_for_update=True)
+        if row is None:
+            row = LiveAgentHeartbeat(agent_id=AGENT_ID, capacity=capacity, running=running, seen_at=clock.now())
+            db.add(row)
+        row.seen_at, row.capacity, row.running = clock.now(), capacity, running
+        db.commit()
+
+
+def retire() -> None:
+    with SessionLocal() as db:
+        row = db.get(LiveAgentHeartbeat, AGENT_ID)
+        if row is not None:
+            db.delete(row)
+            db.commit()

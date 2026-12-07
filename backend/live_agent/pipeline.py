@@ -73,6 +73,9 @@ class CallConfig:
     reasoning_effort: str | None = None
     reconnect_grace_seconds: int = 90
     join_grace_seconds: int = 300
+    ready_timeout_seconds: float = 4.0
+    stop: asyncio.Event | None = None  # set by the agent service to end the call from outside
+    stop_reason: str | None = None
 
 
 def _confidence(result: Any) -> float | None:
@@ -395,6 +398,12 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
     timers: list[asyncio.Task] = []
     reconnect_timer: asyncio.Task | None = None
 
+    client_ready = asyncio.Event()
+
+    async def _client_ready(_rtvi):
+        client_ready.set()
+    worker.rtvi.add_event_handler("on_client_ready", _client_ready)
+
     @latency.event_handler("on_latency_measured")
     async def _on_latency(_obs, value: float):
         telemetry.latencies.append(round(float(value), 3))
@@ -406,6 +415,12 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         directing.accepting = False
         await recorder.event("ending", {"reason": reason})
         await worker.queue_frame(EndFrame())
+        timers.append(asyncio.create_task(cancel_if_stuck()))
+
+    async def cancel_if_stuck():
+        await asyncio.sleep(15)  # a graceful end normally takes a second or two
+        if not worker.has_finished():
+            await runner.cancel()
 
     system_texts: set[str] = set()
 
@@ -416,14 +431,21 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         await worker.queue_frames([TTSSpeakFrame(text)])
 
     async def deadline_watch():
-        warn_at = cfg.deadline - 60
-        if time.time() < warn_at:
-            await asyncio.sleep(warn_at - time.time())
-            if not state["reason"] and not director.closing:
-                await worker.queue_frames([RTVIServerMessageFrame(data={"type": "time_warning", "seconds_left": 60})])
-                await speak_system(warning_text(60), "warning")
-                await recorder.event("time_warning", {"seconds_left": 60})
-        await asyncio.sleep(max(0.0, cfg.deadline - time.time()))
+        """Re-reads cfg.deadline every half second, so an audited extension (synced by the agent service) applies."""
+        warned = False
+        while not state["reason"]:
+            left = cfg.deadline - time.time()
+            director.deadline = cfg.deadline
+            if warned and left > 90:
+                warned = False  # extended after the warning: warn again near the new deadline
+            if not warned and 0 < left <= 60 and not director.closing:
+                warned = True
+                await worker.queue_frames([RTVIServerMessageFrame(data={"type": "time_warning", "seconds_left": int(left)})])
+                await speak_system(warning_text(int(left)), "warning")
+                await recorder.event("time_warning", {"seconds_left": int(left)})
+            if left <= 0:
+                break
+            await asyncio.sleep(0.5)
         if state["reason"]:
             return
         directing.accepting = False  # answers after the deadline are not accepted
@@ -432,8 +454,22 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         await worker.queue_frames([RTVIServerMessageFrame(data={"type": "deadline_reached"})])
         if not director.closed:
             await speak_system(TIMEOUT_TEXT, "timeout")
-        await asyncio.sleep(9)  # let the closing line play; Daily ejects shortly after anyway
+        await asyncio.sleep(9)  # let the closing line play; the room expires shortly after anyway
         await end("deadline")
+
+    async def stop_watch():
+        """An outside stop (candidate ended, ops void, shutdown) ends the call; a stuck pipeline is cancelled."""
+        if cfg.stop is None:
+            return
+        await cfg.stop.wait()
+        await end(cfg.stop_reason or "stopped")
+
+    async def hard_stop():
+        """Bounded session: never run past the deadline plus a minute, whatever happens inside the pipeline."""
+        while time.time() < cfg.deadline + 60:
+            await asyncio.sleep(1)
+        state["reason"] = state["reason"] or "hard_stop"
+        await runner.cancel()
 
     async def join_watch():
         await asyncio.sleep(cfg.join_grace_seconds)
@@ -462,10 +498,22 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
             reconnect_timer = None
         await recorder.event("candidate_joined", {"reconnect": not first})
         if first:
-            directing.pending = director.opening()
             timers.append(asyncio.create_task(deadline_watch()))
-        else:
-            directing.pending = director.resume()
+        timers.append(asyncio.create_task(speak_when_ready(first)))
+
+    async def speak_when_ready(first: bool):
+        """Don't start talking before the candidate's page can play our audio: wait for the client's RTVI
+        'client-ready' (our interview page sends it once audio is playing), or a few seconds (other clients),
+        then a short pause."""
+        client_ready.clear()
+        try:
+            await asyncio.wait_for(client_ready.wait(), timeout=cfg.ready_timeout_seconds)
+        except asyncio.TimeoutError:
+            pass
+        await asyncio.sleep(1.0)
+        if state["reason"] or not state["present"]:
+            return
+        directing.pending = director.opening() if first else director.resume()
         await worker.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_participant_left")
@@ -499,15 +547,18 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
 
     @transport.event_handler("on_left")
     async def _bot_left(_t):
-        if not state["reason"]:
-            state["reason"] = "room_closed"
+        await end("room_closed")
 
-    timers.append(asyncio.create_task(join_watch()))
+    timers.extend([asyncio.create_task(join_watch()), asyncio.create_task(stop_watch()), asyncio.create_task(hard_stop())])
     try:
         await runner.run()
     finally:
         for t in timers + ([reconnect_timer] if reconnect_timer else []):
             t.cancel()
+        if not state["reason"] and any(e.get("fatal") for e in telemetry.errors):
+            state["reason"] = "provider_failure"
+        if state["reason"] in (None, "pipeline_ended") and telemetry.errors:
+            state["reason"] = "provider_failure"
         reason = state["reason"] or "pipeline_ended"
         summary = {
             "duration_seconds": round(time.time() - state["started"], 1),

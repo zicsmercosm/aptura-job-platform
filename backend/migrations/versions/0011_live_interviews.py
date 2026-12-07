@@ -46,6 +46,13 @@ def upgrade() -> None:
         sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
     )
     op.create_table(
+        "live_agent_heartbeats",
+        sa.Column("agent_id", sa.String(80), primary_key=True),
+        sa.Column("seen_at", sa.DateTime(timezone=True), nullable=False),
+        sa.Column("capacity", sa.Integer(), nullable=False),
+        sa.Column("running", sa.Integer(), nullable=False, server_default="0"),
+    )
+    op.create_table(
         "interview_transcript_segments",
         sa.Column("id", UUID, primary_key=True),
         sa.Column("session_id", UUID, sa.ForeignKey("interview_sessions.id", ondelete="CASCADE"), nullable=False, index=True),
@@ -65,6 +72,7 @@ def upgrade() -> None:
 
 def downgrade() -> None:
     op.drop_table("interview_transcript_segments")
+    op.drop_table("live_agent_heartbeats")
     op.drop_table("live_interview_rooms")
     op.drop_column("interview_sessions", "mode")
     op.drop_column("interview_versions", "interviewer_instructions")

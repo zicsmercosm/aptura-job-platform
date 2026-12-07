@@ -159,6 +159,16 @@ class LiveInterviewRoom(IdMixin, TimestampMixin, Base):
     events: Mapped[list] = mapped_column(JSONB, default=list)  # bounded list of {kind, at, ...}
 
 
+class LiveAgentHeartbeat(Base):
+    """Each live agent process reports here every few seconds, only while its own configuration (Daily, Deepgram,
+    OpenRouter) is complete. The API offers the live format only when an agent with a free slot was seen recently."""
+    __tablename__ = "live_agent_heartbeats"
+    agent_id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    capacity: Mapped[int] = mapped_column(Integer)
+    running: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class InterviewTranscriptSegment(IdMixin, Base):
     """A finished piece of a live interview, saved as soon as it exists. `seq` is stable: a growing answer (the candidate
     paused and went on) updates its row."""

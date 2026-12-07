@@ -215,8 +215,8 @@ class LiveJoinIn(BaseModel):
 
 
 @router.get("/interviews/live/availability")
-def live_availability(_: User = Depends(current_user)):
-    return {**live.availability(), "disclosure": live.DISCLOSURE}
+def live_availability(_: User = Depends(current_user), db: Session = Depends(get_db)):
+    return {**live.availability(db), "disclosure": live.DISCLOSURE}
 
 
 @router.get("/me/interviews/{session_id}/live")

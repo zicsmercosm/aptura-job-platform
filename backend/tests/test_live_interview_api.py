@@ -10,7 +10,7 @@ from app.core.config import get_settings
 from app.core.db import SessionLocal
 from app.integrations.live.daily import DailyRoom
 from app.modules.interviews import live
-from app.modules.interviews.models import InterviewSession, LiveInterviewRoom
+from app.modules.interviews.models import InterviewSession, LiveAgentHeartbeat, LiveInterviewRoom
 from tests.test_interview_library import API, interview_body, publish_interview
 from tests.test_workforce import ready_expert
 
@@ -49,6 +49,10 @@ def configure(monkeypatch, **overrides):
                                           "openrouter_api_key": "x", "daily_api_key": "x", "deepgram_api_key": "x",
                                           **overrides})
     monkeypatch.setattr(live, "get_settings", lambda: s)
+    if s.live_interview_transport == "daily" and s.daily_api_key:
+        with SessionLocal() as db:  # an agent with free slots reported in
+            db.merge(LiveAgentHeartbeat(agent_id="test-agent", seen_at=clock.now(), capacity=4, running=0))
+            db.commit()
 
 
 def live_version(ops, **kw):
@@ -71,8 +75,30 @@ def test_live_format_is_off_by_default_and_missing_keys_only_disable_it(ops, mon
     assert state["availability"]["available"] is False and "AI interview" in state["disclosure"]
     r = e.post(f"{API}/me/interviews/{s['id']}/live/join", json={"consent": True})
     assert r.status_code == 409 and r.json()["error"]["code"] == "live_unavailable"
-    configure(monkeypatch, deepgram_api_key=None)
-    assert live.availability() == {"available": False, "transport": "daily", "reason": "Live AI interviews are not configured here."}
+    configure(monkeypatch, daily_api_key=None)
+    assert live.availability()["available"] is False
+
+
+def test_live_format_needs_an_agent_with_a_free_slot(ops, monkeypatch, daily):
+    configure(monkeypatch)
+    with SessionLocal() as db:
+        hb = db.get(LiveAgentHeartbeat, "test-agent")
+        hb.capacity = 1
+        db.commit()
+    v = live_version(ops)
+    a, _ = ready_expert(ops, "slot1@test.dev", "Slot One")
+    b, _ = ready_expert(ops, "slot2@test.dev", "Slot Two")
+    sa = a.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    sb = b.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    a.ok("POST", f"{API}/me/interviews/{sa['id']}/live/join", json={"consent": True})
+    r = b.post(f"{API}/me/interviews/{sb['id']}/live/join", json={"consent": True})
+    assert r.status_code == 409 and "busy" in r.json()["error"]["message"]
+    a.ok("POST", f"{API}/me/interviews/{sa['id']}/live/join", json={"consent": True})  # rejoin never waits for a slot
+    with SessionLocal() as db:
+        db.get(LiveAgentHeartbeat, "test-agent").seen_at = clock.now() - timedelta(minutes=5)
+        db.commit()
+    r = b.post(f"{API}/me/interviews/{sb['id']}/live/join", json={"consent": True})
+    assert r.status_code == 409 and "offline" in r.json()["error"]["message"]
 
 
 def test_live_needs_a_duration_and_the_written_alternative(ops):
@@ -255,3 +281,35 @@ def test_fixture_transport_runs_a_labelled_scripted_interview_without_providers(
         assert all(x["text"].startswith("[Fixture") for x in state["transcript"])
     finally:
         clock.set_now(None)
+
+
+def test_agent_claims_each_room_once_syncs_extensions_and_finalises(ops, monkeypatch, daily):
+    import asyncio
+
+    from live_agent import rooms
+
+    configure(monkeypatch)
+    v = live_version(ops)
+    e, _ = ready_expert(ops, "agent@test.dev", "Agent Room")
+    s = e.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/join", json={"consent": True})
+    first, second = rooms.claim(2), rooms.claim(2)
+    assert len(first) == 1 and second == []  # one room, one agent, even with two agents polling
+    before = rooms.renew(first)[first[0]][0]
+    ops.ok("POST", f"{API}/ops/interviews/{s['id']}/adjust", json={"extra_minutes": 5, "reason": "Approved adjustment"})
+    deadline, stop = rooms.renew(first)[first[0]]
+    assert deadline - before == 300 and stop is None
+    with SessionLocal() as db:
+        plan = rooms.plan_from(live.plan_for(db, db.get(InterviewSession, s["id"])))
+    assert [q.id for q in plan.questions] == ["q1", "q2"] and plan.max_questions == 2
+    assert "Hidden rubric" not in str(plan) and "Look for backoff" not in str(plan)
+    rec = rooms.DbRecorder(first[0], s["id"], "anthropic/claude-haiku-5.5")
+    asyncio.run(rec.event("candidate_joined", {"reconnect": False}))
+    asyncio.run(rec.segment({"seq": 1, "speaker": "candidate", "kind": "answer", "question_id": "q1", "text": "Backoff."}))
+    asyncio.run(rec.finish("completed", {"llm_tokens": {"prompt": 10, "completion": 5, "total": 15, "calls": 1}}))
+    got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+    assert got["status"] == "submitted" and got["answers"]["q1"]["text"] == "Backoff."
+    assert got["live"]["room"]["end_reason"] == "completed" and got["live"]["room"]["telemetry"]["llm_tokens"]["total"] == 15
+    usage = ops.ok("GET", f"{API}/ops/ai-usage") if ops.get(f"{API}/ops/ai-usage").status_code == 200 else None
+    if usage is not None:
+        assert "live_interview" in str(usage)

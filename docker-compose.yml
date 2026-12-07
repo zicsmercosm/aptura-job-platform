@@ -39,6 +39,12 @@ x-backend-env: &backend-env
   # Backend only: the web container never receives this.
   OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
   OPENROUTER_ALLOW_FALLBACKS: ${OPENROUTER_ALLOW_FALLBACKS:-false}
+  # Live AI interviews (experimental, off by default). The api gets only the Daily key (rooms and room-scoped tokens);
+  # speech and model keys go to the live-agent service. The browser never receives any of them.
+  LIVE_INTERVIEW_ENABLED: ${LIVE_INTERVIEW_ENABLED:-false}
+  LIVE_INTERVIEW_TRANSPORT: ${LIVE_INTERVIEW_TRANSPORT:-daily}
+  LIVE_INTERVIEW_MODEL: ${LIVE_INTERVIEW_MODEL:-}
+  DAILY_API_KEY: ${DAILY_API_KEY:-}
 
 services:
   db:
@@ -93,6 +99,21 @@ services:
     build: { context: ./apps/web, args: { API_URL: "http://api:8000" } }
     ports: ["127.0.0.1:3000:3000"]
     depends_on: { api: { condition: service_healthy } }
+
+  # Live AI interviews: Pipecat calls run here, never in the api or the queue worker.
+  # docker compose --profile live up -d live-agent   (needs LIVE_INTERVIEW_ENABLED=true and the keys in .env)
+  live-agent:
+    profiles: ["live"]
+    build: { context: ./backend, dockerfile: Dockerfile.live }
+    command: ["python", "-m", "live_agent.service"]
+    environment:
+      <<: *backend-env
+      DEEPGRAM_API_KEY: ${DEEPGRAM_API_KEY:-}
+      LIVE_INTERVIEW_STT_MODEL: ${LIVE_INTERVIEW_STT_MODEL:-nova-3-general}
+      LIVE_INTERVIEW_TTS_VOICE: ${LIVE_INTERVIEW_TTS_VOICE:-}
+      LIVE_INTERVIEW_MAX_CONCURRENT: ${LIVE_INTERVIEW_MAX_CONCURRENT:-2}
+    depends_on: { api: { condition: service_healthy } }
+    stop_grace_period: 40s
 
 volumes:
   pgdata:

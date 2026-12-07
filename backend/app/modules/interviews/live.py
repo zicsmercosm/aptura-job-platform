@@ -26,7 +26,7 @@ from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.interviews.models import (InterviewSession, InterviewTranscriptSegment, InterviewVersion,
-                                           LiveInterviewRoom)
+                                           LiveAgentHeartbeat, LiveInterviewRoom)
 from app.modules.notifications.service import notify_ops
 
 # The room (and the candidate's ability to stay in it) ends this long after the server deadline: enough for the
@@ -34,7 +34,7 @@ from app.modules.notifications.service import notify_ops
 ROOM_GRACE_SECONDS = 20
 # Agent leases: an agent renews every few seconds; a room whose lease lapsed this long is treated as abandoned.
 LEASE_SECONDS = 30
-TECHNICAL_ENDINGS = {"provider_failure", "agent_lost", "agent_error", "room_error"}
+TECHNICAL_ENDINGS = {"provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop"}
 DISCLOSURE = (
     "This is an AI interview. An automated interviewer (not a person) speaks with you in real time. Your speech is sent "
     "to Deepgram for transcription and the interviewer's voice, and the transcript to an AI model (Claude Haiku 5.5 via "
@@ -49,18 +49,42 @@ def get_daily() -> DailyClient:
     return DailyClient()
 
 
-def availability() -> dict:
-    """Whether the live format can run here. Missing configuration only makes it unavailable; it never stops startup."""
+AGENT_FRESH_SECONDS = 20
+
+
+def agent_config_complete() -> bool:
+    """What an agent process needs before it may report itself available (checked by the agent, not the API)."""
+    s = get_settings()
+    return bool(s.live_interview_enabled and s.daily_api_key and s.deepgram_api_key and s.openrouter_api_key
+                and s.resolved_llm_provider == "openrouter")
+
+
+def availability(db: Session | None = None) -> dict:
+    """Whether the live format can run here. Missing configuration only makes it unavailable; it never stops startup.
+    The API itself holds only the Daily key (rooms and tokens); speech and model keys live with the agent, which
+    reports a heartbeat only when its configuration is complete."""
     s = get_settings()
     if not s.live_interview_enabled:
         return {"available": False, "transport": None, "reason": "Live AI interviews are turned off in this environment."}
     if s.live_interview_transport == "fixture":
         return {"available": True, "transport": "fixture", "reason": None}
-    missing = [n for n, v in (("DAILY_API_KEY", s.daily_api_key), ("DEEPGRAM_API_KEY", s.deepgram_api_key)) if not v]
-    if s.resolved_llm_provider != "openrouter" or not s.openrouter_api_key:
-        missing.append("an OpenRouter LLM (LLM_PROVIDER=openrouter and OPENROUTER_API_KEY)")
-    if missing:
+    if not s.daily_api_key:
         return {"available": False, "transport": "daily", "reason": "Live AI interviews are not configured here."}
+    if db is not None:
+        from sqlalchemy import func
+
+        since = clock.now() - timedelta(seconds=AGENT_FRESH_SECONDS)
+        cap, running = db.execute(select(func.coalesce(func.sum(LiveAgentHeartbeat.capacity), 0),
+                                         func.coalesce(func.sum(LiveAgentHeartbeat.running), 0))
+                                  .where(LiveAgentHeartbeat.seen_at >= since)).one()
+        if not cap:
+            return {"available": False, "transport": "daily",
+                    "reason": "The live interviewer is offline right now. Try again later or use the written format."}
+        waiting = db.scalar(select(func.count()).select_from(LiveInterviewRoom)
+                            .where(LiveInterviewRoom.status == "requested", LiveInterviewRoom.transport == "daily")) or 0
+        if running + waiting >= cap:
+            return {"available": False, "transport": "daily", "busy": True,
+                    "reason": "All live interview slots are busy. Try again in a few minutes or use the written format."}
     return {"available": True, "transport": "daily", "reason": None}
 
 
@@ -131,10 +155,12 @@ def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, 
     this candidate only. Rejoining never moves the deadline."""
     from app.modules.interviews import service
 
-    avail = availability()
+    s = _mine(db, expert, session_id)
+    existing = _room(db, s)
+    # A rejoin to a room that already has its agent never waits for a free slot.
+    avail = availability(None if existing is not None and existing.status != "ended" else db)
     if not avail["available"]:
         raise DomainError("live_unavailable", avail["reason"] or "Live interviews are unavailable", 409)
-    s = _mine(db, expert, session_id)
     if not is_live_format(db, s):
         raise conflict("not_live", "This interview uses the written format")
     if s.mode == "written":
@@ -221,7 +247,7 @@ def state(db: Session, expert: ExpertProfile, session_id: uuid.UUID, locked: Int
         _fixture_advance(db, s, room)
     return {
         "format": "live" if is_live_format(db, s) else "async", "mode": s.mode, "status": s.status,
-        "availability": availability(), "disclosure": DISCLOSURE,
+        "availability": availability(db), "disclosure": DISCLOSURE,
         "deadline_at": s.deadline_at.isoformat() if s.deadline_at else None, "server_now": clock.now().isoformat(),
         "room": None if room is None else {"status": room.status, "end_reason": room.end_reason, "transport": room.transport},
         "transcript": [_segment_out(x) for x in transcript(db, s.id)],
