@@ -133,7 +133,7 @@ acceptance of the offer (the offer lists them; `project_declaration_missing` blo
 team members can confirm them ahead of time on the project's declarations page. A refused acceptance records none of
 them. Declarations of a policy that covers **interviews** are confirmed before the interview starts
 (`policy.interview_start_check`, recorded against the session; the start and live-join requests carry them, and the
-interview page lists them with checkboxes). Joining a project still asks only what onboarding covers. The project
+interview page lists them with checkboxes; rejoining an interview already in progress doesn't ask again). One interview can count for several projects, so the start and join requests accept up to `MAX_INTERVIEW_DECLARATIONS` (200) keys. The expert sees every declaration of the interview; ops see only those of projects in their view. Joining a project still asks only what onboarding covers. The project
 policy editor, the save endpoint and the dry run accept up to `MAX_PROJECT_DECLARATIONS` declarations. A free-form save keeps the current version's workflows (unless the request names others) and its
 template lineage.
 Ops see and change only their own projects' policies; the free-form policy endpoint now needs `compliance.manage`.

@@ -195,6 +195,8 @@ def validate_level(level: str, policy_id: str, version: str, rules: dict | None,
 # platform, project and form declarations together can reach (see proposals/schemas.py SubmitIn), so a composed policy
 # can always be confirmed in full; nothing required is ever dropped to fit.
 MAX_PROJECT_DECLARATIONS = 20
+# One interview can count for several projects, each with up to MAX_PROJECT_DECLARATIONS of its own.
+MAX_INTERVIEW_DECLARATIONS = 200
 
 
 def compose_templates(policy_id: str, version: str, templates: list) -> tuple[dict, list[dict], list[Finding]]:
@@ -268,6 +270,17 @@ def project_declarations(db: Session, project_id: uuid.UUID, workflows: tuple[st
     if any(applies(pp, w) for w in workflows):
         out += _extra(f"project:{project_id}", str(pp.version), pp.declarations)
     return out
+
+
+def declaration_in_view(d: Declaration, scope) -> bool:
+    """Whether an ops scope may see a project declaration (platform declarations are visible to everyone; scope None is
+    the expert's own view, which shows all of them)."""
+    if scope is None or not d.policy_id.startswith("project:"):
+        return True
+    try:
+        return scope.in_view(uuid.UUID(d.policy_id.split(":", 1)[1]))
+    except ValueError:
+        return False
 
 
 def interview_declarations(db: Session, project_ids) -> list[Declaration]:

@@ -212,6 +212,46 @@ def check_any(scope: Scope, projects: set[uuid.UUID | None], permission: str | N
     raise not_found(what)
 
 
+def _version_requirement_projects(db: Session, req_model, version_id, expert_id) -> set[uuid.UUID | None]:
+    """Projects of every requirement on this version for this expert, whatever its status (a decision can re-point a
+    satisfied, expired or failed step too, so deciding must cover all of them, not only the ones a reader sees)."""
+    from app.modules.applications.models import Application
+    from app.modules.jobs.models import Job
+    from app.modules.projects.models import ProjectMembership
+
+    if version_id is None:
+        return set()
+    rows = db.execute(
+        select(Job.project_id, ProjectMembership.project_id)
+        .select_from(req_model)
+        .outerjoin(Application, Application.id == req_model.application_id)
+        .outerjoin(Job, Job.id == Application.job_id)
+        .outerjoin(ProjectMembership, ProjectMembership.id == req_model.membership_id)
+        .where(req_model.version_id == version_id,
+               or_(Application.expert_id == expert_id, ProjectMembership.expert_id == expert_id))).all()
+    return {job_pid if mem_pid is None else mem_pid for job_pid, mem_pid in rows}
+
+
+def decision_projects_of_attempt(db: Session, attempt) -> set[uuid.UUID | None]:
+    """Projects a review of this attempt can change: everything the attempt counts for, plus every requirement on the
+    same version for this expert (review propagates to all of them). Reads keep using projects_of_attempt."""
+    from app.modules.assessments.models import AssessmentRequirement
+
+    # A requirement this attempt satisfied is on its version, so the version's requirements cover projects_of_attempt.
+    return _version_requirement_projects(db, AssessmentRequirement, attempt.version_id, attempt.expert_id) or {None}
+
+
+def decision_projects_of_session(db: Session, session) -> set[uuid.UUID | None]:
+    """Projects a decision, void or adjustment of this interview can change (see decision_projects_of_attempt)."""
+    from app.modules.interviews.models import InterviewRequirement
+
+    out = projects_of_session(db, session)
+    extra = _version_requirement_projects(db, InterviewRequirement, session.version_id, session.expert_id)
+    if extra and out == {None} and not (session.membership_id or session.application_id):
+        out = set()  # {None} was only the "no project" placeholder
+    return out | extra or {None}
+
+
 def check_decide(scope: Scope, projects: set[uuid.UUID | None], permission: str, what: str) -> None:
     """Deciding a shared result changes every project it counts for (requirements, readiness, application review). The
     decider must manage all of them: an admin, a holder of the platform permission, or ops assigned to every linked

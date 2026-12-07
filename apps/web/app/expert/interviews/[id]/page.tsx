@@ -351,7 +351,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
         <a className="text-primary hover:underline" href="/expert/support?category=assessment_adjustment">Need an adjustment?</a>
       </Card>
       {s.status === "invited" && <InterviewDeclarations items={s.declarations ?? []} ticked={ticked} onChange={setTicked} />}
-      {liveFlow && <LiveInterview id={id} declarations={ticked} declarationsReady={allTicked(s.declarations, ticked)} onWritten={() => void q.refetch()} />}
+      {liveFlow && <LiveInterview id={id} declarations={ticked} declarationsReady={s.status !== "invited" || allTicked(s.declarations, ticked)} onWritten={() => void q.refetch()} />}
       {liveDecided && <div className="space-y-4">{result}<LiveInterview id={id} decided onWritten={() => void q.refetch()} /></div>}
       {s.status === "voided" && <Callout tone="neutral" title="This attempt was cancelled by the ops team">{s.voided_reason} It doesn&apos;t count against you.</Callout>}
       {liveFlow || liveDecided ? null : s.status === "invited" ? (

@@ -150,7 +150,7 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None, scope
         missing = {d.key for d in cp.declared(db, "attempt", a.id, required)} if a.submitted_at else {d.key for d in required}
         # An attempt can count for several projects. Only the declarations of projects in the operator's view go to
         # the model (and can be cited); the others are reported as a count, never by text or project.
-        shown = [d for d in required if _declaration_in_view(d, scope)]
+        shown = [d for d in required if cp.declaration_in_view(d, scope)]
         hidden = len(required) - len(shown)
         return _signals(db, kind, sid, {"status": a.status, "declarations": [d.out() | {"made": d.key not in missing} for d in shown],
                                         "other_project_declarations": hidden})
@@ -164,15 +164,6 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None, scope
         required = required_declarations(db, a)
         missing = {d.key for d in cp.declared(db, "proposal", a.id, required)} if a.submitted_at else {d.key for d in required}
     return _signals(db, kind, sid, {"status": a.status, "declarations": [d.out() | {"made": d.key not in missing} for d in required]})
-
-
-def _declaration_in_view(d, scope) -> bool:
-    if scope is None or not d.policy_id.startswith("project:"):
-        return True
-    try:
-        return scope.in_view(uuid.UUID(d.policy_id.split(":", 1)[1]))
-    except ValueError:
-        return False
 
 
 def _signals(db: Session, kind: str, sid: uuid.UUID, base: dict) -> dict:

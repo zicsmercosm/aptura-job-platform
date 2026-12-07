@@ -517,17 +517,18 @@ def expert_view(db: Session, s: InterviewSession, *, reveal: bool = False) -> di
             "declarations": _interview_declarations(db, s)}
 
 
-def _interview_declarations(db: Session, s: InterviewSession) -> list[dict]:
-    """The project declarations this interview asks for, and whether each is made (shown before Start)."""
+def _interview_declarations(db: Session, s: InterviewSession, scope=None) -> list[dict]:
+    """The project declarations this interview asks for, and whether each is made (shown before Start). The expert sees
+    all of them; an ops scope sees only those of projects in its view."""
     from app.modules.access.resolve import projects_of_session
     from app.modules.compliance import policy as cp
 
     required = cp.interview_declarations(db, projects_of_session(db, s))
     missing = {d.key for d in cp.declared(db, "interview", s.id, required)}
-    return [d.out() | {"declared": d.key not in missing} for d in required]
+    return [d.out() | {"declared": d.key not in missing} for d in required if cp.declaration_in_view(d, scope)]
 
 
-def ops_view(db: Session, s: InterviewSession) -> dict:
+def ops_view(db: Session, s: InterviewSession, scope=None) -> dict:
     from sqlalchemy import select
 
     audio = db.scalars(select(InterviewAudio).where(InterviewAudio.session_id == s.id).order_by(InterviewAudio.created_at)).all()
@@ -537,7 +538,8 @@ def ops_view(db: Session, s: InterviewSession) -> dict:
             "decision_scores": s.decision_scores, "timing": s.timing or {},
             "outcome": s.outcome, "feedback": s.decision_reason, "application_id": str(s.application_id) if s.application_id else None,
             "audio": [{"id": str(a.id), "question_id": a.question_id, "filename": a.filename, "size_bytes": a.size_bytes} for a in audio],
-            "dimensions": DIMENSIONS, "live": _live_ops(db, s)}
+            "dimensions": DIMENSIONS, "live": _live_ops(db, s),
+            "declarations": _interview_declarations(db, s, scope) if scope is not None else view["declarations"]}
 
 
 def _live_ops(db: Session, s: InterviewSession) -> dict | None:

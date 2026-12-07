@@ -16,6 +16,7 @@ from app.modules.access.scope import Scope, load_scope, ops_scope, require_permi
 from app.integrations.storage import get_storage
 from app.modules.assessments.router import _send
 from app.modules.auth.models import User
+from app.modules.compliance import policy as cp
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile
 from app.modules.interviews import library, live, service
@@ -65,15 +66,15 @@ class WithdrawIn(BaseModel):
 
 
 class TransitionIn(BaseModel):
-    job_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
-    project_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    job_ids: list[uuid.UUID] = Field(default_factory=list, max_length=cp.MAX_INTERVIEW_DECLARATIONS)
+    project_ids: list[uuid.UUID] = Field(default_factory=list, max_length=cp.MAX_INTERVIEW_DECLARATIONS)
     apply_to_open: bool = False
     reason: str = Field(min_length=10, max_length=2000)
 
 
 class StartIn(BaseModel):
     """Project declarations ticked before starting (a project policy that covers interviews asks for them)."""
-    declarations: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default_factory=list, max_length=50)
+    declarations: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default_factory=list, max_length=cp.MAX_INTERVIEW_DECLARATIONS)
 
 
 class TextIn(BaseModel):
@@ -124,7 +125,7 @@ def invite(body: InviteIn, scope: Scope = Depends(ops_scope), db: Session = Depe
     s = service.invite(db, body.template_id, body.expert_id, body.application_id, body.due_days, scope.user,
                        version_id=body.version_id)
     db.commit()
-    return service.ops_view(db, s)
+    return service.ops_view(db, s, scope)
 
 
 @router.get("/ops/interviews")
@@ -163,7 +164,7 @@ def ops_detail(session_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Ses
         s = get_locked(db, InterviewSession, session_id)  # re-read under lock, as the list sweep does
         if service.finalise_if_expired(db, s):
             db.commit()
-    return service.ops_view(db, s)
+    return service.ops_view(db, s, scope)
 
 
 @router.post("/ops/interviews/{session_id}/evaluate")
@@ -171,16 +172,16 @@ def evaluate(session_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Sessi
     resolve.interview_session(db, scope, session_id)
     s = service.evaluate(db, session_id, scope.user)
     db.commit()
-    return service.ops_view(db, s)
+    return service.ops_view(db, s, scope)
 
 
 @router.post("/ops/interviews/{session_id}/decide")
 def decide(session_id: uuid.UUID, body: DecideIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     s = resolve.interview_session(db, scope, session_id)
-    resolve.check_decide(scope, resolve.projects_of_session(db, s), "talent.manage", "Interview")
+    resolve.check_decide(scope, resolve.decision_projects_of_session(db, s), "talent.manage", "Interview")
     s = service.decide(db, session_id, body.outcome, body.reason, body.scores, scope.user)
     db.commit()
-    return service.ops_view(db, s)
+    return service.ops_view(db, s, scope)
 
 
 @router.get("/interview-audio/{audio_id}/download")
@@ -255,7 +256,7 @@ def submit(session_id: uuid.UUID, body: SubmitIn | None = None, user: User = Dep
 class LiveJoinIn(BaseModel):
     model_config = {"extra": "forbid"}
     consent: bool = False
-    declarations: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default_factory=list, max_length=50)
+    declarations: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default_factory=list, max_length=cp.MAX_INTERVIEW_DECLARATIONS)
 
 
 @router.get("/interviews/live/availability")
@@ -397,18 +398,20 @@ def requirement_withdraw(requirement_id: uuid.UUID, body: WithdrawIn, scope: Sco
 
 @router.post("/ops/interviews/{session_id}/adjust")
 def adjust(session_id: uuid.UUID, body: AdjustIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
-    resolve.interview_session(db, scope, session_id)
+    s = resolve.interview_session(db, scope, session_id)
+    resolve.check_decide(scope, resolve.decision_projects_of_session(db, s), "talent.manage", "Interview")
     s = service.adjust(db, session_id, body.extra_minutes, body.extend_days, body.reason, scope.user)
     db.commit()
-    return service.ops_view(db, s)
+    return service.ops_view(db, s, scope)
 
 
 @router.post("/ops/interviews/{session_id}/void")
 def void(session_id: uuid.UUID, body: VoidIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
-    resolve.interview_session(db, scope, session_id)
+    s = resolve.interview_session(db, scope, session_id)
+    resolve.check_decide(scope, resolve.decision_projects_of_session(db, s), "talent.manage", "Interview")
     s = service.void(db, session_id, body.reason, scope.user)
     db.commit()
-    return service.ops_view(db, s)
+    return service.ops_view(db, s, scope)
 
 
 # --- Catalogue (expert) -----------------------------------------------------------------------------------------------

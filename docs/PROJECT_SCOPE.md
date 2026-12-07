@@ -54,7 +54,7 @@ expert themself. "Revocation" is what happens on the next request after an admin
 | Expert record | Shared | Full: A, D:talent.manage. Project: P sees their projects' records only. Others: purpose-limited summary | n/a | n/a | n/a | Falls back to summary | Same | Done |
 | Multi-project expert hours | Shared | P sees aggregate committed hours, never other projects' names or rates | n/a | n/a | n/a | n/a | Same | Done |
 | Assessments and interviews library | Shared | A, P (published) | A, D:library.manage | A, D:library.manage | Versions immutable | Can still reference published versions in own projects | Same | Done |
-| Attempts, interview sessions, reviews | Project of the job/membership | A, P (any linked project) | n/a | Decide: A, D:talent.manage, or P assigned to every linked project (otherwise `409 decision_spans_projects`) | Void with reason | 404 | Same | Done |
+| Attempts, interview sessions, reviews | Project of the job/membership | A, P (any linked project) | n/a | Decide, void, adjust: A, D:talent.manage, or P assigned to every project the action can change (every requirement on the version for that expert, whatever its status; otherwise `409 decision_spans_projects`). Reads use the projects the result counts for | Void with reason | 404 | Same | Done |
 | Offers, onboarding board | Project of the job | A, P; platform onboarding D:talent.manage | Send/withdraw: A, P | n/a | Withdraw | 404 | Same | Done |
 | Identity review, MSA template | Platform | A, D:talent.manage | same | same | n/a | Hidden | Same | Done |
 | Staffing requests, staffing interest | Project | A, P | A, P | Offers: A, P | Close | 404 | Same | Done |
@@ -123,8 +123,12 @@ selected project.
 - A project policy that covers staffing offers asks its declarations when the expert accepts the offer. They are
   recorded only if the acceptance goes through; a refused acceptance (for example a newly confirmed integrity finding)
   leaves them unconfirmed, so the next offer asks again.
-- Compensation is fixed by the expert's first answer: an hours change, or a new answer after withdrawing, keeps the
-  rate, basis and task range saved then.
+- Compensation is fixed by the expert's first answer (interested, declined or withdrawn; `responded_at` marks it):
+  any later answer keeps the rate, basis and task range saved then. Before a first answer the card shows live terms,
+  even if an unanswered offer was made and lapsed meanwhile.
+- Withdrawing just after the linked offer's deadline (before the sweep) expires the offer and records the withdrawal.
+- An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
+  other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
   accepting it, declining it or withdrawing acts on the live offer.
 - One response per expert, request and week (unique constraint). Statuses: awaiting response, interested, declined,

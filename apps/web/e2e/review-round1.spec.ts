@@ -75,9 +75,9 @@ test("clamped spare hours still load the ranking", async ({ browser }) => {
   const page = await login(browser, "ops@aptura.dev");
   const ids = await projectIds(page);
   await page.goto(`/ops/projects/${ids[ATLAS]}?tab=matches`);
-  const sent = page.waitForRequest((r) => r.url().includes("/matches?") && r.url().includes("min_spare_hours=80"));
+  const loaded = page.waitForResponse((r) => r.url().includes("/matches?") && r.url().includes("min_spare_hours=80") && r.ok());
   await page.getByLabel("Spare hours next week (min)").fill("150");
-  await sent;
+  await loaded;
   await expect(page.getByLabel("Ranking preset")).toBeVisible();
   await expect(page.getByTestId("matches-error")).toHaveCount(0);
 });
@@ -139,4 +139,24 @@ test("an interview under a project policy for interviews asks for its declaratio
   await expect(start).toBeEnabled();
   await start.click();
   await expect.poll(() => sent).toEqual({ declarations: [key] });
+});
+
+test("rejoining a live interview already in progress isn't blocked by declarations made at Start", async ({ browser }) => {
+  const page = await login(browser, "maya.chen@example.com");
+  const id = "00000000-0000-4000-8000-0000000000ab";
+  // Declarations are only asked before Start; an interview in progress shows them unticked (e.g. made on another
+  // device), and the expert must still be able to rejoin the call.
+  const view = { id, name: "Clinical live screen", description: "", status: "in_progress", due_at: null, questions: [], answers: {},
+    outcome: null, feedback: null, answer_formats: ["text"], duration_minutes: 20, format: "live", mode: "live",
+    declarations: [{ key: "project:p1@2#clinical_judgement", text: "I will use my own clinical judgement.", policy_id: "project:p1", declared: false }] };
+  const live = { format: "live", mode: "live", status: "in_progress", disclosure: "AI interviewer.",
+    availability: { available: true, transport: "fixture", reason: null }, deadline_at: null, server_now: new Date().toISOString(),
+    room: { status: "active", end_reason: null, transport: "fixture" }, transcript: [] };
+  await page.route(`**/api/v1/me/interviews/${id}`, (route) => route.fulfill({ json: view }));
+  await page.route(`**/api/v1/me/interviews/${id}/live`, (route) => route.fulfill({ json: live }));
+  await page.goto(`/expert/interviews/${id}`);
+  const rejoin = page.getByRole("button", { name: "Rejoin live interview" });
+  await expect(rejoin).toBeVisible();
+  await page.getByLabel(/I understand this is an AI interviewer/).check();
+  await expect(rejoin).toBeEnabled();
 });

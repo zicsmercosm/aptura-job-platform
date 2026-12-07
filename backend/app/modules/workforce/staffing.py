@@ -274,6 +274,26 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         if res.minutes > free:
             raise conflict("insufficient_capacity", "Your confirmed availability no longer covers these hours",
                            [Blocker("insufficient_capacity", f"{max(0, free) / 60:g}h free in that week")])
+        # The request may need less than when this offer was made (a task-based request retargeted after its range
+        # changed, or other offers accepted meanwhile): an acceptance never takes it past its target. The offer is
+        # released, so the card stops offering it and its hours stop counting as pending.
+        s = summary(db, r)
+        filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
+        if filled + res.minutes > r.minutes:
+            res.status = "released"
+            audit.record(db, actor_id=actor.id, entity_type="allocation_reservation", entity_id=res.id, expert_id=expert.id,
+                         action="staffing_offer_released", reason="The request no longer needs these hours",
+                         meta={"required_minutes": r.minutes, "filled_minutes": filled, "offer_minutes": res.minutes})
+            notify_ops(db, "staffing_offer_released", f"Offer to {expert.full_name} released",
+                       "The request no longer needs these hours; make a smaller offer if it still has room",
+                       f"/ops/projects/{r.project_id}", project_id=r.project_id)
+            from app.modules.workforce import interest
+
+            interest.offer_answered(db, res)
+            _refresh_status(db, r)
+            db.commit()
+            raise conflict("request_filled", "This request no longer needs these hours, so the offer was withdrawn",
+                           [Blocker("request_filled", f"{max(0, r.minutes - filled) / 60:g}h of this request remain")])
         # The compliance outcome may have changed since the offer (a new project declaration, a confirmed integrity
         # finding): check again. A human-review finding passes only if ops gave a reason when making this offer.
         from app.modules.audit.models import AuditEvent

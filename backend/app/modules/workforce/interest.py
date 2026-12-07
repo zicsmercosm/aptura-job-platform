@@ -432,7 +432,7 @@ def my_opportunities(db: Session, expert: ExpertProfile) -> dict:
                                             "starts_at": calendar.bounds(i.week_start)[0].isoformat(),
                                             "capacity": potential(db, expert, i.week_start), "opportunities": []})
         # Live terms only before answering; once the expert answered, the snapshot they saw (as responses() shows ops).
-        comp = compensation(db, r, expert.id) if st == "awaiting_response" else \
+        comp = compensation(db, r, expert.id) if i.responded_at is None else \
             {"rate": i.rate, "currency": i.currency, "rate_unit": i.rate_unit, "basis": i.rate_basis,
              "indicative": i.rate_basis != "engagement_terms", "task_minutes": _snapshot_tm(i)}
         from app.modules.workforce.staffing import summary
@@ -487,20 +487,30 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
         raise conflict("request_closed", "This opportunity is no longer taking responses")
     if i.status in ("accepted", "expired"):
         raise conflict("interest_closed", f"This opportunity is already {i.status.replace('_', ' ')}")
+    # Compensation is fixed by the expert's first answer (interested, declined or withdrawn), at the rate (and task
+    # range) shown to them then; responded_at marks that an answer exists. Later answers keep the saved terms, so ops
+    # never see a rate the expert didn't, and an expert who declined and comes back later keeps what they were shown.
+    terms = _terms(compensation(db, r, expert.id)) if i.responded_at is None else {}
     if action == "withdrawn":
         if i.status not in ("interested", "offer_issued"):
             raise conflict("nothing_to_withdraw", "There's no interest to withdraw")
         if i.status == "offer_issued" and i.reservation_id:
             from app.modules.workforce import staffing
 
-            res = db.get(AllocationReservation, i.reservation_id)
+            res = get_locked(db, AllocationReservation, i.reservation_id)
             if res is not None and res.status == "offered":
-                staffing.respond(db, expert, res.id, False, actor)
-        _set(i, "withdrawn", actor.id, responded_at=clock.now())
+                if res.expires_at <= clock.now():
+                    # Past its deadline but not yet swept: expire it as the sweep would (declining it would fail with
+                    # offer_expired and roll the withdrawal back), then record the withdrawal.
+                    res.status = "expired"
+                    offer_answered(db, res)
+                else:
+                    staffing.respond(db, expert, res.id, False, actor)
+        _set(i, "withdrawn", actor.id, responded_at=clock.now(), **terms)
     elif action == "declined":
         if i.status == "offer_issued":
             raise conflict("offer_outstanding", "An offer is waiting for you: decline the offer itself, or withdraw")
-        _set(i, "declined", actor.id, responded_at=clock.now(), interested_minutes=None)
+        _set(i, "declined", actor.id, responded_at=clock.now(), interested_minutes=None, **terms)
     else:
         if i.status == "offer_issued":
             raise conflict("offer_outstanding", "An offer has already been made for this opportunity; respond to it instead")
@@ -526,10 +536,6 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
             if minutes > room:
                 raise conflict("exceeds_weekly_limit", "That would take you over the weekly limit",
                                [Blocker("exceeds_weekly_limit", f"At most {max(0, room) / 60:g}h more this week")])
-        # Compensation is fixed by the expert's first answer, at the rate (and task range) shown to them then: an
-        # unanswered opportunity shows the current terms, an answered one shows the saved terms. So a later hours
-        # change, or a new answer after withdrawing, keeps the saved terms, and ops never see a rate the expert didn't.
-        terms = _terms(compensation(db, r, expert.id)) if i.status == "awaiting_response" else {}
         _set(i, "interested", actor.id, interested_minutes=minutes, responded_at=clock.now(),
              confirmed_total_minutes=confirmed_total if confirmed_total is not None else i.confirmed_total_minutes,
              **terms)
