@@ -147,3 +147,14 @@ def test_submit_refuses_when_the_question_set_changed(ops, expert):
     assert r.status_code == 409 and r.json()["error"]["code"] == "answers_changed"
     seen[s["questions"][-1]["id"]] = {"revision": 1, "audio_id": None}
     assert expert.ok("POST", f"{API}/me/interviews/{s['id']}/submit", json={"expected": seen})["status"] == "submitted"
+
+
+def test_a_proposal_file_is_selected_only_by_its_own_field():
+    from types import SimpleNamespace as NS
+
+    from app.modules.proposals.service import is_selected
+    old, new = NS(id="f-old", field_id="cv_file"), NS(id="f-new", field_id="cv_file")
+    # The replaced upload's id pasted into a text answer doesn't make it part of the proposal.
+    p = NS(answers={"cv_file": "f-new", "summary": "f-old"})
+    assert is_selected(p, new) and not is_selected(p, old)
+    assert not is_selected(NS(answers=None), new)

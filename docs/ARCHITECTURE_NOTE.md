@@ -257,7 +257,10 @@ The supported procedure:
    example `pg_dump -Fc -d "postgresql://app:…@db-host:5432/aptura" -f aptura-before-0010-downgrade.dump`. Keep the S3
    bucket's object versions, since interview audio and proposal files live there.
 3. Run `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1 alembic downgrade 0009` (only after reading the list above).
-4. Deploy the older API and worker.
+4. Deploy the older API and worker. The older version has no interview gates, so while it serves, put every job and
+   project that had an interview requirement on hold (no new applications, acceptances or assignments, and its project
+   hub closed to anyone not already validly assigned), or keep those workflows offline. Reconciliation afterwards can
+   revert a status but can't take back what an ungated expert has already seen.
 5. To undo the rollback, restore the dump into a fresh database
    (`pg_restore -d "postgresql://…/aptura_restored" --clean --if-exists aptura-before-0010-downgrade.dump`), point the
    services at it and deploy the newer version again. The dump does not contain anything written after the downgrade.
@@ -298,7 +301,9 @@ The supported procedure:
      `assigned_at` to its value in the restored database (empty if the membership had never been assigned), so
      earnings no longer count the ungated weeks as engaged.
    - Earnings written during the window (work records and payouts for ungated weeks) are not corrected by hand in the
-     database: payout preparation stays frozen until finance has reconciled them. The app has no correction path for
+     database. Every payout that contains a window record is held at whatever stage it has reached (not approved,
+     processed or paid) until finance has reconciled it; the app can't flag such a payout, so ops stop using the payout
+     actions for the affected projects altogether until then. Payouts holding only validly assigned weeks stay payable. The app has no correction path for
      an approved record or a prepared payout yet (there is no finance role, see Known limits), so that reconciliation
      (re-approval of a changed payout, recomputed totals, recovered payments and their ledger entries, and the audit
      trail of each change) is a finance procedure outside this note. Records for weeks that were validly assigned

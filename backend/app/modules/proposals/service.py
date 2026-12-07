@@ -480,7 +480,7 @@ def proposal_out(db: Session, p: Proposal, ops: bool = False) -> dict:
            "category": p.category, "role_label": label_for(p.form.roles, p.role),
            "category_label": label_for(p.form.categories, p.category), "progress": progress(p),
            "files": [_file_out(x) for x in _files(db, p.id)
-                     if not ops or str(x.id) in {str(v) for v in (p.answers or {}).values()}],
+                     if not ops or is_selected(p, x)],
            "status": p.status, "answers": p.answers, "prefilled": p.prefilled,
            "draft_saved_at": p.draft_saved_at.isoformat() if p.draft_saved_at else None,
            "submitted_at": p.submitted_at.isoformat() if p.submitted_at else None,
@@ -552,3 +552,9 @@ def upload_file(db: Session, expert: ExpertProfile, proposal_id: uuid.UUID, fiel
     audit.record(db, actor_id=expert.user_id, entity_type="proposal", entity_id=p.id, expert_id=expert.id,
                  action="proposal_file_uploaded", meta={"field_id": field_id, "size": len(data)})
     return f
+
+
+def is_selected(p, f) -> bool:
+    """A file counts as part of the proposal only when its own file field selects it (text answers can hold any value,
+    so matching any answer is not enough; a replaced upload stays private to the author)."""
+    return str((p.answers or {}).get(f.field_id) or "") == str(f.id)

@@ -163,7 +163,7 @@ def download_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Se
     mine = db.scalar(select(ExpertProfile.id).where(ExpertProfile.user_id == user.id)) == p.expert_id
     # Ops see only files that were part of a submission (a proposal withdrawn after submitting keeps them) and that
     # the answers still select; replaced uploads stay private to the author.
-    selected = str(f.id) in {str(v) for v in (p.answers or {}).values()}
+    selected = service.is_selected(p, f)
     if not (mine or (user.has_role("ops", "admin") and p.submitted_at is not None and selected)):
         raise not_found("File")
     return _send(get_storage().get(f.storage_key), f.content_type, f.filename)

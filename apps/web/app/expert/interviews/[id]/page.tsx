@@ -320,7 +320,8 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const finalStatus = q.data && q.data.status !== "in_progress";
   useEffect(() => { setPolling(awaitingFinal && !finalStatus); }, [awaitingFinal, finalStatus]);
   if (q.isLoading) return <PageSkeleton label="Loading interview" rows={2} />;
-  if (q.error || !q.data) return <ErrorBox error={q.error} />;
+  // A failed background refresh keeps the loaded interview (and its unsaved work, autosave and deadline flush) on screen.
+  if (!q.data) return <ErrorBox error={q.error} />;
   const s = q.data;
   const editable = s.status === "in_progress";
   const timed = !!(s.deadline_at && s.server_now);
