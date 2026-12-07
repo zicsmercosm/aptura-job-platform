@@ -1,0 +1,387 @@
+"""One live interview call: Daily transport, Deepgram STT, the interviewer LLM through OpenRouter, Deepgram TTS.
+
+Video is never received by the agent (video_in is off) and nothing is recorded. The server's deadline is enforced
+here (warning at one minute, hard stop at zero) and again by Daily (the room and the candidate's token expire, and
+eject, just after the deadline), so neither the browser nor the model controls time.
+"""
+from __future__ import annotations
+
+import asyncio
+import time
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from loguru import logger
+from pipecat.audio.vad.silero import SileroVADAnalyzer
+from pipecat.frames.frames import (
+    BotStartedSpeakingFrame,
+    BotStoppedSpeakingFrame,
+    EndFrame,
+    ErrorFrame,
+    Frame,
+    LLMContextFrame,
+    LLMRunFrame,
+    MetricsFrame,
+    TranscriptionFrame,
+    TTSSpeakFrame,
+)
+from pipecat.metrics.metrics import LLMUsageMetricsData, TTFBMetricsData
+from pipecat.observers.base_observer import BaseObserver, FramePushed
+from pipecat.observers.user_bot_latency_observer import UserBotLatencyObserver
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.pipeline.worker import PipelineParams, PipelineWorker, ProcessorUnusablePolicy
+from pipecat.processors.aggregators.llm_context import LLMContext
+from pipecat.processors.aggregators.llm_response_universal import LLMContextAggregatorPair, LLMUserAggregatorParams
+from pipecat.processors.frame_processor import FrameDirection, FrameProcessor
+from pipecat.processors.frameworks.rtvi.frames import RTVIServerMessageFrame
+from pipecat.services.deepgram.stt import DeepgramSTTService
+from pipecat.services.deepgram.tts import DeepgramTTSService
+from pipecat.services.openrouter.llm import OpenRouterLLMService
+from pipecat.transports.daily.transport import DailyParams, DailyTransport
+from pipecat.workers.runner import WorkerRunner
+
+from live_agent.plan import HISTORY_MESSAGES, PROMPT_VERSION, TIMEOUT_TEXT, Director, Step, warning_text
+
+LOW_CONFIDENCE = 0.75
+
+
+class Recorder(Protocol):
+    """Where the call's transcript and telemetry go (the database in the agent service, a file in the PoC).
+    Called progressively: every finished segment is saved as soon as it exists."""
+    async def segment(self, seg: dict) -> None: ...
+    async def event(self, kind: str, data: dict) -> None: ...
+    async def finish(self, reason: str, summary: dict) -> None: ...
+
+
+@dataclass
+class CallConfig:
+    room_url: str
+    bot_token: str
+    candidate_user_id: str
+    deadline: float
+    openrouter_api_key: str
+    deepgram_api_key: str
+    llm_model: str
+    provider_prefs: dict
+    stt_model: str = "nova-3-general"
+    stt_language: str = "en"
+    tts_voice: str = "aura-2-helena-en"
+    mip_opt_out: bool = True
+    max_output_tokens: int = 300
+    reasoning_effort: str | None = None
+    reconnect_grace_seconds: int = 90
+    join_grace_seconds: int = 300
+
+
+def _confidence(result: Any) -> float | None:
+    try:
+        alt = result.channel.alternatives[0]
+        return float(alt.confidence)
+    except Exception:  # noqa: BLE001 - provider object shapes vary between SDK versions
+        try:
+            return float(result["channel"]["alternatives"][0]["confidence"])
+        except Exception:  # noqa: BLE001
+            return None
+
+
+class ConfidenceTracker(FrameProcessor):
+    """Collects Deepgram's confidence for each final transcript, so uncertain segments are flagged for reviewers."""
+    def __init__(self):
+        super().__init__()
+        self.values: list[float] = []
+        self.first_at: float | None = None
+
+    def take(self) -> tuple[float | None, float | None]:
+        vals, first = self.values, self.first_at
+        self.values, self.first_at = [], None
+        return (min(vals) if vals else None), first
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if isinstance(frame, TranscriptionFrame):
+            if self.first_at is None:
+                self.first_at = time.time()
+            c = _confidence(getattr(frame, "result", None))
+            if c is not None:
+                self.values.append(c)
+        await self.push_frame(frame, direction)
+
+
+class InterviewDirector(FrameProcessor):
+    """Sits between the user aggregator and the LLM. For every inference it decides the step (Director), records the
+    candidate's answer, and sends the model a fresh, short context: the rules, the step and the last few messages."""
+    def __init__(self, director: Director, recorder: Recorder, confidence: ConfidenceTracker):
+        super().__init__()
+        self.d = director
+        self.rec = recorder
+        self.conf = confidence
+        self.pending: Step | None = None
+        self.current_step: Step | None = None
+        self.accepting = True
+        self.seq = 0
+
+    def next_seq(self) -> int:
+        self.seq += 1
+        return self.seq
+
+    async def process_frame(self, frame: Frame, direction: FrameDirection):
+        await super().process_frame(frame, direction)
+        if not (isinstance(frame, LLMContextFrame) and direction == FrameDirection.DOWNSTREAM):
+            await self.push_frame(frame, direction)
+            return
+        if getattr(frame, "speculation", False):
+            return  # never speculate: every turn goes through the director
+        if self.pending is not None:
+            step, self.pending = self.pending, None
+        else:
+            if not self.accepting:
+                return
+            text = _last_user_text(frame.context)
+            low, started = self.conf.take()
+            q = self.d.current
+            await self.rec.segment({
+                "seq": self.next_seq(), "speaker": "candidate", "kind": "answer",
+                "question_id": q.id if q else None, "text": text,
+                "started_at": started, "ended_at": time.time(),
+                "stt_confidence": low, "uncertain": low is not None and low < LOW_CONFIDENCE,
+            })
+            step = self.d.after_answer(text)
+            if step.kind == "timeout":
+                return
+        self.current_step = step
+        await self._announce(step)
+        ctx = LLMContext()
+        history = [m for m in frame.context.messages if isinstance(m, dict) and m.get("role") in ("user", "assistant")]
+        history = history[-HISTORY_MESSAGES:]
+        if history and history[0].get("role") != "user":
+            history.insert(0, {"role": "user", "content": "[Earlier part of the interview omitted.]"})
+        if not history or history[-1].get("role") != "user":
+            history.append({"role": "user", "content": "[The candidate is listening. Continue with your step.]"})
+        ctx.set_messages([{"role": "system", "content": self.d.system_prompt(step)}, *history])
+        await self.push_frame(LLMContextFrame(context=ctx), direction)
+
+    async def _announce(self, step: Step):
+        q = step.question
+        await self.push_frame(RTVIServerMessageFrame(data={
+            "type": "interview_step", "kind": step.kind,
+            "question": q.prompt if q and step.kind in ("intro", "question", "clarify", "resume") else None,
+            "question_number": self.d.index + 1, "question_total": len(self.d.plan.asked_questions),
+        }))
+
+
+def _last_user_text(context: LLMContext) -> str:
+    for m in reversed(context.messages):
+        if isinstance(m, dict) and m.get("role") == "user":
+            c = m.get("content")
+            if isinstance(c, str):
+                return c
+            if isinstance(c, list):
+                return " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+    return ""
+
+
+class Telemetry(BaseObserver):
+    """LLM tokens, per-service time to first byte and provider errors, deduplicated by frame."""
+    def __init__(self, recorder: Recorder):
+        super().__init__()
+        self.rec = recorder
+        self.tokens = {"prompt": 0, "completion": 0, "total": 0, "calls": 0}
+        self.ttfb: dict[str, list[float]] = {}
+        self.errors: list[dict] = []
+        self.latencies: list[float] = []
+        self.bot_speaking = False
+
+    async def on_push_frame(self, data: FramePushed):
+        f = data.frame
+        if not getattr(data, "first_push", True):
+            return
+        if isinstance(f, MetricsFrame):
+            for m in f.data:
+                if isinstance(m, LLMUsageMetricsData):
+                    self.tokens["prompt"] += m.value.prompt_tokens
+                    self.tokens["completion"] += m.value.completion_tokens
+                    self.tokens["total"] += m.value.total_tokens
+                    self.tokens["calls"] += 1
+                elif isinstance(m, TTFBMetricsData) and m.value > 0:
+                    self.ttfb.setdefault(_service_kind(m.processor), []).append(round(m.value, 3))
+        elif isinstance(f, ErrorFrame):
+            err = {"service": _service_kind(str(getattr(f, "processor", "") or "")), "fatal": bool(getattr(f, "fatal", False)),
+                   "category": str(getattr(f, "category", "") or ""), "at": time.time()}
+            self.errors.append(err)
+            await self.rec.event("provider_error", err)
+        elif isinstance(f, BotStartedSpeakingFrame):
+            self.bot_speaking = True
+        elif isinstance(f, BotStoppedSpeakingFrame):
+            self.bot_speaking = False
+
+    def summary(self) -> dict:
+        def stats(v: list[float]) -> dict:
+            if not v:
+                return {}
+            s = sorted(v)
+            return {"n": len(s), "p50": s[len(s) // 2], "max": s[-1]}
+        return {"llm_tokens": self.tokens, "ttfb": {k: stats(v) for k, v in self.ttfb.items()},
+                "response_latency": stats(self.latencies), "errors": self.errors[-20:]}
+
+
+def _service_kind(name: str) -> str:
+    n = name.lower()
+    return "stt" if "stt" in n else "tts" if "tts" in n else "llm" if "llm" in n or "openrouter" in n else "other"
+
+
+async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> str:
+    """Run one interview call until it ends. Returns the termination reason."""
+    transport = DailyTransport(cfg.room_url, cfg.bot_token, "Aptura AI interviewer", DailyParams(
+        audio_in_enabled=True, audio_out_enabled=True,
+        video_in_enabled=False, camera_out_enabled=False, video_out_enabled=False,  # no camera frames ever reach the agent
+        transcription_enabled=False,
+    ))
+    stt = DeepgramSTTService(api_key=cfg.deepgram_api_key, mip_opt_out=cfg.mip_opt_out,
+                             settings=DeepgramSTTService.Settings(model=cfg.stt_model, language=cfg.stt_language,
+                                                                  smart_format=True, punctuate=True))
+    tts = DeepgramTTSService(api_key=cfg.deepgram_api_key, mip_opt_out=cfg.mip_opt_out,
+                             settings=DeepgramTTSService.Settings(voice=cfg.tts_voice))
+    extra: dict = {}
+    if cfg.reasoning_effort:
+        extra["reasoning"] = {"effort": cfg.reasoning_effort}
+    llm = OpenRouterLLMService(api_key=cfg.openrouter_api_key, settings=OpenRouterLLMService.Settings(
+        model=cfg.llm_model, provider=cfg.provider_prefs, max_completion_tokens=cfg.max_output_tokens, extra=extra))
+
+    context = LLMContext()
+    user_agg, assistant_agg = LLMContextAggregatorPair(
+        context, user_params=LLMUserAggregatorParams(vad_analyzer=SileroVADAnalyzer()))
+    confidence = ConfidenceTracker()
+    directing = InterviewDirector(director, recorder, confidence)
+    telemetry = Telemetry(recorder)
+    latency = UserBotLatencyObserver()
+
+    pipeline = Pipeline([transport.input(), stt, confidence, user_agg, directing, llm, tts, transport.output(), assistant_agg])
+    worker = PipelineWorker(pipeline, params=PipelineParams(enable_metrics=True, enable_usage_metrics=True),
+                            observers=[telemetry, latency], idle_timeout_secs=None,
+                            processor_unusable_policy=ProcessorUnusablePolicy.END)
+    runner = WorkerRunner(handle_sigint=False)
+    await runner.add_workers(worker)
+
+    state = {"reason": None, "joined": False, "present": False, "started": time.time()}
+    timers: list[asyncio.Task] = []
+    reconnect_timer: asyncio.Task | None = None
+
+    @latency.event_handler("on_latency_measured")
+    async def _on_latency(_obs, value: float):
+        telemetry.latencies.append(round(float(value), 3))
+
+    async def end(reason: str):
+        if state["reason"]:
+            return
+        state["reason"] = reason
+        directing.accepting = False
+        await recorder.event("ending", {"reason": reason})
+        await worker.queue_frame(EndFrame())
+
+    async def speak_system(text: str, kind: str):
+        await recorder.segment({"seq": directing.next_seq(), "speaker": "interviewer", "kind": kind, "question_id": None,
+                                "text": text, "started_at": time.time(), "ended_at": None, "interrupted": False})
+        await worker.queue_frames([TTSSpeakFrame(text)])
+
+    async def deadline_watch():
+        warn_at = cfg.deadline - 60
+        if time.time() < warn_at:
+            await asyncio.sleep(warn_at - time.time())
+            if not state["reason"] and not director.closing:
+                await worker.queue_frames([RTVIServerMessageFrame(data={"type": "time_warning", "seconds_left": 60})])
+                await speak_system(warning_text(60), "warning")
+                await recorder.event("time_warning", {"seconds_left": 60})
+        await asyncio.sleep(max(0.0, cfg.deadline - time.time()))
+        if state["reason"]:
+            return
+        directing.accepting = False  # answers after the deadline are not accepted
+        director.timeout()
+        await recorder.event("deadline_reached", {})
+        await worker.queue_frames([RTVIServerMessageFrame(data={"type": "deadline_reached"})])
+        if not director.closed:
+            await speak_system(TIMEOUT_TEXT, "timeout")
+        await asyncio.sleep(9)  # let the closing line play; Daily ejects shortly after anyway
+        await end("deadline")
+
+    async def join_watch():
+        await asyncio.sleep(cfg.join_grace_seconds)
+        if not state["joined"]:
+            await end("candidate_never_joined")
+
+    async def reconnect_watch():
+        await asyncio.sleep(max(1.0, min(cfg.reconnect_grace_seconds, cfg.deadline - time.time())))
+        if not state["present"]:
+            await end("candidate_left")
+
+    def is_candidate(participant: dict) -> bool:
+        info = participant.get("info") or {}
+        return (info.get("userId") or participant.get("user_id")) == cfg.candidate_user_id
+
+    @transport.event_handler("on_participant_joined")
+    async def _joined(_t, participant):
+        nonlocal reconnect_timer
+        if not is_candidate(participant):
+            await recorder.event("unexpected_participant", {})
+            return
+        first = not state["joined"]
+        state["joined"] = state["present"] = True
+        if reconnect_timer:
+            reconnect_timer.cancel()
+            reconnect_timer = None
+        await recorder.event("candidate_joined", {"reconnect": not first})
+        if first:
+            directing.pending = director.opening()
+            timers.append(asyncio.create_task(deadline_watch()))
+        else:
+            directing.pending = director.resume()
+        await worker.queue_frames([LLMRunFrame()])
+
+    @transport.event_handler("on_participant_left")
+    async def _left(_t, participant, reason):
+        nonlocal reconnect_timer
+        if not is_candidate(participant):
+            return
+        state["present"] = False
+        await recorder.event("candidate_left", {"reason": str(reason)[:40]})
+        if reconnect_timer is None and not state["reason"]:
+            reconnect_timer = asyncio.create_task(reconnect_watch())
+
+    @assistant_agg.event_handler("on_assistant_turn_stopped")
+    async def _assistant_done(_agg, message):
+        step = directing.current_step
+        text = getattr(message, "content", "") or ""
+        if not text.strip():
+            return
+        await recorder.segment({
+            "seq": directing.next_seq(), "speaker": "interviewer", "kind": step.kind if step else "other",
+            "question_id": step.question.id if step and step.question else None, "text": text,
+            "started_at": None, "ended_at": time.time(), "interrupted": bool(getattr(message, "interrupted", False)),
+        })
+        if step and step.kind == "close" and not state["reason"]:
+            director.closed = True
+            await asyncio.sleep(1.5)
+            await end("completed")
+
+    @transport.event_handler("on_left")
+    async def _bot_left(_t):
+        if not state["reason"]:
+            state["reason"] = "room_closed"
+
+    timers.append(asyncio.create_task(join_watch()))
+    try:
+        await runner.run()
+    finally:
+        for t in timers + ([reconnect_timer] if reconnect_timer else []):
+            t.cancel()
+        reason = state["reason"] or "pipeline_ended"
+        summary = {
+            "duration_seconds": round(time.time() - state["started"], 1),
+            "stt": {"provider": "deepgram", "model": cfg.stt_model},
+            "tts": {"provider": "deepgram", "voice": cfg.tts_voice},
+            "llm": {"provider": "openrouter", "model": cfg.llm_model, "prompt_version": PROMPT_VERSION},
+            "questions_asked": director.index + 1, "followups": director.followups_total,
+            **telemetry.summary(),
+        }
+        await recorder.finish(reason, summary)
+        logger.info(f"Live interview call ended: {reason}")
+    return state["reason"] or "pipeline_ended"

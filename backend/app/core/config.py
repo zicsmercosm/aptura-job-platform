@@ -40,6 +40,7 @@ LLM_CAPABILITIES: dict[str, str] = {
     "interview_followup": "interview_followup_model",
     "job_description_draft": "job_description_draft_model",
     "interview_draft": "interview_draft_model",
+    "live_interview": "live_interview_model",
 }
 _OPENROUTER_ID = re.compile(r"^~?[a-z0-9][a-z0-9._-]*/[A-Za-z0-9._:~-]+$")
 
@@ -106,6 +107,8 @@ class Settings(BaseSettings):
     interview_followup_model: str | None = None
     job_description_draft_model: str | None = None
     interview_draft_model: str | None = None
+    # The conversational interviewer in live audio/video interviews (one short completion per spoken turn).
+    live_interview_model: str | None = None
     embedding_model: str | None = None
     embedding_dimensions: int = 1024
     ai_timeout_seconds: int = 60          # per HTTP call (read timeout); connect timeout is 10 s
@@ -129,6 +132,26 @@ class Settings(BaseSettings):
     # Optional reasoning effort for models that reason by default (e.g. "low"); unset = model default.
     openrouter_reasoning_effort: str | None = None
 
+    # --- Live audio/video interviews (experimental) ------------------------------------------------------
+    # Off by default everywhere. When on, it still needs DAILY_API_KEY, DEEPGRAM_API_KEY and an OpenRouter LLM;
+    # missing pieces make the live format unavailable (reported by /api/interviews/live/availability), never a
+    # startup failure. Keys stay server-side: the browser only ever receives a short-lived, room-scoped Daily token.
+    live_interview_enabled: bool = False
+    daily_api_key: SecretStr | None = None
+    daily_api_url: str = "https://api.daily.co/v1"
+    deepgram_api_key: SecretStr | None = None
+    live_interview_stt_model: str = "nova-3-general"
+    live_interview_stt_language: str = "en"
+    live_interview_tts_voice: str | None = None  # Deepgram Aura voice; empty = "aura-2-helena-en"
+    # Opt out of Deepgram's Model Improvement Program (audio not used for training; Deepgram bills opt-out higher).
+    deepgram_mip_opt_out: bool = True
+    # Bounds: concurrent calls per agent process, longest allowed session, and how long a room may wait for the
+    # candidate to join before it is closed as abandoned.
+    live_interview_max_concurrent: int = 2
+    live_interview_max_minutes: int = 45
+    live_interview_join_grace_seconds: int = 300
+    live_interview_max_output_tokens: int = 300
+
     max_upload_mb: int = 10
     # External AI-content detection is off by default. "fixture" gives labelled, simulated results for demos and
     # tests; a real provider (e.g. Pangram) is a documented extension point only, never enabled without a validated
@@ -139,6 +162,7 @@ class Settings(BaseSettings):
                      "assessment_generation_model", "assistant_model", "interview_evaluation_model",
                      "integrity_followups_model", "compliance_assistant_model", "assistant_restricted_model",
                      "assistant_guard_model", "interview_followup_model", "job_description_draft_model", "interview_draft_model",
+                     "live_interview_model", "daily_api_key", "deepgram_api_key", "live_interview_tts_voice",
                      "openrouter_api_key", "openrouter_provider_order", "openrouter_reasoning_effort", "ai_temperature",
                      mode="before")
     @classmethod
