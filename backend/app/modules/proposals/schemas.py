@@ -1,12 +1,15 @@
 """Proposal form schema. Structure only: typed fields, enums and limits. No code, SQL, HTML, regular expressions or
 free-form validation expressions are accepted, so a form (hand-written or AI-drafted) can't execute anything."""
 import uuid
+from datetime import date
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 Slug = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
-FieldType = Literal["short_text", "long_text", "single_select", "multi_select", "numeric", "url"]
+FieldType = Literal["short_text", "long_text", "single_select", "multi_select", "numeric", "url", "file"]
+# File fields reuse the practical-assessment upload rules (allowlist, size limit, content check, private storage).
+FileType = Literal["pdf", "docx", "xlsx", "pptx", "csv", "txt", "md", "png", "jpg", "zip"]
 # Allowlisted profile fields a form may prefill (never contact details beyond the public profile, never documents).
 Prefill = Literal["full_name", "headline", "country", "years_experience", "linkedin_url", "skills"]
 PREFILL_TYPES = {"full_name": {"short_text"}, "headline": {"short_text", "long_text"}, "country": {"short_text"},
@@ -31,6 +34,7 @@ class FieldIn(BaseModel):
     max: float | None = None
     max_words: int | None = Field(None, ge=10, le=5000)
     prefill: Prefill | None = None
+    allowed_types: list[FileType] = Field(default_factory=list, max_length=10)
 
     @model_validator(mode="after")
     def _check(self):
@@ -47,6 +51,10 @@ class FieldIn(BaseModel):
             raise ValueError(f"Field {self.id}: min is greater than max")
         if self.max_words is not None and self.type not in ("short_text", "long_text"):
             raise ValueError(f"Field {self.id}: a word limit applies to text fields only")
+        if self.allowed_types and self.type != "file":
+            raise ValueError(f"Field {self.id}: allowed file types apply to file fields only")
+        if self.type == "file" and self.prefill:
+            raise ValueError(f"Field {self.id}: a file field can't be prefilled")
         if self.prefill and self.type not in PREFILL_TYPES[self.prefill]:
             raise ValueError(f"Field {self.id}: '{self.prefill}' can't prefill a {self.type} field")
         return self
@@ -87,6 +95,24 @@ class PolicyIn(BaseModel):
     declarations: list[DeclarationIn] = Field(default_factory=list, max_length=5)
 
 
+class ExampleIn(BaseModel):
+    model_config = {"extra": "forbid"}
+    title: str = Field(min_length=2, max_length=200)
+    body: str = Field(min_length=1, max_length=4000)
+
+
+class GuidanceIn(BaseModel):
+    """Candidate-facing guidance written and approved by ops. Shown beside every step of the form and given to the
+    support assistant as approved text. No AI-generated, candidate-specific sample answers."""
+    model_config = {"extra": "forbid"}
+    purpose: str = Field("", max_length=2000)
+    deliverables: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = Field(default_factory=list, max_length=15)
+    submission_requirements: list[Annotated[str, StringConstraints(min_length=1, max_length=300)]] = Field(default_factory=list, max_length=15)
+    examples: list[ExampleIn] = Field(default_factory=list, max_length=5)
+    permitted_tools: str = Field("", max_length=1000)
+    deadline: date | None = None
+
+
 class FormIn(BaseModel):
     model_config = {"extra": "forbid"}
     title: str = Field(min_length=3, max_length=200)
@@ -96,6 +122,7 @@ class FormIn(BaseModel):
     categories: list[CategoryIn] = Field(default_factory=list, max_length=20)
     max_open_per_expert: int = Field(2, ge=1, le=5)
     policy: PolicyIn = Field(default_factory=PolicyIn)
+    guidance: GuidanceIn = Field(default_factory=GuidanceIn)
 
     @model_validator(mode="after")
     def _unique(self):

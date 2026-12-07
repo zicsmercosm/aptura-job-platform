@@ -44,6 +44,8 @@ class Project(IdMixin, TimestampMixin, Base):
     assessments: Mapped[list["ProjectAssessment"]] = relationship(
         lazy="selectin", cascade="all, delete-orphan", order_by="ProjectAssessment.position"
     )
+    interviews: Mapped[list["ProjectInterview"]] = relationship(
+        "ProjectInterview", lazy="selectin", cascade="all, delete-orphan", order_by="ProjectInterview.position")
 
 
 class ProjectAssessment(IdMixin, Base):

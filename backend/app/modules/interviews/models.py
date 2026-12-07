@@ -3,14 +3,16 @@ decided by a person. Recordings are reviewed by people only; nothing is inferred
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
-from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.db import Base, IdMixin, TimestampMixin
 
 
 class InterviewTemplate(IdMixin, TimestampMixin, Base):
+    """Legacy (PR #3) template. Each one was migrated to an InterviewDefinition with a published version 1; new
+    interviews are authored in the library (definitions and versions) below."""
     __tablename__ = "interview_templates"
     name: Mapped[str] = mapped_column(String(160))
     description: Mapped[str] = mapped_column(Text, default="")
@@ -18,13 +20,102 @@ class InterviewTemplate(IdMixin, TimestampMixin, Base):
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
 
 
+class InterviewDefinition(IdMixin, TimestampMixin, Base):
+    """A reusable interview qualification. Its versions follow the assessment rules: a draft is editable, a published
+    version is immutable, and a change to a published version is a new draft version."""
+    __tablename__ = "interview_definitions"
+    name: Mapped[str] = mapped_column(String(160))
+    description: Mapped[str] = mapped_column(Text, default="")
+    domain: Mapped[str | None] = mapped_column(String(100))
+    competencies: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
+    visibility: Mapped[str] = mapped_column(String(16), default="invitation")  # catalogue | invitation
+    legacy_template_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("interview_templates.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    versions: Mapped[list["InterviewVersion"]] = relationship(
+        lazy="selectin", order_by="InterviewVersion.version", back_populates="definition")
+
+    @property
+    def latest_published(self) -> "InterviewVersion | None":
+        pub = [v for v in self.versions if v.status == "published"]
+        return pub[-1] if pub else None
+
+
+class InterviewVersion(IdMixin, TimestampMixin, Base):
+    """questions: [{id, prompt, type: open|scenario|technical|behavioural, required, competency, max_minutes,
+    reviewer_guidance}]. reviewer_guidance, rubric and reviewer notes are never shown to candidates or to the
+    expert support assistant."""
+    __tablename__ = "interview_versions"
+    __table_args__ = (UniqueConstraint("definition_id", "version", name="uq_interview_version"),)
+    definition_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_definitions.id"), index=True)
+    version: Mapped[int] = mapped_column(Integer)
+    status: Mapped[str] = mapped_column(String(16), default="draft")  # draft | published | retired
+    instructions: Mapped[str] = mapped_column(Text, default="")  # candidate-facing
+    questions: Mapped[list] = mapped_column(JSONB, default=list)
+    example_questions: Mapped[list] = mapped_column(JSONB, default=list)  # for adaptive follow-ups; never shown
+    rubric: Mapped[list] = mapped_column(JSONB, default=list)  # [{criterion, competency, description, weight}]
+    reviewer_guidance: Mapped[str] = mapped_column(Text, default="")
+    answer_formats: Mapped[list[str]] = mapped_column(ARRAY(String), default=lambda: ["text", "audio"])
+    max_attempts: Mapped[int] = mapped_column(Integer, default=2)
+    validity_days: Mapped[int] = mapped_column(Integer, default=365)
+    duration_minutes: Mapped[int | None] = mapped_column(Integer)  # set: a timed interview with a server deadline
+    invitation_expiry_days: Mapped[int] = mapped_column(Integer, default=7)
+    adaptive: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_followups: Mapped[int] = mapped_column(Integer, default=0)
+    change_note: Mapped[str] = mapped_column(Text, default="")
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    published_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    definition: Mapped[InterviewDefinition] = relationship(lazy="joined", back_populates="versions")
+
+
+class InterviewRequirement(IdMixin, TimestampMixin, Base):
+    """A required interview version, snapshotted onto an application or project membership when it is created, so
+    later changes to the job or project do not change it (only an audited ops transition adds one)."""
+    __tablename__ = "interview_requirements"
+    application_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applications.id", ondelete="CASCADE"), index=True)
+    membership_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project_memberships.id", ondelete="CASCADE"), index=True)
+    version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_versions.id"))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+    status: Mapped[str] = mapped_column(String(16), default="pending")  # pending | satisfied
+    satisfying_session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("interview_sessions.id"))
+    carried_over: Mapped[bool] = mapped_column(Boolean, default=False)
+    added_by_transition: Mapped[bool] = mapped_column(Boolean, default=False)
+    version: Mapped[InterviewVersion] = relationship(lazy="joined")
+
+
+class JobInterview(IdMixin, Base):
+    __tablename__ = "job_interviews"
+    __table_args__ = (UniqueConstraint("job_id", "interview_version_id"),)
+    job_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("jobs.id", ondelete="CASCADE"), index=True)
+    interview_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_versions.id"))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
+class ProjectInterview(IdMixin, Base):
+    __tablename__ = "project_interviews"
+    __table_args__ = (UniqueConstraint("project_id", "interview_version_id"),)
+    project_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), index=True)
+    interview_version_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_versions.id"))
+    position: Mapped[int] = mapped_column(Integer, default=0)
+
+
 class InterviewSession(IdMixin, TimestampMixin, Base):
     __tablename__ = "interview_sessions"
-    template_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_templates.id"))
+    template_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("interview_templates.id"))
+    version_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("interview_versions.id"), index=True)
+    attempt_no: Mapped[int] = mapped_column(Integer, default=1)
+    source: Mapped[str] = mapped_column(String(16), default="invitation")  # invitation | catalogue | requirement
+    membership_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project_memberships.id"))
+    instructions: Mapped[str] = mapped_column(Text, default="")  # snapshot
+    rubric: Mapped[list | None] = mapped_column(JSONB)  # snapshot of the version's rubric (reviewers only)
+    deadline_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # timed: started + duration (+ adjustments)
+    timing: Mapped[dict] = mapped_column(JSONB, default=dict)  # {duration_minutes, adjustments, finalised_by, unanswered}
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))  # a human-approved pass's validity
+    voided_reason: Mapped[str | None] = mapped_column(Text)
     expert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expert_profiles.id"), index=True)
     application_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("applications.id"))
     questions: Mapped[list] = mapped_column(JSONB)  # snapshot of the template's questions
-    # invited | in_progress | submitted | evaluated | decided
+    # invited | in_progress | submitted | evaluated | decided | voided (technical failure: not counted as an attempt)
     status: Mapped[str] = mapped_column(String(16), default="invited")
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

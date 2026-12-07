@@ -6,6 +6,27 @@ from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
 
+class JobDetails(BaseModel):
+    """Structured job description. Every field is optional; ops fill in what is established. Compensation and payment
+    schedule are advertised terms, not an offer: offered or accepted rates live on offers and engagement terms."""
+    model_config = {"extra": "forbid"}
+    overview: str = Field("", max_length=4000)
+    project_context: str = Field("", max_length=3000)
+    responsibilities: list[str] = Field(default_factory=list, max_length=15)
+    mandatory_qualifications: list[str] = Field(default_factory=list, max_length=15)
+    preferred_qualifications: list[str] = Field(default_factory=list, max_length=15)
+    commitment: str = Field("", max_length=400)
+    compensation_note: str = Field("", max_length=600)
+    payment_schedule: str = Field("", max_length=400)
+    process: list[str] = Field(default_factory=list, max_length=10)  # recruitment and onboarding steps, in order
+
+    @model_validator(mode="after")
+    def _trim(self):
+        for k in ("responsibilities", "mandatory_qualifications", "preferred_qualifications", "process"):
+            setattr(self, k, [x.strip()[:300] for x in getattr(self, k) if x.strip()])
+        return self
+
+
 class JobIn(BaseModel):
     job_type: Literal["project", "evergreen"]
     project_id: uuid.UUID | None = None
@@ -23,6 +44,9 @@ class JobIn(BaseModel):
     location: str = Field("Remote", max_length=100)
     weekly_hours: str | None = Field(None, max_length=40)
     assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=10)
+    # Published interview versions. None keeps the current list on an update.
+    interview_version_ids: list[uuid.UUID] | None = Field(None, max_length=5)
+    details: JobDetails | None = None
     visibility: Literal["public", "internal", "invite_only"] = "public"
 
     @model_validator(mode="after")
@@ -72,5 +96,7 @@ class JobOut(BaseModel):
     visibility: str = "public"
     published_at: datetime | None
     steps: list[StepOut]
+    interview_steps: list[dict] = []
+    details: dict = {}
     applicant_count: int | None = None
     my_application: dict | None = None

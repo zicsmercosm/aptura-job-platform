@@ -1,11 +1,12 @@
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, File, Form, UploadFile
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.errors import not_found
-from app.core.security import require_expert, require_ops
+from app.core.security import current_user, require_expert, require_ops
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.integrity import service as integrity
@@ -129,6 +130,32 @@ def submit(proposal_id: uuid.UUID, body: SubmitIn, user: User = Depends(require_
     p = service.submit(db, experts.profile_for_user(db, user), proposal_id, body.answers, body.declarations, user)
     db.commit()
     return service.proposal_out(db, p)
+
+
+@router.post("/me/proposals/{proposal_id}/files", status_code=201)
+async def upload_file(proposal_id: uuid.UUID, field_id: str = Form(...), file: UploadFile = File(...),
+                      user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    f = service.upload_file(db, experts.profile_for_user(db, user), proposal_id, field_id, file.filename or "file", await file.read())
+    db.commit()
+    return service._file_out(f)
+
+
+@router.get("/proposal-files/{file_id}/download")
+def download_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """The proposal's author, or ops once it is no longer a draft (drafts stay private, like the proposal itself)."""
+    from app.integrations.storage import get_storage
+    from app.modules.assessments.router import _send
+    from app.modules.experts.models import ExpertProfile
+    from app.modules.proposals.models import Proposal, ProposalFile
+
+    f = db.get(ProposalFile, file_id)
+    p = db.get(Proposal, f.proposal_id) if f else None
+    if p is None:
+        raise not_found("File")
+    mine = db.scalar(select(ExpertProfile.id).where(ExpertProfile.user_id == user.id)) == p.expert_id
+    if not (mine or (user.has_role("ops", "admin") and p.status != "draft")):
+        raise not_found("File")
+    return _send(get_storage().get(f.storage_key), f.content_type, f.filename)
 
 
 @router.post("/me/proposals/{proposal_id}/withdraw")

@@ -42,6 +42,12 @@ def _apply_fields(db: Session, job: Job, body: JobIn) -> None:
         if vid not in versions:
             versions.append(vid)
     job.assessments = [JobAssessment(assessment_version_id=v, position=i) for i, v in enumerate(versions)]
+    if body.interview_version_ids is not None:
+        from app.modules.interviews.library import set_job_interviews
+
+        set_job_interviews(db, job, body.interview_version_ids)
+    if body.details is not None:
+        job.details = body.details.model_dump(mode="json")
 
 
 def create_job(db: Session, body: JobIn, actor: User) -> Job:
@@ -60,8 +66,15 @@ def update_job(db: Session, job: Job, body: JobIn, actor: User) -> Job:
     old_steps = [a.assessment_version_id for a in job.assessments]
     if has_apps and old_steps != body.assessment_version_ids:
         raise DomainError("steps_locked", "Assessment steps can't change once people have applied. Close this job and publish a new one.", 409)
+    old_interviews = [i.interview_version_id for i in job.interviews]
     _apply_fields(db, job, body)
-    audit.record(db, actor_id=actor.id, entity_type="job", entity_id=job.id, action="job_updated")
+    new_interviews = [i.interview_version_id for i in job.interviews]
+    meta = None
+    if old_interviews != new_interviews:
+        # Existing applications keep the interview steps they applied with; only the audited transition adds one.
+        meta = {"interviews": {"from": [str(x) for x in old_interviews], "to": [str(x) for x in new_interviews]},
+                "existing_applications": "unchanged"}
+    audit.record(db, actor_id=actor.id, entity_type="job", entity_id=job.id, action="job_updated", meta=meta)
     return job
 
 
@@ -96,6 +109,8 @@ def list_jobs(db: Session, *, published_only: bool, q: str | None = None, job_ty
 
 
 def to_job_out(db: Session, job: Job, *, expert_id: uuid.UUID | None = None, with_counts: bool = False) -> JobOut:
+    from app.modules.interviews.library import steps_out
+
     from app.modules.applications.models import Application
 
     steps = []
@@ -125,4 +140,6 @@ def to_job_out(db: Session, job: Job, *, expert_id: uuid.UUID | None = None, wit
         pay_min=job.pay_min, pay_max=job.pay_max, pay_unit=job.pay_unit, currency=job.currency,
         location=job.location, weekly_hours=job.weekly_hours, status=job.status, visibility=job.visibility, published_at=job.published_at,
         steps=steps, applicant_count=count, my_application=my_app,
+        interview_steps=steps_out(db, job.interviews, expert_id),
+        details=job.details or {},
     )

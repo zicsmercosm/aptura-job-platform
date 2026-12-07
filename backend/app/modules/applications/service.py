@@ -50,8 +50,11 @@ def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str
     audit.record(db, actor_id=actor.id, entity_type="application", entity_id=app.id, expert_id=expert.id,
                  action="applied", to_state="submitted", meta={"job_id": str(job.id), "source_channel": channel})
     reqs = build_requirements(db, expert.id, [a.assessment_version_id for a in job.assessments], application_id=app.id)
-    carried = sum(r.carried_over for r in reqs)
-    if all(r.status == "satisfied" for r in reqs):
+    from app.modules.interviews import library
+
+    ireqs = library.build_requirements(db, expert.id, [i.interview_version_id for i in job.interviews], application_id=app.id)
+    carried = sum(r.carried_over for r in reqs) + sum(r.carried_over for r in ireqs)
+    if all(r.status == "satisfied" for r in reqs) and all(r.status == "satisfied" for r in ireqs):
         _transition(db, app, "under_review", None)
         notify_ops(db, "application_review", f"New application ready for review: {job.title}", expert.full_name, f"/ops/jobs/{job.id}")
     else:
@@ -63,6 +66,12 @@ def apply(db: Session, expert: ExpertProfile, job_id: uuid.UUID, cover_note: str
     db.flush()
     db.refresh(app, ["requirements"])
     return app
+
+
+def _all_met(db: Session, app: Application) -> bool:
+    from app.modules.interviews import library
+
+    return all(r.status == "satisfied" for r in app.requirements) and library.all_satisfied(db, application_id=app.id)
 
 
 def refresh_application(db: Session, app_id: uuid.UUID) -> None:
@@ -80,10 +89,11 @@ def refresh_application(db: Session, app_id: uuid.UUID) -> None:
         app.decided_at = clock.now()
         notify(db, expert.user_id, "application_closed", f"Application closed: {app.job.title}",
                "You did not pass the required assessment within the allowed attempts.", f"/expert/applications/{app.id}")
-    elif app.status == "under_review" and any(r.status != "satisfied" for r in app.requirements):
-        # A step reopened (its pass expired before review finished): back to assessing until it is retaken.
-        _transition(db, app, "assessing", None, "An assessment pass expired and must be retaken")
-    elif app.status == "assessing" and all(r.status == "satisfied" for r in app.requirements):
+    elif app.status == "under_review" and not _all_met(db, app):
+        # A step reopened (its pass expired before review finished, or ops added an interview step through the
+        # audited transition): back to assessing until it is completed. Never a rejection.
+        _transition(db, app, "assessing", None, "A required step is not complete")
+    elif app.status == "assessing" and _all_met(db, app):
         _transition(db, app, "under_review", None)
         notify_ops(db, "application_review", f"Ready for review: {app.job.title}", expert.full_name, f"/ops/jobs/{app.job_id}")
         notify(db, expert.user_id, "application_review", f"All steps complete: {app.job.title}",
@@ -107,6 +117,9 @@ def decide(db: Session, app_id: uuid.UUID, decision: str, reason: str | None, ac
             Blocker("assessment_expired", f"The pass for '{r.version.definition.name}' has expired and must be retaken")
             for r in app.requirements if r.status != "satisfied" or expired(r)
         ]
+        from app.modules.interviews import library
+
+        blockers += library.requirement_blockers(db, library.requirements_for(db, application_id=app.id), app.expert_id, "acceptance")
         stale = [r for r in app.requirements if r.status == "satisfied" and expired(r)]
         if stale and app.status == "under_review":
             # Apply the expiry now rather than leave it for the expert's next click: each step reopens for a retake,

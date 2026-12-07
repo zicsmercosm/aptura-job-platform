@@ -55,6 +55,7 @@ class ApplicationOut(BaseModel):
     submitted_at: datetime
     decision_reason: str | None
     steps: list[StepOut]
+    interview_steps: list[dict] = []
 
 
 def _steps(db: Session, app: Application, ops_view: bool = False) -> list[StepOut]:
@@ -87,7 +88,14 @@ def _steps(db: Session, app: Application, ops_view: bool = False) -> list[StepOu
 
 def to_out(db: Session, app: Application, ops_view: bool = False) -> ApplicationOut:
     return ApplicationOut(id=app.id, job_id=app.job_id, job_title=app.job.title, job_type=app.job.job_type, status=app.status,
-                          submitted_at=app.submitted_at, decision_reason=app.decision_reason, steps=_steps(db, app, ops_view))
+                          submitted_at=app.submitted_at, decision_reason=app.decision_reason, steps=_steps(db, app, ops_view),
+                          interview_steps=_interview_steps(db, app))
+
+
+def _interview_steps(db: Session, app: Application) -> list[dict]:
+    from app.modules.interviews import library
+
+    return [library.requirement_out(db, r, app.expert_id) for r in library.requirements_for(db, application_id=app.id)]
 
 
 @router.post("/jobs/{job_id}/apply", response_model=ApplicationOut, status_code=201)

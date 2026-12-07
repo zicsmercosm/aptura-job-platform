@@ -41,6 +41,66 @@ HELP = [
 ]
 
 
+HELP += [
+    {"id": "help:uploads", "title": "Help: uploading files", "link": "/expert/support?category=technical",
+     "text": "Where a step accepts files, use the upload button next to that question or field. Each upload is checked "
+             "for its type and size before it is stored privately; only you and the ops reviewers can open it. If an "
+             "upload fails, check the file type listed on the step, then try again or contact Support (category: technical)."},
+    {"id": "help:interviews", "title": "Help: interviews", "link": "/expert/interviews",
+     "text": "An interview is a set of questions answered in writing or by recording, depending on what the interview "
+             "allows. Answers are saved as you go. A timed interview shows a countdown kept by the server: refreshing the "
+             "page does not reset it, and answers saved before the deadline are kept and sent for review. A person "
+             "reviews every interview; passing one is a reusable qualification, not a job offer."},
+    {"id": "help:proposals", "title": "Help: proposals", "link": "/expert/proposals",
+     "text": "A proposal is your own brief for a project role. Drafts are saved on the server; you can leave and come "
+             "back. Before submitting you confirm the listed declarations. Ops review each proposal; an accepted proposal "
+             "does not by itself give you a qualification."},
+    {"id": "help:technical", "title": "Help: technical problems", "link": "/expert/support?category=technical",
+     "text": "If a page doesn't load or a save fails, your last saved draft is kept on the server. Reload the page, "
+             "check your connection, then contact Support (category: technical). If a technical failure interrupts a "
+             "timed step, ops can review it; you are not failed because the platform or the AI provider failed."},
+]
+
+HELP_BY_ID = {h["id"]: h for h in HELP}
+
+# Page purposes and navigation: approved text only, the same in every mode.
+PAGES = {
+    "dashboard": ("Your dashboard", "/expert", "Shows what needs your attention: next steps on applications, assessments, "
+                  "interviews, your weekly availability and your projects."),
+    "jobs": ("Opportunities", "/expert/jobs", "Lists the jobs you can see and apply to. Search matches related words "
+             "(for example 'legal' also finds law roles)."),
+    "job": ("Job details", "/expert/jobs", "Describes one job: role overview, responsibilities, qualifications, required "
+            "assessments and interviews, commitment, location and advertised pay. Advertised pay is a range, not an offer."),
+    "applications": ("Your applications", "/expert/applications", "Lists your applications and their status."),
+    "application": ("Application workspace", "/expert/applications", "One application: its status and timeline, the job "
+                    "description, required assessments and interviews with your results, onboarding steps and the next action."),
+    "assessment": ("Assessment", "/expert/applications", "Where you take an assessment step. Answers save as a draft; "
+                   "you submit at the end and confirm the declarations shown."),
+    "availability": ("Availability", "/expert", "Confirm next week's hours (Saturday to Friday)."),
+    "projects": ("Your projects", "/expert/projects", "Lists project invitations and projects you work on."),
+    "project": ("Project Hub", "/expert/projects", "One project's workspace: overview, onboarding and terms, resources, "
+                "required qualifications, earnings and support."),
+    "profile": ("Your profile", "/expert/profile", "Your CV-based profile, reused for every application."),
+    "earnings": ("Earnings", "/expert/earnings", "Your work records and payments per week, by currency."),
+    "support": ("Support", "/expert/support", "Contact a person on the ops team and see your requests."),
+    "proposals": ("Proposals", "/expert/proposals", "Open proposal forms for your projects, and your drafts and submissions."),
+    "proposal": ("Proposal draft", "/expert/proposals", "Where you write a proposal. Instructions, approved examples and "
+                 "field help stay on the page; drafts save on the server."),
+    "interviews": ("Interviews", "/expert/interviews", "The interview catalogue, your invitations and completed interviews."),
+    "interview": ("Interview", "/expert/interviews", "Where you answer an interview's questions in writing or by recording."),
+    "onboarding": ("Onboarding", "/expert/onboarding", "Platform onboarding (identity check and master services agreement) "
+                   "and your offers."),
+    "integrity": ("Integrity reviews", "/expert/integrity", "Questions ops have sent you about a submission, and your replies."),
+}
+
+
+def page_source(route_key: str) -> dict:
+    title, link, purpose = PAGES.get(route_key, PAGES["dashboard"])
+    return {"id": f"page:{route_key}", "title": f"Page: {title}", "link": link,
+            "data": {"page": title, "purpose": purpose,
+                     "navigation": [{"label": t, "link": lk} for t, lk, _ in PAGES.values()][:12]}}
+
+
 def _src(id_, title, link, data):
     return {"id": id_, "title": title, "link": link, "data": data}
 
@@ -134,6 +194,9 @@ ROUTES = {  # canonical route key -> context functions always loaded on that pag
     "profile": ("profile",),
     "earnings": ("earnings",),
     "support": ("support",),
+    "jobs": ("applications",), "job": ("applications",), "application": ("applications", "assessments"),
+    "proposals": ("projects",), "proposal": ("projects",), "interviews": ("applications",), "interview": (),
+    "onboarding": ("applications",), "integrity": ("support",),
 }
 
 KEYWORDS = {
@@ -149,7 +212,11 @@ KEYWORDS = {
 HELP_KEYWORDS = {
     "help:availability": KEYWORDS["availability"], "help:assessments": KEYWORDS["assessments"],
     "help:payments": KEYWORDS["earnings"], "help:profile": KEYWORDS["profile"] + ("data", "delete", "privacy"),
-    "help:support": ("human", "person", "support", "help", "contact"),
+    "help:support": ("human", "person", "support", "help", "contact", "operations", "ops"),
+    "help:uploads": ("upload", "file", "attach", "format"),
+    "help:interviews": ("interview", "record", "countdown", "timer"),
+    "help:proposals": ("proposal", "brief", "draft"),
+    "help:technical": ("error", "broken", "bug", "load", "crash", "not working", "failed", "technical"),
 }
 
 
@@ -166,12 +233,12 @@ def gather(db: Session, e: ExpertProfile, route_key: str, message: str, project_
     names += [n for n, kws in KEYWORDS.items() if any(k in text for k in kws) and n not in names]
     if project_id and "project_hub" not in names:
         names.insert(0, "project_hub")
-    out = []
+    out = [page_source(route_key)]
     for n in names[:5]:
         s = FUNCTIONS[n](db, e, project_id)
         if s is not None:
             out.append(s)
-    helps = [h for h in HELP if any(k in text for k in HELP_KEYWORDS[h["id"]])] or [HELP[-1]]
+    helps = [h for h in HELP if any(k in text for k in HELP_KEYWORDS[h["id"]])] or [HELP_BY_ID["help:support"]]
     for h in helps[:2]:
         out.append(_src(h["id"], h["title"], h["link"], {"text": h["text"]}))
     return out

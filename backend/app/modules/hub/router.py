@@ -23,7 +23,7 @@ router = APIRouter(prefix="/api/v1", tags=["hub"])
 
 class ResourceIn(BaseModel):
     kind: Literal["introduction", "instructions", "document", "video", "faq", "announcement", "external_workspace",
-                  "working_policy", "payment_policy"]
+                  "working_policy", "payment_policy", "example", "training"]
     title: str = Field(min_length=2, max_length=200)
     body: str = Field("", max_length=20000)
     url: str | None = Field(None, max_length=500)

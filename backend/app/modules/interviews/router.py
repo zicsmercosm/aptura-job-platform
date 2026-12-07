@@ -14,7 +14,7 @@ from app.modules.assessments.router import _send
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile
-from app.modules.interviews import service
+from app.modules.interviews import library, service
 from app.modules.interviews.models import InterviewAudio, InterviewSession, InterviewTemplate
 
 router = APIRouter(prefix="/api/v1", tags=["interviews"])
@@ -34,10 +34,32 @@ class TemplateIn(BaseModel):
 
 
 class InviteIn(BaseModel):
-    template_id: uuid.UUID
+    template_id: uuid.UUID | None = None  # legacy: a template's version 1
+    version_id: uuid.UUID | None = None  # a published library version
     expert_id: uuid.UUID
     application_id: uuid.UUID | None = None
-    due_days: int = Field(7, ge=1, le=30)
+    due_days: int | None = Field(None, ge=1, le=60)  # default: the version's invitation expiry
+
+
+class AdjustIn(BaseModel):
+    extra_minutes: int = Field(0, ge=0, le=240)
+    extend_days: int = Field(0, ge=0, le=30)
+    reason: str = Field(min_length=10, max_length=2000)
+
+
+class VoidIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=2000)
+
+
+class PublishIn(BaseModel):
+    change_note: str | None = Field(None, max_length=1000)
+
+
+class TransitionIn(BaseModel):
+    job_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    project_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
+    apply_to_open: bool = False
+    reason: str = Field(min_length=10, max_length=2000)
 
 
 class TextIn(BaseModel):
@@ -68,19 +90,29 @@ def create_template(body: TemplateIn, user: User = Depends(require_ops), db: Ses
 
 @router.post("/ops/interviews", status_code=201)
 def invite(body: InviteIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    s = service.invite(db, body.template_id, body.expert_id, body.application_id, body.due_days, user)
+    s = service.invite(db, body.template_id, body.expert_id, body.application_id, body.due_days, user, version_id=body.version_id)
     db.commit()
     return service.ops_view(db, s)
 
 
 @router.get("/ops/interviews")
 def list_interviews(status: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    for s in db.scalars(select(InterviewSession).where(InterviewSession.status == "in_progress",
+                                                       InterviewSession.deadline_at.is_not(None))).all():
+        service.finalise_if_expired(db, s)
+    db.commit()
     stmt = select(InterviewSession).order_by(InterviewSession.created_at.desc()).limit(200)
     if status:
         stmt = stmt.where(InterviewSession.status == status)
-    return [{"id": str(s.id), "expert_name": db.get(ExpertProfile, s.expert_id).full_name, "template": db.get(InterviewTemplate, s.template_id).name,
-             "status": s.status, "outcome": s.outcome, "submitted_at": s.submitted_at.isoformat() if s.submitted_at else None}
-            for s in db.scalars(stmt).all()]
+    out = []
+    for s in db.scalars(stmt).all():
+        meta = service._version_meta(db, s)
+        out.append({"id": str(s.id), "expert_name": db.get(ExpertProfile, s.expert_id).full_name, "template": meta["name"],
+                    "version": meta["version"], "source": s.source, "attempt_no": s.attempt_no, "status": s.status,
+                    "outcome": s.outcome, "submitted_at": s.submitted_at.isoformat() if s.submitted_at else None,
+                    "timed": s.deadline_at is not None or bool((s.timing or {}).get("duration_minutes")),
+                    "finalised_by": (s.timing or {}).get("finalised_by")})
+    return out
 
 
 @router.get("/ops/interviews/{session_id}")
@@ -128,7 +160,10 @@ def my_interviews(user: User = Depends(require_expert), db: Session = Depends(ge
 
 @router.get("/me/interviews/{session_id}")
 def my_interview(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    return service.expert_view(db, service._mine(db, experts.profile_for_user(db, user), session_id))
+    s = service._mine(db, experts.profile_for_user(db, user), session_id, lock=True)
+    if service.finalise_if_expired(db, s):
+        db.commit()
+    return service.expert_view(db, s)
 
 
 @router.post("/me/interviews/{session_id}/start")
@@ -158,5 +193,108 @@ def save_audio(session_id: uuid.UUID, question_id: str, file: UploadFile = File(
 @router.post("/me/interviews/{session_id}/submit")
 def submit(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
     s = service.submit(db, experts.profile_for_user(db, user), session_id)
+    db.commit()
+    return service.expert_view(db, s)
+
+
+# --- Library (ops) ----------------------------------------------------------------------------------------------------
+
+@router.get("/ops/interview-library")
+def library_list(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+    from app.modules.interviews.models import InterviewDefinition
+
+    return [library.definition_out(db, d, full=False) | {"latest": library.version_out(db, d.latest_published) if d.latest_published else None}
+            for d in db.scalars(select(InterviewDefinition).order_by(InterviewDefinition.name)).all()]
+
+
+@router.post("/ops/interview-library", status_code=201)
+def library_create(body: library.DefinitionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    d = library.create_definition(db, body, user)
+    db.commit()
+    return library.definition_out(db, d)
+
+
+@router.get("/ops/interview-library/{definition_id}")
+def library_detail(definition_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    return library.definition_out(db, library.get_definition(db, definition_id))
+
+
+@router.put("/ops/interview-library/{definition_id}")
+def library_update(definition_id: uuid.UUID, body: library.DefinitionMetaIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    d = library.update_definition(db, definition_id, body, user)
+    db.commit()
+    return library.definition_out(db, d)
+
+
+@router.post("/ops/interview-library/{definition_id}/drafts", status_code=201)
+def library_new_draft(definition_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    v = library.new_draft(db, definition_id, user)
+    db.commit()
+    return library.version_out(db, v)
+
+
+@router.put("/ops/interview-versions/{version_id}")
+def version_update(version_id: uuid.UUID, body: library.VersionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    v = library.update_draft(db, version_id, body, user)
+    db.commit()
+    return library.version_out(db, v)
+
+
+@router.post("/ops/interview-versions/{version_id}/publish")
+def version_publish(version_id: uuid.UUID, body: PublishIn | None = None, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    v = library.publish(db, version_id, user, body.change_note if body else None)
+    db.commit()
+    return library.version_out(db, v, usage=True)
+
+
+@router.get("/ops/interview-versions/{version_id}/preview")
+def version_preview(version_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+    """Exactly what a candidate would see: no rubric, reviewer guidance or example questions."""
+    v = library.get_version(db, version_id)
+    return {"name": v.definition.name, "description": v.definition.description, "version": v.version, "status": v.status,
+            "instructions": v.instructions, "answer_formats": list(v.answer_formats), "duration_minutes": v.duration_minutes,
+            "max_attempts": v.max_attempts, "invitation_expiry_days": v.invitation_expiry_days, "adaptive": v.adaptive,
+            "questions": [{"id": q["id"], "prompt": q["prompt"], "type": q.get("type", "open"), "required": q.get("required", True),
+                           "max_minutes": q.get("max_minutes")} for q in v.questions], "note": library.NOT_GUARANTEE}
+
+
+@router.post("/ops/interview-versions/{version_id}/transition")
+def version_transition(version_id: uuid.UUID, body: TransitionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    out = library.transition(db, version_id, body.job_ids, body.project_ids, body.apply_to_open, body.reason, user)
+    db.commit()
+    return out
+
+
+@router.post("/ops/interviews/{session_id}/adjust")
+def adjust(session_id: uuid.UUID, body: AdjustIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    s = service.adjust(db, session_id, body.extra_minutes, body.extend_days, body.reason, user)
+    db.commit()
+    return service.ops_view(db, s)
+
+
+@router.post("/ops/interviews/{session_id}/void")
+def void(session_id: uuid.UUID, body: VoidIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+    s = service.void(db, session_id, body.reason, user)
+    db.commit()
+    return service.ops_view(db, s)
+
+
+# --- Catalogue (expert) -----------------------------------------------------------------------------------------------
+
+@router.get("/me/interview-catalogue")
+def my_catalogue(user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    return library.catalogue(db, experts.profile_for_user(db, user))
+
+
+@router.post("/me/interview-catalogue/{version_id}/start", status_code=201)
+def catalogue_start(version_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    s = library.start_from_catalogue(db, experts.profile_for_user(db, user), version_id, user)
+    db.commit()
+    return service.expert_view(db, s)
+
+
+@router.post("/me/interviews/{session_id}/followup")
+def followup(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    s = library.next_followup(db, experts.profile_for_user(db, user), session_id)
     db.commit()
     return service.expert_view(db, s)

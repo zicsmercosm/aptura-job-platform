@@ -21,6 +21,8 @@ class ProjectIn(BaseModel):
     start_date: date | None = None
     end_date: date | None = None
     assessment_version_ids: list[uuid.UUID] = Field(default_factory=list, max_length=5)
+    # Published interview versions required before assignment. None keeps the current list on an update.
+    interview_version_ids: list[uuid.UUID] | None = Field(None, max_length=5)
 
 
 class InviteIn(BaseModel):
@@ -91,6 +93,7 @@ class MembershipOut(BaseModel):
     end_reason: str | None
     terms: TermsOut | None
     steps: list[StepStatus]
+    interview_steps: list[dict] = []
     blockers: list[BlockerOut]
     eligibility_override: dict | None = None
     credit: dict | None = None  # ops only: who brought the expert to this project (referral credit)
@@ -116,4 +119,5 @@ class ProjectOut(BaseModel):
     start_date: date | None
     end_date: date | None
     assessments: list[dict]
+    interviews: list[dict] = []
     memberships: list[MembershipOut] = []

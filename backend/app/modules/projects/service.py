@@ -55,6 +55,12 @@ def _apply(db: Session, p: Project, body: ProjectIn) -> None:
         if v.status != "published":
             raise DomainError("version_not_published", f"'{v.definition.name}' v{v.version} is a draft; publish it first", 409)
     p.assessments = [ProjectAssessment(assessment_version_id=v, position=i) for i, v in enumerate(dict.fromkeys(body.assessment_version_ids))]
+    if body.interview_version_ids is not None:
+        # New invitations need these; existing memberships keep the requirements they were invited with (only the
+        # audited interview transition adds one).
+        from app.modules.interviews.library import set_project_interviews
+
+        set_project_interviews(db, p, body.interview_version_ids)
 
 
 def create_project(db: Session, body: ProjectIn, actor: User) -> Project:
@@ -134,6 +140,9 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
         db.rollback()
         raise conflict("already_invited", "This expert is already invited to or working on this project")
     build_requirements(db, expert.id, [a.assessment_version_id for a in project.assessments], membership_id=m.id)
+    from app.modules.interviews import library
+
+    library.build_requirements(db, expert.id, [i.interview_version_id for i in project.interviews], membership_id=m.id)
     audit.record(db, actor_id=actor.id, entity_type="membership", entity_id=m.id, expert_id=expert.id, action="invited",
                  to_state="invited", meta={"project_id": str(project.id), "rate": str(body.rate)})
     notify(db, expert.user_id, "project_invite", f"Project invitation: {project.name}",
@@ -167,7 +176,7 @@ def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept
         cp.record_declarations(db, actor.id, "membership", m.id, required)
         m.current_terms.accepted_at = clock.now()
         reqs = _requirements(db, m)
-        _transition(db, m, "ready" if all(r.status == "satisfied" for r in reqs) else "requirements_pending", actor.id)
+        _transition(db, m, "ready" if _all_met(db, m, reqs) else "requirements_pending", actor.id)
     m.responded_at = clock.now()
     notify_ops(db, "invite_response", f"{expert.full_name} {'accepted' if accept else 'declined'} {m.project.name}", "", f"/ops/projects/{m.project_id}")
     return m
@@ -179,15 +188,21 @@ def _requirements(db: Session, m: ProjectMembership):
     return db.scalars(select(AssessmentRequirement).where(AssessmentRequirement.membership_id == m.id).order_by(AssessmentRequirement.position)).all()
 
 
+def _all_met(db: Session, m: ProjectMembership, reqs) -> bool:
+    from app.modules.interviews import library
+
+    return all(r.status == "satisfied" for r in reqs) and library.all_satisfied(db, membership_id=m.id)
+
+
 def refresh_membership(db: Session, membership_id: uuid.UUID) -> None:
     db.flush()
     # Lock and re-read the row so a removal or decline that committed meanwhile is seen, not overwritten.
     m = get_locked(db, ProjectMembership, membership_id)
     reqs = _requirements(db, m)
-    if m.status == "requirements_pending" and all(r.status == "satisfied" for r in reqs):
+    if m.status == "requirements_pending" and _all_met(db, m, reqs):
         _transition(db, m, "ready", None)
         notify_ops(db, "membership_ready", f"Ready to assign: {m.project.name}", "", f"/ops/projects/{m.project_id}")
-    elif m.status == "ready" and not all(r.status == "satisfied" for r in reqs):
+    elif m.status == "ready" and not _all_met(db, m, reqs):
         _transition(db, m, "requirements_pending", None, "Project test result changed")
 
 
@@ -222,6 +237,10 @@ def assignment_blockers(db: Session, m: ProjectMembership, project: Project) -> 
         else:
             blockers.append(Blocker("project_test_pending" if r.status == "pending" else "project_test_failed",
                                     f"Project test '{name}' {'not passed yet' if r.status == 'pending' else 'failed'}"))
+    # Interview qualifications snapshotted on this membership (a pass on the required version, still valid).
+    from app.modules.interviews import library
+
+    blockers.extend(library.requirement_blockers(db, library.requirements_for(db, membership_id=m.id), m.expert_id, "assignment"))
     # Mandatory requirements, against the expert's current confirmed profile.
     expert = db.get(ExpertProfile, m.expert_id)
     blockers.extend(evaluate(project, expert).blockers)
@@ -322,11 +341,17 @@ def to_membership_out(db: Session, m: ProjectMembership, include_blockers: bool 
         expert_id=m.expert_id, expert_name=expert.full_name, status=m.status, invited_at=m.invited_at, assigned_at=m.assigned_at,
         ended_at=m.ended_at, end_reason=m.end_reason,
         terms=TermsOut.model_validate(t, from_attributes=True) if t else None,
-        steps=steps, blockers=[BlockerOut(code=b.code, message=b.message, overridable=b.overridable) for b in blockers],
+        steps=steps, interview_steps=_interview_steps(db, m), blockers=[BlockerOut(code=b.code, message=b.message, overridable=b.overridable) for b in blockers],
         # Ops-only record (admin id, internal rationale); the expert's own view leaves it out.
         eligibility_override=m.eligibility_override if include_blockers else None,
         credit=_credit(db, m) if include_blockers else None,
     )
+
+
+def _interview_steps(db: Session, m: ProjectMembership) -> list[dict]:
+    from app.modules.interviews import library
+
+    return [library.requirement_out(db, r, m.expert_id) for r in library.requirements_for(db, membership_id=m.id)]
 
 
 def _credit(db: Session, m: ProjectMembership) -> dict:
@@ -336,6 +361,8 @@ def _credit(db: Session, m: ProjectMembership) -> dict:
 
 
 def to_project_out(db: Session, p: Project, with_members: bool = False) -> ProjectOut:
+    from app.modules.interviews.library import steps_out
+
     assigned = db.scalar(select(func.count()).where(ProjectMembership.project_id == p.id, ProjectMembership.status == "assigned")) or 0
     members = []
     if with_members:
@@ -351,4 +378,5 @@ def to_project_out(db: Session, p: Project, with_members: bool = False) -> Proje
         domains=p.domains, min_years_experience=p.min_years_experience, default_rate=p.default_rate, currency=p.currency,
         weekly_hours=p.weekly_hours, payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
         start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
+        interviews=steps_out(db, p.interviews, None),
     )
