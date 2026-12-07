@@ -50,7 +50,9 @@ def dashboard(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     open_signals = db.scalars(select(SubmissionSignal).where(SubmissionSignal.status == "open")).all()
     return {
         "scope": {"selection": scope.selection, "project_id": str(scope.selected) if scope.selected else None,
-                  "includes_platform": platform},
+                  "includes_platform": platform,
+                  # No project and no platform permission: the shell shows the "no projects assigned yet" state.
+                  "empty": not scope.is_admin and not scope.assigned and not scope.has_platform_access},
         "talent_pool": count(select(func.count()).select_from(ExpertProfile).where(ExpertProfile.profile_confirmed_at.is_not(None))),
         "open_jobs": count(select(func.count()).where(Job.status == "published", job_scope)),
         "active_projects": len(open_projects),
