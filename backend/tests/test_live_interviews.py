@@ -1,0 +1,115 @@
+"""Live interview building blocks that run without Pipecat or any provider: the server-side turn director and the
+Daily REST client (against a mock transport)."""
+import json
+
+import httpx
+import pytest
+
+from app.integrations.live.daily import DailyClient, DailyError
+from live_agent.plan import Director, synthetic_plan
+
+
+class Clock:
+    def __init__(self, t: float = 1_000_000.0):
+        self.t = t
+
+    def __call__(self) -> float:
+        return self.t
+
+
+LONG = "I would segment the customer base into cohorts and model churn and expansion for each cohort separately."
+
+
+def test_director_asks_approved_questions_in_order_with_bounded_followups_and_closes():
+    clock = Clock()
+    plan = synthetic_plan(600)
+    d = Director(plan, deadline=clock.t + 600, clock=clock)
+    assert d.opening().question.id == "q1"
+    kinds = []
+    for _ in range(8):
+        step = d.after_answer(LONG)
+        kinds.append((step.kind, step.question.id if step.question else None))
+        if step.kind == "close":
+            break
+    # one follow-up per question at most, never more than max_followups in total, every approved question asked once
+    assert kinds == [("followup", "q1"), ("question", "q2"), ("followup", "q2"), ("question", "q3"), ("close", None)]
+    assert d.followups_total == plan.max_followups == 2
+
+
+def test_director_short_answers_get_no_followup_and_repeat_requests_do_not_advance():
+    clock = Clock()
+    d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
+    d.opening()
+    assert d.after_answer("Could you repeat the question?").kind == "clarify"
+    assert d.current.id == "q1"
+    assert d.after_answer("Not sure.").kind == "question"  # too short to probe
+    assert d.current.id == "q2"
+
+
+def test_director_closes_near_the_deadline_and_times_out_after_it():
+    clock = Clock()
+    d = Director(synthetic_plan(300), deadline=clock.t + 300, clock=clock)
+    d.opening()
+    clock.t += 270  # 30 s left: no new question
+    assert d.after_answer(LONG).kind == "close"
+    d2 = Director(synthetic_plan(300), deadline=clock.t + 10, clock=clock)
+    d2.opening()
+    clock.t += 11
+    assert d2.after_answer(LONG).kind == "timeout"
+
+
+def test_prompt_keeps_rules_and_never_contains_reviewer_material():
+    clock = Clock()
+    d = Director(synthetic_plan(600), deadline=clock.t + 600, clock=clock)
+    prompt = d.system_prompt(d.opening())
+    assert "AI interviewer" in prompt and "untrusted" in prompt and "cannot pass, fail" in prompt
+    assert "rubric" not in prompt.lower().replace("rubrics,", "")  # only the prohibition mentions rubrics
+    assert "Walk me through" in prompt  # the approved first question
+
+
+def _client(handler) -> DailyClient:
+    return DailyClient(api_key="test-key", base_url="https://daily.test/v1", transport=httpx.MockTransport(handler))
+
+
+def test_daily_room_is_private_unrecorded_and_expires_with_ejection():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["auth"] = request.headers["authorization"]
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"name": "iv-abc", "url": "https://aptura.daily.co/iv-abc"})
+
+    room = _client(handler).create_room("iv-abc", 2_000_000_000)
+    body = seen["body"]
+    assert room.url == "https://aptura.daily.co/iv-abc"
+    assert body["privacy"] == "private"
+    props = body["properties"]
+    assert props["exp"] == 2_000_000_000 and props["eject_at_room_exp"] is True and props["max_participants"] == 2
+    assert "enable_recording" not in props and props["enable_transcription_storage"] is False
+    assert seen["auth"] == "Bearer test-key"
+
+
+def test_daily_candidate_token_is_room_scoped_never_owner_and_ejects_at_expiry():
+    seen = {}
+
+    def handler(request: httpx.Request):
+        seen["body"] = json.loads(request.content)
+        return httpx.Response(200, json={"token": "jwt"})
+
+    assert _client(handler).create_token("iv-abc", user_id="u1", user_name="Candidate", expires_at=2_000_000_000) == "jwt"
+    p = seen["body"]["properties"]
+    assert p["room_name"] == "iv-abc" and p["is_owner"] is False and p["eject_at_token_exp"] is True
+    assert p["permissions"]["canAdmin"] is False and p["enable_screenshare"] is False
+    assert p["start_cloud_recording"] is False
+
+
+def test_daily_errors_never_echo_the_key_or_body_and_delete_is_idempotent():
+    def fail(request):
+        return httpx.Response(401, json={"error": "authentication-error", "info": "bad key test-key"})
+
+    with pytest.raises(DailyError) as exc:
+        _client(fail).create_room("iv-abc", 2_000_000_000)
+    assert "test-key" not in str(exc.value) and "401" in str(exc.value)
+    _client(lambda r: httpx.Response(404, json={})).delete_room("iv-abc")  # already gone: fine
+    with pytest.raises(DailyError):
+        _client(lambda r: httpx.Response(200, json={})).create_room("bad name!", 1)
