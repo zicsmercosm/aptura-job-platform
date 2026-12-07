@@ -37,17 +37,44 @@ class DbRecorder:
     def __init__(self, room_id: uuid.UUID, session_id: uuid.UUID, model: str):
         self.room_id, self.session_id, self.model = room_id, session_id, model
 
-    async def segment(self, seg: dict) -> None:
-        await asyncio.to_thread(self._segment, seg)
+    async def segment(self, seg: dict) -> bool:
+        return await asyncio.to_thread(self._segment, seg)
 
-    def _segment(self, seg: dict) -> None:
+    def _segment(self, seg: dict) -> bool:
+        """Save one segment unless the call is sealed. Locks session then room (the order finalise uses), so a segment
+        either lands before the session is finalised or is refused; it never slips in afterwards."""
         with SessionLocal() as db:
-            s = db.get(InterviewSession, self.session_id)
-            # After the deadline only the interviewer's closing lines are kept; no new candidate answers.
-            if seg.get("speaker") == "candidate" and s.deadline_at and clock.now() > s.deadline_at:
-                return
+            s = db.get(InterviewSession, self.session_id, with_for_update=True)
+            room = db.get(LiveInterviewRoom, self.room_id, with_for_update=True)
+            if room is None or room.status == "ended":
+                return False
+            if seg.get("speaker") == "candidate":
+                if s.status != "in_progress":
+                    return False
+                # A candidate turn counts if it ended by the deadline (judged by when it was spoken, not when the
+                # database write happens); after the deadline only the interviewer's closing lines are kept.
+                spoken = live._ts(seg.get("ended_at")) or clock.now()
+                if s.deadline_at and spoken > s.deadline_at:
+                    return False
             live.save_segment(db, self.session_id, seg)
             db.commit()
+            return True
+
+    async def confirm_deadline(self) -> float | None:
+        """Re-read the authoritative deadline before closing for time. If it has really passed, commit to the close
+        (an extension is refused from then on) and return None; otherwise return the new deadline (unix)."""
+        return await asyncio.to_thread(self._confirm_deadline)
+
+    def _confirm_deadline(self) -> float | None:
+        with SessionLocal() as db:
+            s = db.get(InterviewSession, self.session_id, with_for_update=True)
+            room = db.get(LiveInterviewRoom, self.room_id, with_for_update=True)
+            if s.deadline_at and s.deadline_at > clock.now() and room.status != "ended" and not room.end_requested:
+                return s.deadline_at.timestamp()
+            if room.status != "ended" and not room.end_requested:
+                room.end_requested, room.end_requested_at = "deadline", clock.now()
+            db.commit()
+            return None
 
     async def event(self, kind: str, data: dict) -> None:
         await asyncio.to_thread(self._event, kind, data)

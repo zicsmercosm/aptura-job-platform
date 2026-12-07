@@ -152,6 +152,9 @@ class LiveInterviewRoom(IdMixin, TimestampMixin, Base):
     agent_id: Mapped[str | None] = mapped_column(String(80))
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     end_requested: Mapped[str | None] = mapped_column(String(32))
+    end_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # False while the provider room still has to be deleted (a failed delete is retried by the sweeper).
+    provider_closed: Mapped[bool] = mapped_column(Boolean, default=False)
     joins: Mapped[int] = mapped_column(Integer, default=0)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     end_reason: Mapped[str | None] = mapped_column(String(32))

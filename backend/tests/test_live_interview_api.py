@@ -1,6 +1,7 @@
 """Live AI interviews (experimental) on top of the PR 5 interview library: availability, the private room and token
 lifecycle, the server deadline, the transcript-to-answers handover, evaluation, the human decision, the written
 alternative and technical failure. Daily is replaced by a recording fake; nothing here calls a provider."""
+import uuid
 from datetime import timedelta
 
 import pytest
@@ -310,6 +311,130 @@ def test_agent_claims_each_room_once_syncs_extensions_and_finalises(ops, monkeyp
     got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
     assert got["status"] == "submitted" and got["answers"]["q1"]["text"] == "Backoff."
     assert got["live"]["room"]["end_reason"] == "completed" and got["live"]["room"]["telemetry"]["llm_tokens"]["total"] == 15
-    usage = ops.ok("GET", f"{API}/ops/ai-usage") if ops.get(f"{API}/ops/ai-usage").status_code == 200 else None
-    if usage is not None:
-        assert "live_interview" in str(usage)
+    from sqlalchemy import select
+
+    from app.modules.ai_usage.models import AiCall
+    with SessionLocal() as db:
+        call = db.scalar(select(AiCall).where(AiCall.capability == "live_interview", AiCall.subject_id == uuid.UUID(s["id"])))
+    assert call is not None and call.prompt_tokens == 10 and call.completion_tokens == 5
+    assert call.model == "anthropic/claude-haiku-5.5"
+
+
+def _claimed_room(ops, monkeypatch, daily, email):
+    from live_agent import rooms
+
+    configure(monkeypatch)
+    v = live_version(ops)
+    e, _ = ready_expert(ops, email, "Round Nineteen")
+    s = e.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/join", json={"consent": True})
+    [room_id] = rooms.claim(1)
+    return e, s, room_id
+
+
+def test_candidate_end_lets_the_agent_save_the_last_answer_then_the_sweeper_backs_it_up(ops, monkeypatch, daily):
+    import asyncio
+
+    from live_agent import rooms
+
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "end-wait@test.dev")
+    got = e.ok("POST", f"{API}/me/interviews/{s['id']}/live/end")
+    # The agent holds the call: the request is recorded and the agent is told to stop (it saves the held answer).
+    assert got["status"] == "in_progress" and got["room"]["ending"] is True and not daily.of("delete_room")
+    assert rooms.renew([room_id])[room_id][1] == "candidate_ended"
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/join", json={"consent": True}, status=409)  # no rejoin
+    rec = rooms.DbRecorder(room_id, s["id"], "m")
+    assert asyncio.run(rec.segment({"seq": 1, "speaker": "candidate", "kind": "answer", "question_id": "q1", "text": "Late but in time."}))
+    with SessionLocal() as db:  # the agent never finishes: after the grace period the sweeper finalises
+        room = db.get(LiveInterviewRoom, room_id)
+        room.end_requested_at = clock.now() - timedelta(seconds=live.END_REQUEST_GRACE_SECONDS + 1)
+        db.commit()
+        assert live.sweep(db) == 1
+        db.commit()
+    got = ops.ok("GET", f"{API}/ops/interviews/{s['id']}")
+    assert got["status"] == "submitted" and got["answers"]["q1"]["text"] == "Late but in time."
+    assert got["live"]["room"]["end_reason"] == "candidate_ended" and "q1" not in got["timing"]["unanswered"]
+    # Sealed: once the room has ended no segment is written any more.
+    assert asyncio.run(rec.segment({"seq": 2, "speaker": "candidate", "kind": "answer", "question_id": "q2", "text": "Too late."})) is False
+
+
+def test_candidate_turns_count_by_when_they_were_spoken_and_extensions_stop_once_time_is_up(ops, monkeypatch, daily):
+    import asyncio
+
+    from live_agent import rooms
+
+    e, s, room_id = _claimed_room(ops, monkeypatch, daily, "deadline-seal@test.dev")
+    rec = rooms.DbRecorder(room_id, s["id"], "m")
+    with SessionLocal() as db:
+        deadline = db.get(InterviewSession, s["id"]).deadline_at
+    spoken_late = (deadline + timedelta(seconds=2)).timestamp()
+    assert asyncio.run(rec.segment({"seq": 1, "speaker": "candidate", "kind": "answer", "question_id": "q1",
+                                    "text": "After time.", "ended_at": spoken_late})) is False
+    assert asyncio.run(rec.confirm_deadline()) == deadline.timestamp()  # not yet: the agent keeps going
+    clock.set_now(deadline + timedelta(seconds=1))
+    try:
+        assert asyncio.run(rec.confirm_deadline()) is None  # committed to the time-up close
+        r = ops.post(f"{API}/ops/interviews/{s['id']}/adjust", json={"extra_minutes": 5, "reason": "Too late to apply"})
+        assert r.status_code == 409 and "live_ending" in r.text
+    finally:
+        clock.set_now(None)
+
+
+def test_a_failed_daily_expiry_update_refuses_the_extension(ops, monkeypatch, daily):
+    from app.integrations.live.daily import DailyError
+
+    e, s, _ = _claimed_room(ops, monkeypatch, daily, "expiry-fail@test.dev")
+
+    def broken(*_a, **_k):
+        raise DailyError("down")
+    monkeypatch.setattr(daily, "set_room_expiry", broken)
+    r = ops.post(f"{API}/ops/interviews/{s['id']}/adjust", json={"extra_minutes": 5, "reason": "Approved adjustment"})
+    assert r.status_code == 503
+    with SessionLocal() as db:
+        assert (db.get(InterviewSession, s["id"]).timing or {}).get("extra_minutes") is None  # nothing half-applied
+
+
+def test_failed_room_deletes_are_retried_by_the_sweeper(ops, monkeypatch, daily):
+    from app.integrations.live.daily import DailyError
+
+    configure(monkeypatch)
+    v = live_version(ops)
+    e, _ = ready_expert(ops, "delete-retry@test.dev", "Del Retry")
+    s = e.ok("POST", f"{API}/me/interview-catalogue/{v['id']}/start", 201)
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/join", json={"consent": True})
+    ok_delete = daily.delete_room
+
+    def broken(*_a, **_k):
+        raise DailyError("down")
+    monkeypatch.setattr(daily, "delete_room", broken)
+    e.ok("POST", f"{API}/me/interviews/{s['id']}/live/end")  # no agent yet: ends at once, but Daily is down
+    with SessionLocal() as db:
+        room = db.query(LiveInterviewRoom).filter_by(session_id=s["id"]).one()
+        assert room.status == "ended" and room.provider_closed is False
+    monkeypatch.setattr(daily, "delete_room", ok_delete)
+    with SessionLocal() as db:
+        live.sweep(db)
+        db.commit()
+        room = db.query(LiveInterviewRoom).filter_by(session_id=s["id"]).one()
+        assert room.provider_closed is True and daily.of("delete_room")
+
+
+def test_own_room_is_never_reported_busy_and_live_state_is_not_cached(ops, monkeypatch, daily):
+    e, s, _ = _claimed_room(ops, monkeypatch, daily, "own-room@test.dev")
+    with SessionLocal() as db:  # every slot is now taken
+        db.merge(LiveAgentHeartbeat(agent_id="test-agent", seen_at=clock.now(), capacity=1, running=1))
+        db.commit()
+    r = e.get(f"{API}/me/interviews/{s['id']}/live")
+    assert r.status_code == 200 and r.json()["availability"]["available"] is True
+    assert r.headers["cache-control"] == "private, no-store"
+
+
+def test_live_versions_must_keep_required_questions_within_the_question_limit(ops):
+    from tests.test_interview_library import interview_body
+
+    body = interview_body(name="Live limit check", format="live", duration_minutes=10, max_questions=1)
+    body["version"]["questions"] = [{**q, "required": True} for q in body["version"]["questions"]]  # q2 required too
+    d = ops.ok("POST", f"{API}/ops/interview-library", 201, json=body)
+    draft = d["versions"][0]
+    r = ops.post(f"{API}/ops/interview-versions/{draft['id']}/publish", json={})
+    assert r.status_code == 422 and "first 1 question" in r.text

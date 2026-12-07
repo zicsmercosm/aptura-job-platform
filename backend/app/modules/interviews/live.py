@@ -35,13 +35,25 @@ ROOM_GRACE_SECONDS = 20
 # Agent leases: an agent renews every few seconds; a room whose lease lapsed this long is treated as abandoned.
 LEASE_SECONDS = 30
 TECHNICAL_ENDINGS = {"provider_failure", "agent_lost", "agent_error", "room_error", "agent_shutdown", "hard_stop"}
-DISCLOSURE = (
+# How long the candidate's "End" waits for the agent to save the last answer and close the call itself; after this the
+# sweeper closes the room and finalises without it.
+END_REQUEST_GRACE_SECONDS = 20
+DISCLOSURE_TEMPLATE = (
     "This is an AI interview. An automated interviewer (not a person) speaks with you in real time. Your speech is sent "
-    "to Deepgram for transcription and the interviewer's voice, and the transcript to an AI model (Claude Haiku 5.5 via "
+    "to Deepgram for transcription and the interviewer's voice, and the transcript to an AI model ({model} via "
     "OpenRouter) to run the conversation. Audio and video are not recorded; only the transcript and timing are kept "
     "for review. Your camera is shown to you only: video is not analysed and nothing is inferred from your face, "
     "voice, accent or manner. A person at Aptura reviews the transcript and makes the decision. You can choose the "
     "written timed format instead, or ask Support for an adjustment.")
+
+
+def disclosure() -> str:
+    """The notice names the model the agent will actually use (LIVE_INTERVIEW_MODEL can override the default)."""
+    try:
+        model = get_settings().resolved_model("live_interview")
+    except Exception:  # noqa: BLE001 - an unresolvable model never hides the notice
+        model = None
+    return DISCLOSURE_TEMPLATE.format(model=f"the model {model}" if model else "a large language model")
 
 
 def get_daily() -> DailyClient:
@@ -50,6 +62,7 @@ def get_daily() -> DailyClient:
 
 
 AGENT_FRESH_SECONDS = 20
+LIVE_CAPACITY_LOCK = 0x4C495645  # transaction-scoped advisory lock key for live capacity ("LIVE")
 
 
 def agent_config_complete() -> bool:
@@ -157,8 +170,14 @@ def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, 
 
     s = _mine(db, expert, session_id)
     existing = _room(db, s)
+    rejoin = existing is not None and existing.status != "ended"
+    if not rejoin and get_settings().live_interview_transport == "daily":
+        # Serialise "is a slot free?" with the room insert across sessions, so two candidates can't take one slot.
+        from sqlalchemy import text
+
+        db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LIVE_CAPACITY_LOCK})
     # A rejoin to a room that already has its agent never waits for a free slot.
-    avail = availability(None if existing is not None and existing.status != "ended" else db)
+    avail = availability(None if rejoin else db)
     if not avail["available"]:
         raise DomainError("live_unavailable", avail["reason"] or "Live interviews are unavailable", 409)
     if not is_live_format(db, s):
@@ -171,7 +190,7 @@ def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, 
         db.commit()
         raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
     room = _room(db, s, lock=True)
-    if room is not None and room.status == "ended":
+    if room is not None and (room.status == "ended" or room.end_requested):
         raise conflict("live_ended", "This live interview has ended. Your answers were sent for review.")
     first = s.mode != "live"
     s.mode = "live"
@@ -221,20 +240,41 @@ def request_end(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> di
     room = _room(db, s, lock=True)
     if room is None or room.status == "ended":
         return state(db, expert, session_id, locked=s)
-    room.end_requested = "candidate_ended"
-    _close_room(room)
-    finalise(db, s, "candidate_ended", room=room)
+    if room.end_requested:
+        return state(db, expert, session_id, locked=s)  # already ending
+    room.end_requested, room.end_requested_at = "candidate_ended", clock.now()
+    if not _agent_running(room):
+        # No agent holds the call (fixture, or still waiting for one): nothing to flush, end now.
+        _close_room(room)
+        finalise(db, s, "candidate_ended", room=room)
+    # Otherwise the agent sees the request within seconds, saves the answer in progress and finalises; the sweeper
+    # finalises after END_REQUEST_GRACE_SECONDS if it doesn't.
     audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id,
                  action="live_interview_ended_by_candidate")
     return state(db, expert, session_id, locked=s)
 
 
+def _agent_running(room: LiveInterviewRoom) -> bool:
+    return room.transport == "daily" and room.status in ("claimed", "active") and room.lease_until is not None \
+        and room.lease_until >= clock.now()
+
+
+def _delete_provider_room(room: LiveInterviewRoom) -> None:
+    """Delete the Daily room; remember success so the sweeper retries only failures."""
+    if room.transport != "daily":
+        room.provider_closed = True
+        return
+    try:
+        get_daily().delete_room(room.room_name)  # disconnects everyone; the agent sees the call end
+        room.provider_closed = True
+    except DailyError:
+        # Retried by the sweeper; once the room's own expiry has passed Daily has removed everyone anyway.
+        room.provider_closed = room.expires_at is not None and room.expires_at < clock.now()
+
+
 def _close_room(room: LiveInterviewRoom) -> None:
-    if room.transport == "daily":
-        try:
-            get_daily().delete_room(room.room_name)  # disconnects everyone; the agent sees the call end
-        except DailyError:
-            pass  # the room expires at the deadline anyway; the sweeper retries
+    if not room.provider_closed:
+        _delete_provider_room(room)
     room.status = "ended"
     room.ended_at = room.ended_at or clock.now()
 
@@ -245,11 +285,14 @@ def state(db: Session, expert: ExpertProfile, session_id: uuid.UUID, locked: Int
     room = _room(db, s)
     if room is not None and room.transport == "fixture" and room.status != "ended":
         _fixture_advance(db, s, room)
+    # The candidate's own open room is never "busy": rejoining it doesn't need a free slot (same rule as join).
+    own = room is not None and room.status != "ended"
     return {
         "format": "live" if is_live_format(db, s) else "async", "mode": s.mode, "status": s.status,
-        "availability": availability(db), "disclosure": DISCLOSURE,
+        "availability": availability(None if own else db), "disclosure": disclosure(),
         "deadline_at": s.deadline_at.isoformat() if s.deadline_at else None, "server_now": clock.now().isoformat(),
-        "room": None if room is None else {"status": room.status, "end_reason": room.end_reason, "transport": room.transport},
+        "room": None if room is None else {"status": room.status, "end_reason": room.end_reason, "transport": room.transport,
+                                           "ending": bool(room.end_requested) and room.status != "ended"},
         "transcript": [_segment_out(x) for x in transcript(db, s.id)],
     }
 
@@ -317,14 +360,17 @@ def finalise(db: Session, s: InterviewSession, reason: str, room: LiveInterviewR
         room.end_reason = room.end_reason or reason
         if telemetry:
             room.telemetry = telemetry
+    main = [q["id"] for q in s.questions if q.get("source") != "adaptive"]
     if s.status in ("in_progress", "submitted") and s.mode == "live":
         s.answers = {**{k: v for k, v in (s.answers or {}).items() if v.get("transcript_source") != "live"}, **build_answers(db, s)}
+        if s.status == "submitted" and s.timing and "unanswered" in s.timing:
+            # A refresh after submission keeps the review metadata in step with the answers it just rebuilt.
+            s.timing = {**s.timing, "unanswered": [q for q in main if not (s.answers.get(q) or {}).get("text")]}
     if s.status != "in_progress":
         return
     now = clock.now()
     s.status = "submitted"
     s.submitted_at = min(now, s.deadline_at) if s.deadline_at else now
-    main = [q["id"] for q in s.questions if q.get("source") != "adaptive"]
     unanswered = [q for q in main if not (s.answers.get(q) or {}).get("text")]
     technical = reason in TECHNICAL_ENDINGS
     s.timing = {**(s.timing or {}), "finalised_by": "live", "end_reason": reason, "unanswered": unanswered,
@@ -342,12 +388,17 @@ def on_adjusted(db: Session, s: InterviewSession) -> None:
     room = _room(db, s, lock=True)
     if room is None or room.status == "ended" or s.deadline_at is None:
         return
+    if room.end_requested:
+        # The call is already ending (the candidate ended it, or the agent committed to the time-up close).
+        raise conflict("live_ending", "The live call is already ending; this extension can't apply to it")
     room.expires_at = _expiry(s)
     if room.transport == "daily":
         try:
             get_daily().set_room_expiry(room.room_name, int(room.expires_at.timestamp()))
         except DailyError:
-            room.events = [*room.events[-49:], {"kind": "expiry_update_failed", "at": clock.now().isoformat()}]
+            # Without the new expiry Daily would close the room at the old time: refuse instead of half-applying.
+            raise DomainError("live_room_update_failed", "The live room's time could not be extended. Try again.",
+                              503) from None
 
 
 def on_voided(db: Session, s: InterviewSession) -> None:
@@ -362,24 +413,41 @@ def sweep(db: Session) -> int:
     """Close rooms nobody is running any more: past the deadline, or whose agent stopped renewing its lease. Run by
     the live agent service and safe to run anywhere (row locks, idempotent)."""
     now = clock.now()
-    rows = db.scalars(select(LiveInterviewRoom).where(LiveInterviewRoom.status != "ended")
-                      .with_for_update(skip_locked=True)).all()
+    # Candidates only (no locks): each is re-checked under its locks, taken session first then room, the same order
+    # as the API and the agent, so the sweeper never deadlocks with them.
+    candidates = db.execute(select(LiveInterviewRoom.id, LiveInterviewRoom.session_id)
+                            .where(LiveInterviewRoom.status != "ended")).all()
     closed = 0
-    for room in rows:
-        s = db.get(InterviewSession, room.session_id)
+    for room_id, session_id in candidates:
+        s = db.scalar(select(InterviewSession).where(InterviewSession.id == session_id)
+                      .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if s is None:
+            continue
+        room = db.scalar(select(LiveInterviewRoom).where(LiveInterviewRoom.id == room_id)
+                         .with_for_update(skip_locked=True).execution_options(populate_existing=True))
+        if room is None or room.status == "ended":
+            continue
         lost = room.status in ("claimed", "active") and room.lease_until is not None and \
             room.lease_until < now - timedelta(seconds=LEASE_SECONDS)
         expired = room.expires_at < now
-        unclaimed_too_long = room.status == "requested" and s is not None and s.deadline_at is not None and \
-            s.deadline_at < now
-        if room.transport == "fixture" and not (expired or lost):
+        unclaimed_too_long = room.status == "requested" and s.deadline_at is not None and s.deadline_at < now
+        end_overdue = room.end_requested is not None and (
+            room.end_requested_at is None or room.end_requested_at < now - timedelta(seconds=END_REQUEST_GRACE_SECONDS))
+        if room.transport == "fixture" and not (expired or lost or end_overdue):
             continue
-        if lost or expired or unclaimed_too_long:
-            reason = "agent_lost" if lost else ("deadline" if room.status != "requested" else "agent_error")
+        if lost or expired or unclaimed_too_long or end_overdue:
+            reason = room.end_requested if end_overdue else \
+                ("agent_lost" if lost else ("deadline" if room.status != "requested" else "agent_error"))
             _close_room(room)
-            if s is not None:
-                finalise(db, s, reason, room=room)
+            finalise(db, s, reason, room=room)
             closed += 1
+    # Provider cleanup that failed earlier (Daily unreachable when the call ended): retry until it succeeds or the
+    # room's own expiry has removed everyone.
+    for room in db.scalars(select(LiveInterviewRoom).where(LiveInterviewRoom.status == "ended",
+                                                           LiveInterviewRoom.transport == "daily",
+                                                           LiveInterviewRoom.provider_closed.is_(False))
+                           .with_for_update(skip_locked=True).limit(20)).all():
+        _delete_provider_room(room)
     return closed
 
 

@@ -52,7 +52,7 @@ LOW_CONFIDENCE = 0.75
 class Recorder(Protocol):
     """Where the call's transcript and telemetry go (the database in the agent service, a file in the PoC).
     Called progressively: every finished segment is saved as soon as it exists."""
-    async def segment(self, seg: dict) -> None: ...
+    async def segment(self, seg: dict) -> bool | None: ...
     async def event(self, kind: str, data: dict) -> None: ...
     async def finish(self, reason: str, summary: dict) -> None: ...
 
@@ -145,6 +145,7 @@ class InterviewDirector(FrameProcessor):
         self.talked_over: Step | None = None
         self.user_speaking = False
         self.answer_started: float | None = None
+        self.answer_ended: float | None = None  # when the candidate's latest fragment ended (not when it is saved)
         self.answer_conf: float | None = None
         self.undelivered: tuple | None = None  # snapshot to restore while the last decided step is unheard
         self.held = False
@@ -200,6 +201,7 @@ class InterviewDirector(FrameProcessor):
             return
         fragment = _new_user_text(frame.context, self.consumed_user)
         self.consumed_user = _user_count(frame.context)
+        self.answer_ended = time.time()
         low, started = self.conf.take()
         missed = self.interrupted_question
         if missed is not None and not self.held:
@@ -256,28 +258,32 @@ class InterviewDirector(FrameProcessor):
         self._cancel_hold()
         if self.held and self.answer:
             self.held, self.held_frame = False, None
-            await self._save_answer()
+            await self._save_answer("remark" if _asks_for_repeat(self.answer) else "answer")
 
     async def _decide(self, frame: LLMContextFrame, direction: FrameDirection):
         self.held, self.held_frame = False, None
-        await self._save_answer()
+        repeat_request = _asks_for_repeat(self.answer)
+        # "Could you repeat the question?" is a remark, never the scored answer to that question.
+        await self._save_answer("remark" if repeat_request else "answer")
         snap = self.d.snapshot()
         talked_over, self.talked_over = self.talked_over, None
         step = (self.d.after_continuation(self.answer, talked_over) if talked_over is not None
                 else self.d.after_answer(self.answer))
+        if repeat_request:
+            self.answer, self.answer_seq, self.answer_started, self.answer_conf = "", None, None, None
         if step.kind == "timeout":
             return
         self.undelivered = snap
         await self._send(step, frame.context, direction)
 
-    async def _save_answer(self):
+    async def _save_answer(self, kind: str = "answer"):
         q = self.d.current
         if self.answer_seq is None:
             self.answer_seq = self.next_seq()
         await self.rec.segment({
-            "seq": self.answer_seq, "speaker": "candidate", "kind": "answer",
+            "seq": self.answer_seq, "speaker": "candidate", "kind": kind,
             "question_id": q.id if q else None, "text": self.answer,
-            "started_at": self.answer_started, "ended_at": time.time(),
+            "started_at": self.answer_started, "ended_at": self.answer_ended or time.time(),
             "stt_confidence": self.answer_conf,
             "uncertain": self.answer_conf is not None and self.answer_conf < LOW_CONFIDENCE,
         })
@@ -437,7 +443,7 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
     runner = WorkerRunner(handle_sigint=False)
     await runner.add_workers(worker)
 
-    state = {"reason": None, "joined": False, "present": False, "started": time.time()}
+    state = {"reason": None, "joined": False, "present": False, "started": time.time(), "joins": 0, "opened": False}
     timers: list[asyncio.Task] = []
     reconnect_timer: asyncio.Task | None = None
 
@@ -455,11 +461,15 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         if state["reason"]:
             return
         state["reason"] = reason
-        await directing.flush_answer()
-        directing.accepting = False
-        await recorder.event("ending", {"reason": reason})
+        directing.accepting = False  # nothing new is decided from here on
+        timers.append(asyncio.create_task(cancel_if_stuck()))  # armed first: a failing write can't leave us running
+        try:
+            await directing.flush_answer()
+            await recorder.event("ending", {"reason": reason})
+        except Exception as exc:  # noqa: BLE001 - the call still ends; finish() records what it can
+            logger.warning(f"Saving the end of the call failed: {type(exc).__name__}")
+            telemetry.errors.append({"service": "recorder", "fatal": False})
         await worker.queue_frame(EndFrame())
-        timers.append(asyncio.create_task(cancel_if_stuck()))
 
     async def end_after(seconds: float, close_step):
         await asyncio.sleep(seconds)
@@ -494,7 +504,14 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
                 await speak_system(warning_text(int(left)), "warning")
                 await recorder.event("time_warning", {"seconds_left": int(left)})
             if left <= 0:
-                break
+                # The agent service syncs extensions every few seconds; ask the database before closing for time,
+                # and commit to the close there so an extension can't arrive after it.
+                confirm = getattr(recorder, "confirm_deadline", None)
+                new_deadline = await confirm() if confirm else None
+                if new_deadline is None or new_deadline <= time.time():
+                    break
+                cfg.deadline = new_deadline
+                continue
             await asyncio.sleep(0.5)
         if state["reason"]:
             return
@@ -543,15 +560,16 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
             return
         first = not state["joined"]
         state["joined"] = state["present"] = True
+        state["joins"] = join_no = state["joins"] + 1
         if reconnect_timer:
             reconnect_timer.cancel()
             reconnect_timer = None
         await recorder.event("candidate_joined", {"reconnect": not first})
         if first:
             timers.append(asyncio.create_task(deadline_watch()))
-        timers.append(asyncio.create_task(speak_when_ready(first)))
+        timers.append(asyncio.create_task(speak_when_ready(join_no)))
 
-    async def speak_when_ready(first: bool):
+    async def speak_when_ready(join_no: int):
         """Don't start talking before the candidate's page can play our audio: wait for the client's RTVI
         'client-ready' (our interview page sends it once audio is playing), or a few seconds (other clients),
         then a short pause."""
@@ -561,9 +579,10 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         except asyncio.TimeoutError:
             pass
         await asyncio.sleep(1.0)
-        if state["reason"] or not state["present"]:
-            return
-        directing.pending = director.opening() if first else director.resume()
+        if state["reason"] or not state["present"] or state["joins"] != join_no:
+            return  # the call ended, they left, or a newer join's task speaks instead
+        # The opening (disclosure and first question) until they have heard it, even if they rejoin before it plays.
+        directing.pending = director.opening() if not state["opened"] else director.resume()
         await worker.queue_frames([LLMRunFrame()])
 
     @transport.event_handler("on_participant_left")
@@ -584,6 +603,8 @@ async def run_call(cfg: CallConfig, director: Director, recorder: Recorder) -> s
         if not text.strip() or text.strip() in system_texts:
             return  # warnings and the time-up notice are recorded when they are queued
         directing.delivered(interrupted)
+        if step and step.kind == "intro":
+            state["opened"] = True
         await recorder.segment({
             "seq": directing.next_seq(), "speaker": "interviewer", "kind": step.kind if step else "other",
             "question_id": step.question.id if step and step.question else None, "text": text,

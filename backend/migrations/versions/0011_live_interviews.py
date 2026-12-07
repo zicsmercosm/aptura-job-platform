@@ -37,6 +37,8 @@ def upgrade() -> None:
         sa.Column("agent_id", sa.String(80), nullable=True),
         sa.Column("lease_until", sa.DateTime(timezone=True), nullable=True),
         sa.Column("end_requested", sa.String(32), nullable=True),
+        sa.Column("end_requested_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("provider_closed", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("joins", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("ended_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("end_reason", sa.String(32), nullable=True),
@@ -71,6 +73,21 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Live transcripts are interview evidence. Refuse to drop them (or room state) unless the operator has stopped the
+    # live agent, let open rooms close, taken a backup and opted in; see docs/live-interviews.md (Rollback).
+    import os
+
+    checks = {
+        "live transcript segment(s)": "SELECT count(*) FROM interview_transcript_segments",
+        "live interview room(s)": "SELECT count(*) FROM live_interview_rooms",
+        "live-format interview version(s)": "SELECT count(*) FROM interview_versions WHERE format = 'live'",
+        "interview session(s) with a chosen live/written mode": "SELECT count(*) FROM interview_sessions WHERE mode IS NOT NULL",
+    }
+    bind = op.get_bind()
+    found = [f"{n} {label}" for label, q in checks.items() if (n := bind.execute(sa.text(q)).scalar())]
+    if found and os.environ.get("APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE") != "1":
+        raise RuntimeError(f"This downgrade would delete {', '.join(found)}. Stop the live agent, wait until no room is "
+                           "open, back up the database, then rerun with APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1.")
     op.drop_table("interview_transcript_segments")
     op.drop_table("live_agent_heartbeats")
     op.drop_table("live_interview_rooms")

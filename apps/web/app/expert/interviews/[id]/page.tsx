@@ -329,6 +329,10 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const timed = !!(s.deadline_at && s.server_now);
   // Live format: the live call (or its outcome) replaces the question list, unless the expert chose the written format.
   const liveFlow = s.format === "live" && s.mode !== "written" && s.status !== "voided" && s.status !== "decided";
+  // A decided live interview keeps its read-only transcript next to the result (there are no written answers to show).
+  const liveDecided = s.format === "live" && s.mode === "live" && s.status === "decided";
+  const result = s.status === "decided" && <Card><p className="flex items-center gap-2 font-semibold">Result: <StatusBadge status={s.outcome ?? ""} /></p>{s.feedback && <p className="mt-1 text-sm">{s.feedback}</p>}
+    {s.outcome === "passed" && <p className="mt-2 text-xs text-muted">{s.valid_until ? `Reusable qualification until ${new Date(s.valid_until).toLocaleDateString()}. ` : ""}{s.note}</p>}</Card>;
   const answered = s.questions.filter((x) => s.answers[x.id]?.text || s.answers[x.id]?.audio_id).length;
   return (
     <>
@@ -345,8 +349,9 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
         <a className="text-primary hover:underline" href="/expert/support?category=assessment_adjustment">Need an adjustment?</a>
       </Card>
       {liveFlow && <LiveInterview id={id} onWritten={() => void q.refetch()} />}
+      {liveDecided && <div className="space-y-4">{result}<LiveInterview id={id} decided onWritten={() => void q.refetch()} /></div>}
       {s.status === "voided" && <Callout tone="neutral" title="This attempt was cancelled by the ops team">{s.voided_reason} It doesn&apos;t count against you.</Callout>}
-      {liveFlow ? null : s.status === "invited" ? (
+      {liveFlow || liveDecided ? null : s.status === "invited" ? (
         <div className="space-y-2">
           {s.duration_minutes && <p className="text-sm text-muted">The {s.duration_minutes}-minute timer starts when you press Start and keeps running if you leave the page. Answers save as you go.</p>}
           <Button onClick={() => start.mutate()} loading={start.isPending}>Start interview</Button>
@@ -375,8 +380,7 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
             {anyBusy && <span className="text-sm text-muted">Finish recording or saving first.</span>}
           </div>}
           {s.status === "submitted" || s.status === "evaluated" ? <Callout tone="info" title="Submitted for review">A person on the ops team reviews your answers and records the decision. You&apos;ll get a notification.</Callout> : null}
-          {s.status === "decided" && <Card><p className="flex items-center gap-2 font-semibold">Result: <StatusBadge status={s.outcome ?? ""} /></p>{s.feedback && <p className="mt-1 text-sm">{s.feedback}</p>}
-            {s.outcome === "passed" && <p className="mt-2 text-xs text-muted">{s.valid_until ? `Reusable qualification until ${new Date(s.valid_until).toLocaleDateString()}. ` : ""}{s.note}</p>}</Card>}
+          {result}
         </div>
       )}
     </>

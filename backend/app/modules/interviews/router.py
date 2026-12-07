@@ -1,7 +1,7 @@
 import uuid
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, File, UploadFile
+from fastapi import APIRouter, Depends, File, Response, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -233,30 +233,33 @@ class LiveJoinIn(BaseModel):
 
 @router.get("/interviews/live/availability")
 def live_availability(_: User = Depends(current_user), db: Session = Depends(get_db)):
-    return {**live.availability(db), "disclosure": live.DISCLOSURE}
+    return {**live.availability(db), "disclosure": live.disclosure()}
 
 
 @router.get("/me/interviews/{session_id}/live")
-def live_state(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+def live_state(session_id: uuid.UUID, response: Response, user: User = Depends(require_expert), db: Session = Depends(get_db)):
     e = experts.profile_for_user(db, user)
     s = service._mine(db, e, session_id, lock=True)
     service.finalise_if_expired(db, s)
     out = live.state(db, e, session_id, locked=s)
     db.commit()
+    response.headers["Cache-Control"] = "private, no-store"  # transcript and room token: never in shared caches
     return out
 
 
 @router.post("/me/interviews/{session_id}/live/join")
-def live_join(session_id: uuid.UUID, body: LiveJoinIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+def live_join(session_id: uuid.UUID, body: LiveJoinIn, response: Response, user: User = Depends(require_expert), db: Session = Depends(get_db)):
     out = live.join(db, experts.profile_for_user(db, user), user, session_id, body.consent)
     db.commit()
+    response.headers["Cache-Control"] = "private, no-store"  # transcript and room token: never in shared caches
     return out
 
 
 @router.post("/me/interviews/{session_id}/live/end")
-def live_end(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+def live_end(session_id: uuid.UUID, response: Response, user: User = Depends(require_expert), db: Session = Depends(get_db)):
     out = live.request_end(db, experts.profile_for_user(db, user), session_id)
     db.commit()
+    response.headers["Cache-Control"] = "private, no-store"  # transcript and room token: never in shared caches
     return out
 
 

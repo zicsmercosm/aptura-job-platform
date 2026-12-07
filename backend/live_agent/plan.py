@@ -220,7 +220,9 @@ Your step now: {step.directive}"""
 
 
 _REPEAT = re.compile(
-    r"\b(repeat|say (that|it) again|again please|(didn'?t|did not|couldn'?t|could not|can'?t|cannot) (hear|catch|get|understand)|"
+    # A request to repeat ("could you repeat that?"), not the word inside an answer ("I repeat the reconciliation").
+    r"\b((could|can|would|will) you (please )?(repeat|say)|please repeat|repeat (that|it|the question|please|again)\b(?!\s+\w+\s+(every|each|monthly|weekly))|"
+    r"say (that|it) again|again please|(didn'?t|did not|couldn'?t|could not|can'?t|cannot) (hear|catch|get|understand)|"
     r"pardon|come again|rephrase|cut (off|out)|missed (it|that|the question)|what was the question|what'?s the question|"
     r"you broke up|breaking up|one more time)\b", re.I)
 

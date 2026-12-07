@@ -19,6 +19,7 @@ import time
 import uuid
 
 from loguru import logger
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.core import clock
 from app.core.config import get_settings
@@ -32,6 +33,7 @@ from live_agent.plan import Director
 from live_agent.rooms import AGENT_ID, DbRecorder, claim, heartbeat, plan_from, renew, retire, sweep
 
 POLL_SECONDS = 2
+MAX_BACKOFF_SECONDS = 30
 SYNC_SECONDS = 3
 BOT_USER_ID = "aptura-ai-interviewer"
 
@@ -52,7 +54,9 @@ def prepare(room_id: uuid.UUID) -> tuple[CallConfig, Director, DbRecorder] | Non
     try:
         with DailyClient() as daily:
             bot_token = daily.create_token(room_name, user_id=BOT_USER_ID, user_name="Aptura AI interviewer",
-                                           expires_at=int(exp.timestamp()))
+                                           expires_at=int(exp.timestamp()), eject_at_expiry=False)
+        # Not ejected at expiry: the agent must stay to say the time-up line and save the end of the call; the
+        # room itself still closes at its expiry and the call has a hard stop.
     except DailyError as exc:
         logger.error(f"Room {room_name}: {exc}")
         with SessionLocal() as db:
@@ -73,12 +77,17 @@ def prepare(room_id: uuid.UUID) -> tuple[CallConfig, Director, DbRecorder] | Non
     return cfg, Director(plan, deadline=deadline), DbRecorder(room_id, session_id, model)
 
 
-async def run_room(room_id: uuid.UUID, controls: dict) -> None:
+async def run_room(room_id: uuid.UUID, controls: dict, stopping: asyncio.Event | None = None) -> None:
     prepared = await asyncio.to_thread(prepare, room_id)
     if prepared is None:
         return
     cfg, director, rec = prepared
     controls[room_id] = cfg
+    if stopping is not None and stopping.is_set():
+        # Shutdown began while this room was being prepared: it never starts, and is closed as a technical ending.
+        controls.pop(room_id, None)
+        await rec.finish("agent_shutdown", {"errors": [{"service": "agent", "fatal": False}]})
+        return
     try:
         reason = await run_call(cfg, director, rec)
         logger.info(f"Room {room_id} ended: {reason}")
@@ -105,39 +114,62 @@ async def main() -> None:
         except NotImplementedError:
             pass
     last_sync = 0.0
+    failures = 0
     logger.info(f"Live interview agent {AGENT_ID} started (max {s.live_interview_max_concurrent} concurrent calls)")
-    while not stopping.is_set():
-        for rid, t in list(running.items()):
-            if t.done():
-                running.pop(rid)
+    try:
+        while not stopping.is_set():
+            for rid, t in list(running.items()):
+                if t.done():
+                    running.pop(rid)
+            wait = POLL_SECONDS
+            try:
+                await _tick(s, ready, running, controls, stopping, last_sync)
+                if running and time.time() - last_sync >= SYNC_SECONDS:
+                    last_sync = time.time()
+                failures = 0
+            except SQLAlchemyError as exc:
+                # A database restart or network blip must not kill the service (and every call it runs): back off
+                # and retry. Running calls keep going; their leases are renewed once the database is back.
+                failures += 1
+                wait = min(MAX_BACKOFF_SECONDS, POLL_SECONDS * 2 ** min(failures, 5))
+                logger.warning(f"Database unavailable ({type(exc).__name__}); retrying in {wait}s")
+            try:
+                await asyncio.wait_for(stopping.wait(), timeout=wait)
+            except asyncio.TimeoutError:
+                pass
+    finally:
+        logger.info("Shutting down: ending running calls")
+        stopping.set()  # rooms still being prepared see this and don't start
+        for cfg in controls.values():
+            cfg.stop_reason = "agent_shutdown"
+            cfg.stop.set()
+        if running:
+            await asyncio.wait(running.values(), timeout=30)
         if ready:
-            await asyncio.to_thread(heartbeat, s.live_interview_max_concurrent, len(running))
-            await asyncio.to_thread(sweep)
-            for rid in await asyncio.to_thread(claim, s.live_interview_max_concurrent - len(running)):
-                running[rid] = asyncio.create_task(run_room(rid, controls))
-        if running and time.time() - last_sync >= SYNC_SECONDS:
-            last_sync = time.time()
-            for rid, (deadline, stop) in (await asyncio.to_thread(renew, list(running))).items():
-                cfg = controls.get(rid)
-                if cfg is None:
-                    continue
-                if deadline and abs(deadline - cfg.deadline) > 0.5:
-                    cfg.deadline = deadline  # audited extension: the call's own watcher picks it up
-                if stop and not cfg.stop.is_set():
-                    cfg.stop_reason = stop if stop in ("candidate_ended", "voided") else "room_closed"
-                    cfg.stop.set()
-        try:
-            await asyncio.wait_for(stopping.wait(), timeout=POLL_SECONDS)
-        except asyncio.TimeoutError:
-            pass
-    logger.info("Shutting down: ending running calls")
+            try:
+                await asyncio.to_thread(retire)
+            except SQLAlchemyError:
+                pass  # the heartbeat goes stale on its own within seconds
+
+
+async def _tick(s, ready: bool, running: dict, controls: dict, stopping: asyncio.Event, last_sync: float) -> None:
     if ready:
-        await asyncio.to_thread(retire)
-    for cfg in controls.values():
-        cfg.stop_reason = "agent_shutdown"
-        cfg.stop.set()
-    if running:
-        await asyncio.wait(running.values(), timeout=30)
+        await asyncio.to_thread(heartbeat, s.live_interview_max_concurrent, len(running))
+        await asyncio.to_thread(sweep)
+        for rid in await asyncio.to_thread(claim, s.live_interview_max_concurrent - len(running)):
+            running[rid] = asyncio.create_task(run_room(rid, controls, stopping))
+    if running and time.time() - last_sync >= SYNC_SECONDS:
+        for rid, (deadline, stop) in (await asyncio.to_thread(renew, list(running))).items():
+            cfg = controls.get(rid)
+            if cfg is None:
+                continue
+            if deadline and abs(deadline - cfg.deadline) > 0.5:
+                cfg.deadline = deadline  # audited extension: the call's own watcher picks it up
+            if stop == "deadline":
+                continue  # the call's own deadline watcher committed to this close and is saying the time-up line
+            if stop and not cfg.stop.is_set():
+                cfg.stop_reason = stop if stop in ("candidate_ended", "voided") else "room_closed"
+                cfg.stop.set()
 
 
 if __name__ == "__main__":

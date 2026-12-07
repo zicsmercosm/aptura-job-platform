@@ -236,6 +236,12 @@ def publication_problems(d: InterviewDefinition, v: InterviewVersion) -> list[st
             out.append("A live interview needs written answers enabled as its accessible alternative")
         if _PROTECTED.search(v.interviewer_instructions or ""):
             out.append("The interviewer instructions touch a protected characteristic")
+        # The live interviewer asks only the first max_questions main questions, while the written alternative
+        # requires every required question: both formats must ask for the same required answers.
+        main = [q for q in v.questions or [] if q.get("source") != "adaptive"]
+        if v.max_questions and any(q.get("required", True) for q in main[v.max_questions:]):
+            out.append(f"A live interview asks only its first {v.max_questions} question(s): put every required "
+                       "question within that limit, or raise the limit")
     return out
 
 

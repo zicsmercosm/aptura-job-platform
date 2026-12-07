@@ -20,7 +20,9 @@ function LiveTranscript({ live }: { live: LiveOps }) {
     <Card className="space-y-3" data-testid="live-transcript">
       <SectionHeader title="Live AI interview transcript" description="Speech-to-text from a spoken interview. No audio or video was recorded; nothing about voice, accent or appearance was analysed." />
       <p className="flex flex-wrap gap-1.5 text-xs">
-        {r && <Badge tone={r.end_reason && TECH_END.has(r.end_reason) ? "warning" : "neutral"}>Ended: {(r.end_reason ?? r.status).replaceAll("_", " ")}</Badge>}
+        {r && (r.status === "ended"
+          ? <Badge tone={r.end_reason && TECH_END.has(r.end_reason) ? "warning" : "neutral"}>Ended: {(r.end_reason ?? "ended").replaceAll("_", " ")}</Badge>
+          : <Badge tone="info">Call {r.status.replaceAll("_", " ")}</Badge>)}
         {r && <Badge>{r.joins} join{r.joins === 1 ? "" : "s"}</Badge>}
         {r?.transport === "fixture" && <Badge tone="warning">Test transport (scripted)</Badge>}
         {live.uncertain_segments > 0 && <Badge tone="warning">{live.uncertain_segments} unclear segment(s)</Badge>}

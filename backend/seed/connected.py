@@ -203,8 +203,24 @@ def _job_body(j: dict, **extra) -> dict:
     return {k: j[k] for k in JOB_KEYS if k in j} | {"assessment_version_ids": [s["version_id"] for s in j["steps"]]} | extra
 
 
+def _ensure_interview(ops, lib: dict, body: dict) -> str | None:
+    """Reuse an existing definition (publishing its draft if an earlier run stopped half-way) or create it. Returns
+    the latest published version id."""
+    d = lib.get(body["name"]) or ops.post("/ops/interview-library", body)
+    published = [v for v in d["versions"] if v["status"] == "published"]
+    if published:
+        return max(published, key=lambda v: v["version"])["id"]
+    draft = max((v for v in d["versions"] if v["status"] == "draft"), key=lambda v: v["version"], default=None)
+    return ops.post(f"/ops/interview-versions/{draft['id']}/publish", {})["id"] if draft else None
+
+
 def connected_demo(ops) -> None:
     if _done():
+        # Additions made after the first connected seed still install on databases that already have it.
+        lib = {d["name"]: d for d in ops.get("/ops/interview-library")}
+        if LIVE_INTERVIEW["name"] not in lib or not any(v["status"] == "published" for v in lib[LIVE_INTERVIEW["name"]]["versions"]):
+            print("Adding the experimental live AI interview to the library…")
+            _ensure_interview(ops, lib, LIVE_INTERVIEW)
         print("Connected-experience demo data already present.")
         return
     print("Seeding connected-experience data (job descriptions, interview library, onboarding resources, proposal guidance)…")
@@ -218,14 +234,9 @@ def connected_demo(ops) -> None:
     lib = {d["name"]: d for d in ops.get("/ops/interview-library")}
     versions = {}
     for body in (PY_INTERVIEW, CLINICAL_INTERVIEW, LIVE_INTERVIEW):
-        d = lib.get(body["name"]) or ops.post("/ops/interview-library", body)
-        published = [v for v in d["versions"] if v["status"] == "published"]
-        if published:
-            versions[body["name"]] = max(published, key=lambda v: v["version"])["id"]
-            continue
-        draft = max((v for v in d["versions"] if v["status"] == "draft"), key=lambda v: v["version"], default=None)
-        if draft:
-            versions[body["name"]] = ops.post(f"/ops/interview-versions/{draft['id']}/publish", {})["id"]
+        vid = _ensure_interview(ops, lib, body)
+        if vid:
+            versions[body["name"]] = vid
     ext = jobs.get("Senior reviewers: Atlas extension")
     py_version = versions.get(PY_INTERVIEW["name"])
     if ext and py_version and py_version not in {s["version_id"] for s in ext.get("interview_steps", [])}:

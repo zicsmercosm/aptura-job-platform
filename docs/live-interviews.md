@@ -60,7 +60,29 @@ Run locally with real providers (keys in your local `.env`, never committed):
 LIVE_INTERVIEW_ENABLED=true docker compose --profile live up -d --build
 ```
 
-Smoke test without the app: `python -m live_agent.poc --minutes 5 --join-wait 900` prints a Daily link to join.
+Smoke test without the app (runs in the agent image, which has the live dependencies and reads the keys from `.env`;
+it prints a Daily link to join):
+
+```bash
+LIVE_INTERVIEW_ENABLED=true docker compose --profile live run --rm live-agent \
+  python -m live_agent.poc --minutes 5 --join-wait 900
+```
+
+Ending a call: when the candidate presses End, the API records the request and the agent saves the answer in progress
+and finalises within a few seconds; if the agent doesn't, the sweeper finalises after 20 s. When time runs out, the
+agent re-reads the deadline from the database and commits to the close there, so an ops extension can't arrive after
+the time-up line. A Daily room whose deletion failed is retried by the sweeper.
+
+### Rollback
+
+1. Stop offering it: set `LIVE_INTERVIEW_ENABLED=false` for the API (the page then offers only the written format)
+   and restart the API.
+2. Drain: wait for running calls to end (they stop at their deadline, at most `LIVE_INTERVIEW_MAX_MINUTES` plus a
+   minute), or stop the agent (`docker compose --profile live stop live-agent`): running calls end as technical
+   endings, which ops can void so they never count as attempts.
+3. Back up the database before any schema rollback. Migration 0011's downgrade refuses to run while live data exists
+   unless `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set, because it drops transcripts and rooms.
+4. To turn it back on, opt in again with `LIVE_INTERVIEW_ENABLED=true` and start the agent.
 
 ## Data, processors and retention
 
@@ -92,7 +114,8 @@ Synthetic FP&A interview (three questions), 5-minute limit, one candidate on a l
 | 1 | Worked end to end. Pauses split one answer into several, so the questions ran out early. | Fragments joined into one answer. |
 | 2 | "Works nicely." An interruption at the start of Q2 let the model write its own question. | Every step except follow-ups is a fixed template. |
 | 3 | Short pauses moved on too early; closed 40 s early; goodbye said twice. | Hold before deciding; close threshold min(45 s, 15 %); one close. |
-| 4 | Warning exactly at T-60; no speech saved after the deadline; agent left 12 s after it. Opening not heard (audio started before the browser could play it). | Agent waits for the browser's ready signal + 1 s; the first sentence can't be interrupted; an interrupted question is re-asked. **Needs a re-run.** |
+| 4 | Warning exactly at T-60; no speech saved after the deadline; agent left 12 s after it. Opening not heard (audio started before the browser could play it). | Agent waits for the browser's ready signal + 1 s; the first sentence can't be interrupted; an interrupted question is re-asked. |
+| 5 (in the app) | "The experience was great"; the opening was heard. A no-turn fallback fired while the candidate was still talking, so Q2 and the goodbye were said twice and answers were cut; the agent failed to save telemetry. | Fallback armed only after the candidate stops speaking, nothing decided while they speak, an interrupted close waits for them; telemetry save fixed. These fixes and the later review fixes still need a live re-run. |
 
 Latency (run 1, p50): Haiku first token 0.36–0.53 s, Deepgram TTS first audio ~0.20 s, STT ~0.38 s; end of candidate
 speech to interviewer speech ~1.3–2.3 s (most of it is the deliberate hold that stops the interviewer cutting in).

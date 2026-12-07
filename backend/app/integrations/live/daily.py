@@ -33,8 +33,11 @@ class DailyClient:
         key = api_key or (s.daily_api_key.get_secret_value() if s.daily_api_key else None)
         if not key:
             raise DailyError("DAILY_API_KEY is not configured")
+        url = base_url or s.daily_api_url
+        if not str(url).startswith("https://"):
+            raise DailyError("DAILY_API_URL must use https (the API key is sent with every request)")
         self._client = httpx.Client(
-            base_url=base_url or s.daily_api_url, timeout=httpx.Timeout(15.0, connect=5.0), transport=transport,
+            base_url=url, timeout=httpx.Timeout(15.0, connect=5.0), transport=transport,
             headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
 
     def close(self) -> None:
@@ -53,9 +56,17 @@ class DailyClient:
             raise DailyError(f"Daily {op} failed ({type(exc).__name__})") from None
         if r.status_code in ok_statuses:
             return {}
-        if r.status_code >= 400:
+        if not 200 <= r.status_code < 300:  # redirects included: a change that didn't happen is never reported as done
             raise DailyError(f"Daily {op} failed (HTTP {r.status_code})")
-        return r.json() if r.content else {}
+        if not r.content:
+            return {}
+        try:
+            data = r.json()
+        except ValueError:
+            raise DailyError(f"Daily {op} returned an unexpected response") from None
+        if not isinstance(data, dict):
+            raise DailyError(f"Daily {op} returned an unexpected response")
+        return data
 
     def create_room(self, name: str, expires_at: int) -> DailyRoom:
         """A private room that ends the meeting at `expires_at` (eject_at_room_exp) and holds two participants: the
@@ -105,7 +116,8 @@ class DailyClient:
             "user_name": user_name[:60],
             "enable_screenshare": False,
             "start_cloud_recording": False,
-            "permissions": {"canAdmin": False, "canSend": ["audio", "video"]},
+            # Audio only: the camera preview stays in the candidate's browser and the interviewer has no video.
+            "permissions": {"canAdmin": False, "canSend": ["audio"]},
         }
         if not_before is not None:
             props["nbf"] = int(not_before)

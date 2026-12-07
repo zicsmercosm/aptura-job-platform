@@ -214,7 +214,10 @@ class Settings(BaseSettings):
         # Fail at startup, not on the first CV: a Bedrock id sent to OpenRouter (or the reverse) can only error.
         problems = []
         llm, emb = self.resolved_llm_provider, self.resolved_embedding_provider
-        checks = [(field.upper(), llm, self.resolved_model(cap), getattr(self, field)) for cap, field in LLM_CAPABILITIES.items()]
+        live_used = self.live_interview_enabled and self.live_interview_transport == "daily"
+        # The live interview model is only used by the live agent: an unused override never blocks the API's startup.
+        checks = [(field.upper(), llm, self.resolved_model(cap), getattr(self, field)) for cap, field in LLM_CAPABILITIES.items()
+                  if cap != "live_interview" or live_used]
         checks.append(("EMBEDDING_MODEL", emb, self.resolved_embedding_model, self.embedding_model))
         for label, provider, model, explicit in checks:
             if provider == "openrouter" and not _OPENROUTER_ID.match(model):

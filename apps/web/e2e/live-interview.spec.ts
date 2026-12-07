@@ -20,6 +20,9 @@ test("live interview: consent, scripted conversation, review transcript", async 
   const ctx = await browser.newContext({ permissions: ["microphone", "camera"] });
   const expert = await ctx.newPage();
   await login(expert, "tom.becker@example.com", /\/expert/);
+  // Only meaningful with the scripted fixture transport; with real providers (or the feature off) this is a manual check.
+  const avail = await (await expert.request.get("/api/v1/interviews/live/availability")).json();
+  test.skip(avail.transport !== "fixture", "Needs LIVE_INTERVIEW_ENABLED=true and LIVE_INTERVIEW_TRANSPORT=fixture");
   await expert.goto("/expert/interviews");
   const item = expert.getByTestId("catalogue-item").filter({ hasText: NAME });
   await item.getByRole("button", { name: /Start interview|Continue/ }).click();

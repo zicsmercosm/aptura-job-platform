@@ -23,7 +23,7 @@ type LiveState = {
   format: "live" | "async"; mode: "live" | "written" | null; status: string;
   availability: { available: boolean; transport: "daily" | "fixture" | null; reason: string | null; busy?: boolean };
   disclosure: string; deadline_at: string | null; server_now: string;
-  room: { status: string; end_reason: string | null; transport: string } | null; transcript: Segment[];
+  room: { status: string; end_reason: string | null; transport: string; ending?: boolean } | null; transcript: Segment[];
 };
 type Join = { room_url: string; token: string; transport: "daily" | "fixture"; deadline_at: string; server_now: string };
 type Conn = "idle" | "connecting" | "connected" | "reconnecting" | "disconnected" | "ended";
@@ -147,7 +147,7 @@ function Captions({ lines }: { lines: { key: string; who: string; text: string; 
   );
 }
 
-export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => void }) {
+export function LiveInterview({ id, onWritten, decided = false }: { id: string; onWritten: () => void; decided?: boolean }) {
   const qc = useQueryClient();
   const [conn, setConn] = useState<Conn>("idle");
   const live = useQuery({ queryKey: ["interview-live", id], queryFn: () => api<LiveState>(`/me/interviews/${id}/live`),
@@ -160,8 +160,11 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
   const [level, setLevel] = useState(0);
   const [question, setQuestion] = useState<{ text: string; n: number; total: number } | null>(null);
   const [warning, setWarning] = useState(false);
-  const [botLines, setBotLines] = useState<{ key: string; who: string; text: string }[]>([]);
+  // The interviewer's latest words from the call itself, shown until the saved transcript catches up.
+  const [liveCaption, setLiveCaption] = useState<string | null>(null);
   const client = useRef<Client | null>(null);
+  const mutedRef = useRef(false); // survives reconnects: a muted candidate stays muted in the new connection
+  const generation = useRef(0); // bumped on every teardown; a connection from an older generation is discarded
   const audio = useRef<HTMLAudioElement>(null);
   const wanted = useRef(false); // true while the candidate means to be in the call (so a drop is a reconnect, not an end)
   const s = live.data;
@@ -169,6 +172,7 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
   const ended = !!s && (s.status !== "in_progress" && s.status !== "invited" || s.room?.status === "ended");
 
   const teardown = useCallback(async () => {
+    generation.current += 1;
     wanted.current = false;
     const c = client.current;
     client.current = null;
@@ -178,17 +182,21 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
 
   const connect = useCallback(async (j: Join) => {
     if (j.transport === "fixture") { setConn("connected"); return; } // scripted, labelled test transport: no media at all
-    const [{ PipecatClient }, { DailyTransport }] = await Promise.all([import("@pipecat-ai/client-js"), import("@pipecat-ai/daily-transport")]);
     await teardown();
+    const gen = generation.current;
+    const [{ PipecatClient }, { DailyTransport }] = await Promise.all([import("@pipecat-ai/client-js"), import("@pipecat-ai/daily-transport")]);
+    if (gen !== generation.current) return; // ended or replaced while the library loaded
     wanted.current = true;
+    const current = () => gen === generation.current;
     const c = new PipecatClient({
-      transport: new DailyTransport(), enableMic: true, enableCam: false,
+      transport: new DailyTransport(), enableMic: !mutedRef.current, enableCam: false,
       callbacks: {
         onTransportStateChanged: (st: string) => {
+          if (!current()) return;
           if (st === "ready" || st === "connected") setConn("connected");
           else if (st === "connecting" || st === "authenticating" || st === "initializing") setConn((c0) => (c0 === "reconnecting" ? c0 : "connecting"));
         },
-        onDisconnected: () => setConn(wanted.current ? "disconnected" : "ended"),
+        onDisconnected: () => { if (current()) setConn(wanted.current ? "disconnected" : "ended"); },
         onBotStartedSpeaking: () => setSpeaking(true),
         onBotStoppedSpeaking: () => { setSpeaking(false); setLevel(0); },
         onClientBotAudioLevel: (v: number) => setLevel(v),
@@ -200,8 +208,8 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
           }
         },
         onBotOutput: (d: { text: string; spoken?: boolean; aggregated_by?: string }) => {
-          if (!d.text?.trim() || d.aggregated_by === "word") return;
-          setBotLines((ls) => [...ls.slice(-30), { key: `b${Date.now()}${ls.length}`, who: "Interviewer", text: d.text }]);
+          if (!current() || !d.text?.trim() || d.aggregated_by === "word") return;
+          setLiveCaption(d.text.trim());
         },
         onServerMessage: (m: { type?: string; question?: string | null; question_number?: number; question_total?: number }) => {
           if (m?.type === "interview_step" && m.question) setQuestion({ text: m.question, n: m.question_number ?? 1, total: m.question_total ?? 1 });
@@ -213,6 +221,7 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
     client.current = c;
     setConn("connecting");
     await c.connect({ url: j.room_url, token: j.token });
+    if (!current()) await c.disconnect().catch(() => undefined); // torn down while connecting
   }, [id, qc, teardown]);
 
   const join = useMutation({
@@ -224,12 +233,14 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
     },
     onError: (e) => {
       toast.error((e as Error).message);
+      setConn((c) => (c === "reconnecting" ? "disconnected" : c)); // a failed rejoin offers Reconnect again
       if (e instanceof ApiError && (e.code === "interview_time_up" || e.code === "live_ended")) void qc.invalidateQueries({ queryKey: ["interview", id] });
     },
   });
   const end = useMutation({
     mutationFn: () => post<LiveState>(`/me/interviews/${id}/live/end`),
     onSuccess: async (v) => { qc.setQueryData(["interview-live", id], v); setConfirmEnd(false); await teardown(); setConn("ended"); void qc.invalidateQueries({ queryKey: ["interview", id] }); },
+    // The server may take a few seconds to save the last answer: the page shows "Finishing" until it reports ended.
     onError: (e) => toast.error((e as Error).message),
   });
   const written = useMutation({
@@ -248,22 +259,43 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
   // A dropped connection within the time limit: rejoin with a fresh token (the deadline never moves).
   const reconnect = () => { setConn("reconnecting"); join.mutate(); };
 
-  if (live.isLoading || !s) return <Card><p className="text-sm text-muted">Loading the live interview…</p></Card>;
+  if (!s) {
+    if (live.isError) {
+      return (
+        <Callout tone="warning" title="The live interview couldn't load" action={<Button size="sm" onClick={() => void live.refetch()} loading={live.isFetching}>Try again</Button>}>
+          {(live.error as Error)?.message ?? "Check your connection and try again."} The timer only starts when you join.
+        </Callout>
+      );
+    }
+    return <Card><p className="text-sm text-muted">Loading the live interview…</p></Card>;
+  }
+  // The saved transcript, in the order it happened, is what the captions show. During a call the interviewer's latest
+  // words arrive faster from the call itself: shown on their own line until the transcript has them.
   const transcriptLines = s.transcript.filter((x) => x.speaker !== "system").map((x) => ({
     key: `s${x.seq}`, who: x.speaker === "candidate" ? "You" : "Interviewer", text: x.text, uncertain: x.uncertain }));
-  // During a Daily call the interviewer's lines arrive instantly from the call; the saved transcript adds your answers.
-  const lines = conn === "connected" && s.room?.transport === "daily"
-    ? [...botLines, ...transcriptLines.filter((l) => l.who === "You")].slice(-40) : transcriptLines;
+  const lastSaved = [...transcriptLines].reverse().find((l) => l.who === "Interviewer")?.text.trim() ?? "";
+  const pendingCaption = conn === "connected" && s.room?.transport === "daily" && liveCaption && !lastSaved.includes(liveCaption) ? liveCaption : null;
+  const lines = transcriptLines.slice(-40);
   const mm = remaining === null ? null : Math.floor(remaining / 60_000), ss = remaining === null ? null : Math.floor((remaining % 60_000) / 1000);
 
   if (ended) {
     const reason = s.room?.end_reason ?? "";
     return (
       <div className="space-y-4" data-testid="live-ended">
-        {TECHNICAL.has(reason)
+        {decided ? null : TECHNICAL.has(reason)
           ? <Callout tone="warning" title="The interview stopped because of a technical problem">This isn&apos;t counted as a fail. What you said was saved, and the ops team has been told. They can review it or cancel this attempt so it doesn&apos;t count.</Callout>
           : <Callout tone="info" title={END_TEXT[reason] ?? "The live interview has ended"}>What you said was saved as a transcript and sent for review. A person on the ops team reviews it and records the decision. You&apos;ll get a notification.</Callout>}
         {transcriptLines.length > 0 && <Card className="space-y-2"><h2 className="font-semibold">Transcript</h2><Captions lines={transcriptLines} /></Card>}
+      </div>
+    );
+  }
+
+  if (s.room?.ending) {
+    return (
+      <div data-testid="live-finishing">
+        <Callout tone="info" title="Finishing your interview…" role="status">
+          Saving your last answer and closing the call. This takes a few seconds.
+        </Callout>
       </div>
     );
   }
@@ -315,7 +347,7 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
         <div className="flex flex-wrap items-center justify-between gap-3">
           <SpeakingIndicator speaking={speaking} level={level} />
           <div className="flex gap-2">
-            <Button size="sm" variant="secondary" aria-pressed={muted} onClick={() => { const m = !muted; setMuted(m); client.current?.enableMic(!m); }}>
+            <Button size="sm" variant="secondary" aria-pressed={muted} onClick={() => { const m = !muted; mutedRef.current = m; setMuted(m); client.current?.enableMic(!m); }}>
               {muted ? <><MicOff className="size-4" aria-hidden />Unmute</> : <><Mic className="size-4" aria-hidden />Mute</>}
             </Button>
             <Button size="sm" variant="danger" onClick={() => setConfirmEnd(true)}><PhoneOff className="size-4" aria-hidden />End interview</Button>
@@ -325,6 +357,7 @@ export function LiveInterview({ id, onWritten }: { id: string; onWritten: () => 
         {question && <div className="rounded-lg border border-border p-3" data-testid="current-question">
           <p className="text-xs text-muted">Question {question.n} of {question.total}</p><p className="font-medium">{question.text}</p></div>}
         <Captions lines={lines} />
+        {pendingCaption && <p className="text-sm text-muted" data-testid="live-caption"><span className="font-medium">Interviewer (live): </span>{pendingCaption}</p>}
         <p className="flex items-center gap-2 text-xs text-muted"><CheckCircle2 className="size-3.5" aria-hidden />Answer out loud. Your answers are saved as you go. Ask the interviewer to repeat a question at any time.</p>
       </Card>
       <Modal open={confirmEnd} onClose={() => setConfirmEnd(false)} title="End the interview now?"
