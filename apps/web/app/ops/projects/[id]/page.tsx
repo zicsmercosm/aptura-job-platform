@@ -208,7 +208,12 @@ function MatchList({ p }: { p: Project }) {
   if (isTask && minTasks) params.set("min_spare_tasks", String(clamp(Math.round(Number(minTasks)), 0, 100000)));
   if (skills.trim()) params.set("skills", skills);
   const qs = params.toString();
-  const { data, error } = useQuery({ queryKey: ["matches", p.id, qs], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?${qs}`), placeholderData: (prev) => prev });
+  const { data: fresh, error } = useQuery({ queryKey: ["matches", p.id, qs], queryFn: () => api<Matches>(`/ops/projects/${p.id}/matches?${qs}`), placeholderData: (prev) => prev });
+  // A failed query has no data (placeholder data only covers loading), so the last successful ranking stays on screen
+  // with the error above it, and the filters stay usable to correct the input or retry.
+  const [last, setLast] = useState<Matches | undefined>(undefined);
+  if (fresh && fresh !== last) setLast(fresh); // adjusting state while rendering, as React documents for derived state
+  const data = fresh ?? last;
   const memberIds = new Set(p.memberships.filter((m) => ACTIVE.includes(m.status)).map((m) => m.expert_id));
   const reset = <T,>(set: (v: T) => void) => (v: T) => { set(v); setPage(1); };
   // Keep the controls on screen when a query fails, so the input that caused it can be corrected.

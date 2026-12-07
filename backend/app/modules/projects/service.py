@@ -105,7 +105,14 @@ def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Pro
     if has_members and body.interview_version_ids is not None and list(dict.fromkeys(body.interview_version_ids)) != old:
         raise DomainError("use_interview_transition", "This project has invitations, so its interviews change only through "
                           "the interview library's 'Use on jobs and projects' step, with a reason.", 409)
+    old_range = p.task_minutes
     _apply(db, p, body)
+    if p.task_minutes != old_range:
+        # Task-based demand is planned at the slowest expected pace: open requests follow the new range, so their
+        # tasks, minute target and remaining tasks stay on one planning range.
+        from app.modules.workforce import staffing
+
+        staffing.retarget_task_requests(db, p, actor)
     enqueue(db, "project.changed", {"project_id": str(p.id)}, f"project:{p.id}:{clock.now().timestamp()}")
     audit.record(db, actor_id=actor.id, entity_type="project", entity_id=p.id, action="project_updated")
     return p

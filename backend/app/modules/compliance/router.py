@@ -92,7 +92,7 @@ Workflow = Literal["proposals", "assessments", "interviews", "onboarding", "staf
 
 class ProjectPolicyIn(BaseModel):
     rules: dict[str, Any] = Field(default_factory=dict)
-    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
+    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=cp.MAX_PROJECT_DECLARATIONS)
     notes: str = Field("", max_length=2000)
     applies_to: list[Workflow] | None = Field(default=None, min_length=1)  # None: keep the current version's workflows
 
@@ -101,7 +101,7 @@ class CheckIn(BaseModel):
     level: Literal["project", "assessment", "proposal"]
     project_id: uuid.UUID | None = None
     rules: dict[str, Any] = Field(default_factory=dict)
-    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=5)
+    declarations: list[PolicyDeclarationIn] = Field(default_factory=list, max_length=cp.MAX_PROJECT_DECLARATIONS)
 
 
 @router.get("/compliance/policies")

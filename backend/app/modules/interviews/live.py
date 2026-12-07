@@ -179,7 +179,8 @@ def choose_written(db: Session, expert: ExpertProfile, session_id: uuid.UUID) ->
     return s
 
 
-def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, consent: bool) -> dict:
+def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, consent: bool,
+         declarations: list[str] | None = None) -> dict:
     """Start (or rejoin) the live interview: one private room per session, a fresh short-lived room-scoped token for
     this candidate only. Rejoining never moves the deadline."""
     from app.modules.interviews import service
@@ -212,7 +213,7 @@ def join(db: Session, expert: ExpertProfile, user: User, session_id: uuid.UUID, 
     s.mode = "live"
     db.flush()  # service.start re-reads the row under its lock
     if s.status == "invited":
-        service.start(db, expert, s.id)  # sets started_at and the server deadline, audited; attempt rules unchanged
+        service.start(db, expert, s.id, declarations)  # sets started_at and the server deadline, audited; attempt rules unchanged
     else:
         service._open(s)
     if s.deadline_at is None:

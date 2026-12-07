@@ -11,7 +11,7 @@ import uuid
 from sqlalchemy import exists, func, literal, or_, select
 from sqlalchemy.orm import Session
 
-from app.core.errors import not_found
+from app.core.errors import conflict, not_found
 from app.modules.access.scope import Scope
 
 
@@ -210,6 +210,20 @@ def check_any(scope: Scope, projects: set[uuid.UUID | None], permission: str | N
         elif scope.can_access(pid):
             return
     raise not_found(what)
+
+
+def check_decide(scope: Scope, projects: set[uuid.UUID | None], permission: str, what: str) -> None:
+    """Deciding a shared result changes every project it counts for (requirements, readiness, application review). The
+    decider must manage all of them: an admin, a holder of the platform permission, or ops assigned to every linked
+    project. Ops who can see the record but not all its projects get a 409 that names the reason, not a partial
+    decision."""
+    if scope.is_admin or permission in scope.permissions:
+        return
+    if all(pid is not None and scope.can_access(pid) for pid in projects):
+        return
+    raise conflict("decision_spans_projects",
+                   f"This {what.lower()} also counts for a project you don't manage, so a talent owner or an admin "
+                   "decides it")
 
 
 def attempt(db: Session, scope: Scope, attempt_id: uuid.UUID):

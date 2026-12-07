@@ -138,6 +138,11 @@ def _tm_cols(comp: dict) -> dict:
     return {"min_minutes_per_task": tm[0] if tm else None, "max_minutes_per_task": tm[1] if tm else None}
 
 
+def _terms(comp: dict) -> dict:
+    return {"rate": comp["rate"], "currency": comp["currency"], "rate_unit": comp["rate_unit"],
+            "rate_basis": comp["basis"], **_tm_cols(comp)}
+
+
 def _snapshot_tm(i: StaffingInterest) -> tuple[int, int] | None:
     return (i.min_minutes_per_task, i.max_minutes_per_task) if i.min_minutes_per_task and i.max_minutes_per_task else None
 
@@ -521,11 +526,13 @@ def respond(db: Session, expert: ExpertProfile, interest_id: uuid.UUID, action: 
             if minutes > room:
                 raise conflict("exceeds_weekly_limit", "That would take you over the weekly limit",
                                [Blocker("exceeds_weekly_limit", f"At most {max(0, room) / 60:g}h more this week")])
-        comp = compensation(db, r, expert.id)
+        # Compensation is fixed by the expert's first answer, at the rate (and task range) shown to them then: an
+        # unanswered opportunity shows the current terms, an answered one shows the saved terms. So a later hours
+        # change, or a new answer after withdrawing, keeps the saved terms, and ops never see a rate the expert didn't.
+        terms = _terms(compensation(db, r, expert.id)) if i.status == "awaiting_response" else {}
         _set(i, "interested", actor.id, interested_minutes=minutes, responded_at=clock.now(),
              confirmed_total_minutes=confirmed_total if confirmed_total is not None else i.confirmed_total_minutes,
-             rate=comp["rate"], currency=comp["currency"], rate_unit=comp["rate_unit"], rate_basis=comp["basis"],
-             **_tm_cols(comp))
+             **terms)
     audit.record(db, actor_id=actor.id, entity_type="staffing_interest", entity_id=i.id, expert_id=expert.id,
                  action=f"staffing_interest_{i.status}", project_id=r.project_id,
                  meta={"request_id": str(r.id), "minutes": i.interested_minutes, "week_start": i.week_start.isoformat()})
@@ -544,15 +551,26 @@ def _for_reservation(db: Session, res: AllocationReservation) -> StaffingInteres
                                                     StaffingInterest.week_start == res.week_start))
 
 
+def _linked_live(db: Session, i: StaffingInterest) -> bool:
+    """Whether the offer linked to this interest can still be answered (status 'offered' and not past its deadline,
+    even if the expiry sweep hasn't marked it yet)."""
+    cur = db.get(AllocationReservation, i.reservation_id) if i.reservation_id else None
+    return cur is not None and cur.status == "offered" and cur.expires_at > clock.now()
+
+
 def offer_issued(db: Session, res: AllocationReservation) -> None:
     i = _for_reservation(db, res)
-    # A replacement offer after the expert declined (or withdrew) is linked too, so its answer updates the interest.
-    if i is not None and i.status in ("awaiting_response", "interested", "declined", "withdrawn"):
+    if i is None:
+        return
+    # A replacement offer after the expert declined (or withdrew) is linked too, and so is one issued after the linked
+    # offer's deadline but before the sweep marked it expired: the newest live offer is the one its answer updates.
+    if i.status in ("awaiting_response", "interested", "declined", "withdrawn") or (
+            i.status == "offer_issued" and i.reservation_id != res.id and not _linked_live(db, i)):
         _set(i, "offer_issued", res.offered_by, reservation_id=res.id)
 
 
 def offer_answered(db: Session, res: AllocationReservation) -> None:
-    """Called after an expert accepts or declines an offer (and when an offer is released)."""
+    """Called after an expert accepts or declines an offer (and when an offer is released or expires)."""
     i = _for_reservation(db, res)
     if i is None or i.reservation_id != res.id:
         return

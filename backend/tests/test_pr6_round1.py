@@ -206,10 +206,10 @@ def test_an_interrupted_seed_reuses_its_staffing_request(world):
 
     admin = world["admin"]
     a = world["A"]
-    assert _existing_request(a["id"], "Python code-evaluation sprint") is None
+    assert _existing_request(a["id"], "Python code-evaluation sprint", NEXT) is None
     req = admin.ok("POST", f"{API}/ops/projects/{a['id']}/staffing-requests", 201, json={
         "week_start": NEXT, "mode": "incremental", "hours": 40, "opportunity_title": "Python code-evaluation sprint"})
-    assert _existing_request(a["id"], "Python code-evaluation sprint") == {"id": req["id"]}
+    assert _existing_request(a["id"], "Python code-evaluation sprint", NEXT) == {"id": req["id"]}
 
 
 # --- #39-#42: shared qualifications and library permissions -----------------------------------------------------

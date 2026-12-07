@@ -130,8 +130,11 @@ Project policies are now built in a workspace with four tiers (details in [PROJE
 workflow is required, so no enforcement path can apply a policy where it doesn't. `latest_project_policy` is for
 version bookkeeping and display only. Declarations of a policy that covers **staffing** offers are confirmed with the
 acceptance of the offer (the offer lists them; `project_declaration_missing` blocks an acceptance without them), and
-team members can confirm them ahead of time on the project's declarations page. Joining a project still asks only what
-onboarding covers. A free-form save keeps the current version's workflows (unless the request names others) and its
+team members can confirm them ahead of time on the project's declarations page. A refused acceptance records none of
+them. Declarations of a policy that covers **interviews** are confirmed before the interview starts
+(`policy.interview_start_check`, recorded against the session; the start and live-join requests carry them, and the
+interview page lists them with checkboxes). Joining a project still asks only what onboarding covers. The project
+policy editor, the save endpoint and the dry run accept up to `MAX_PROJECT_DECLARATIONS` declarations. A free-form save keeps the current version's workflows (unless the request names others) and its
 template lineage.
 Ops see and change only their own projects' policies; the free-form policy endpoint now needs `compliance.manage`.
 The assistant recommends templates and drafts wording for the selected project only; it can't publish.

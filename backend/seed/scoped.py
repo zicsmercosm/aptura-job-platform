@@ -42,17 +42,22 @@ def _mark(admin_email: str, marker: str) -> None:
         db.commit()
 
 
-def _existing_request(project_id: str, title: str) -> dict | None:
+def _existing_request(project_id: str, title: str, week_start: str) -> dict | None:
     """The demo staffing request from an earlier, interrupted run (its endpoint commits before the seed finishes), so a
-    rerun resumes with it instead of creating a second request, opportunity cards and notifications."""
+    rerun resumes with it instead of creating a second request, opportunity cards and notifications. Only a request
+    for the same week that still takes responses is reused: a rerun after it closed creates a usable one."""
     import uuid
+    from datetime import date
 
+    from app.modules.workforce.interest import accepting_responses
     from app.modules.workforce.models import StaffingRequest
 
     with SessionLocal() as db:
-        rid = db.scalar(select(StaffingRequest.id).where(StaffingRequest.project_id == uuid.UUID(project_id),
-                                                        StaffingRequest.opportunity_title == title)
-                        .order_by(StaffingRequest.created_at).limit(1))
+        rows = db.scalars(select(StaffingRequest).where(StaffingRequest.project_id == uuid.UUID(project_id),
+                                                        StaffingRequest.opportunity_title == title,
+                                                        StaffingRequest.week_start == date.fromisoformat(week_start))
+                          .order_by(StaffingRequest.created_at)).all()
+        rid = next((r.id for r in rows if accepting_responses(r)), None)
     return {"id": str(rid)} if rid else None
 
 
@@ -69,8 +74,9 @@ def task_demo(ops, *, admin_email: str) -> bool:
         "description": "Review short AI-written Python snippets, one task at a time. Paid per accepted review (demo data).",
         "mandatory_skills": ["Python"], "preferred_skills": ["Code review"], "domains": ["Software"],
         "default_rate": 4.5, "currency": "USD", "pay_basis": "task", "min_minutes_per_task": 8, "max_minutes_per_task": 15})
-    req = _existing_request(vela["id"], "Per-task Python review batch") or ops.post(f"/ops/projects/{vela['id']}/staffing-requests", {
-        "week_start": calendar.next_week().isoformat(), "mode": "incremental", "tasks": 500, "skills": ["Python"],
+    week = calendar.next_week().isoformat()
+    req = _existing_request(vela["id"], "Per-task Python review batch", week) or ops.post(f"/ops/projects/{vela['id']}/staffing-requests", {
+        "week_start": week, "mode": "incremental", "tasks": 500, "skills": ["Python"],
         "role": "Task reviewer", "notes": "500 review tasks for next week (demo data).",
         "opportunity_title": "Per-task Python review batch",
         "opportunity_summary": "Short, self-contained Python reviews. Paid per accepted task; work when it suits you.",
@@ -131,7 +137,7 @@ def scoped_demo(ops, *, admin_email: str, finance_email: str, password: str) -> 
     atlas = projects.get(ATLAS)
     if atlas is not None:
         week = calendar.next_week().isoformat()
-        req = _existing_request(atlas["id"], "Python code-evaluation sprint") or ops.post(f"/ops/projects/{atlas['id']}/staffing-requests", {
+        req = _existing_request(atlas["id"], "Python code-evaluation sprint", week) or ops.post(f"/ops/projects/{atlas['id']}/staffing-requests", {
             "week_start": week, "mode": "incremental", "hours": 400, "skills": ["Python"], "urgency": "urgent",
             "role": "Code reviewer", "notes": "Client launch: 400 extra review hours needed next week (demo data).",
             "opportunity_title": "Python code-evaluation sprint",

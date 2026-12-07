@@ -101,8 +101,11 @@ export function routeAfterSwitch(pathname: string, next: Selection): string | nu
   const parts = pathname.split("/").filter(Boolean); // ["ops", section, id, ...]
   if (parts[0] !== "ops" || parts.length < 3 || parts[2] === "new") return null; // lists and create forms stay
   if (parts[1] === "projects") return next !== "all" && next !== "platform" && next !== "none" ? `/ops/projects/${next}` : "/ops/projects";
-  return `/ops/${parts[1]}`;
+  return `/ops/${LIST_OF[parts[1]] ?? parts[1]}`;
 }
+
+/** Record sections whose list lives under another path. */
+const LIST_OF: Record<string, string> = { experts: "talent" };
 
 export function ProjectSwitcher({ className, id = "project-switcher" }: { className?: string; id?: string }) {
   const { info, selection, select: apply } = useProjectScope();

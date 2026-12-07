@@ -270,6 +270,25 @@ def project_declarations(db: Session, project_id: uuid.UUID, workflows: tuple[st
     return out
 
 
+def interview_declarations(db: Session, project_ids) -> list[Declaration]:
+    """What an expert confirms before starting an interview: the declarations of each project the interview counts for
+    whose current policy version applies to interviews. Interviews outside any project ask for none."""
+    out: list[Declaration] = []
+    for pid in dict.fromkeys(p for p in project_ids if p is not None):
+        pp = current_project_policy(db, pid, "interviews")
+        if pp:
+            out += _extra(f"project:{pid}", str(pp.version), pp.declarations)
+    return out
+
+
+def interview_start_check(db: Session, user_id: uuid.UUID, session, project_ids, given: list[str] | None) -> None:
+    """Before an interview starts: every outstanding interview declaration must be ticked (422 with findings
+    otherwise). Confirmed ones are recorded against the session, at the policy version the expert saw."""
+    outstanding = declared(db, "interview", session.id, interview_declarations(db, project_ids))
+    enforce(Decision(missing_declarations(outstanding, given)))
+    record_declarations(db, user_id, "interview", session.id, outstanding)
+
+
 def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] | None = None) -> list[Declaration]:
     """Declarations for an assessment version, plus those of every project that uses it for this expert: the strictest
     combination applies, so the order in which memberships were created can never drop a project's rule."""
@@ -686,7 +705,7 @@ def confirmed_violation_ids(db: Session, expert_id) -> list[str]:
 
 def membership_findings(db: Session, membership, *, stage: str, reviewed_violation_ids: list[str] | None = None,
                         confirmed_ids: list[str] | None = None,
-                        workflows: tuple[str, ...] = ("onboarding",)) -> list[Finding]:
+                        workflows: tuple[str, ...] = ("onboarding",), given: list[str] | None = None) -> list[Finding]:
     """Project declarations at the current project policy version, plus confirmed violations (human review).
 
     reviewed_violation_ids: the violations ops reviewed when giving an earlier reason (a staffing offer). A violation
@@ -694,10 +713,12 @@ def membership_findings(db: Session, membership, *, stage: str, reviewed_violati
     confirmed_ids: the violations the caller already read (with the expert row locked), so what it records as reviewed
     is exactly what this check evaluated.
     workflows: whose project declarations are required. Accepting a staffing offer adds "staffing" (the expert confirms
-    those declarations with the acceptance); making the offer checks only what joining required."""
+    those declarations with the acceptance); making the offer checks only what joining required.
+    given: declaration keys ticked in this request. They count as made for this check; the caller records them only
+    if the step succeeds, so a refused step never leaves a confirmation that later steps would rely on."""
     out = []
     missing = declared(db, "membership", membership.id, project_declarations(db, membership.project_id, workflows))
-    for d in missing:
+    for d in (x for x in missing if x.key not in set(given or [])):
         out.append(Finding("project_declaration_missing", d.policy_id, d.policy_version, "blocked",
                            f"The expert hasn't made the project declaration: {d.text}",
                            "The expert confirms it when accepting the invitation (or again after a policy change)",

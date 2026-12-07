@@ -10,6 +10,9 @@ import { date, dateTime, label } from "@/lib/format";
 import type { Membership, Profile } from "@/lib/types";
 
 /** Talent discovery: what an ops user sees about an expert with no link to their projects. */
+type FullAttempt = { id: string; assessment: string; version: number; attempt_no: number; status: string; auto_score: number | null; final_score: number | null; grading_source: string | null; decision_reason: string | null; submitted_at: string | null; valid_until: string | null; evidence_only?: false };
+type EvidenceAttempt = { id: string; assessment: string; version: number; status: string; final_score: number | null; valid_until: string | null; evidence_only: true };
+
 type Summary = {
   access: "summary";
   summary: { id: string; full_name: string; headline: string | null; years_experience: number | null; country: string | null;
@@ -22,7 +25,9 @@ type Rec = {
   profile: Profile;
   readiness: { ready: boolean; offer: string; identity: string; identity_reason: string | null; msa: string; blockers: { code: string; message: string }[] };
   applications: { id: string; job_id: string; job_title: string; job_type: string; status: string; submitted_at: string; decision_reason: string | null; steps: { name: string; status: string; carried_over: boolean }[] }[];
-  attempts: { id: string; assessment: string; version: number; attempt_no: number; status: string; auto_score: number | null; final_score: number | null; grading_source: string | null; decision_reason: string | null; submitted_at: string | null; valid_until: string | null }[];
+  // Project access: an attempt that counts for another project arrives as evidence only (score and validity, no
+  // attempt number, dates or review link, because its review page is outside this operator's projects).
+  attempts: (FullAttempt | EvidenceAttempt)[];
   offers: { id: string; status: string; rate: string | null; currency: string; created_at: string }[];
   identity: { id: string; status: string; document_type: string; document_id: string | null; reason: string | null; created_at: string }[];
   // Project access gets name, version and signing date only.
@@ -99,8 +104,12 @@ export default function ExpertRecord({ params }: { params: Promise<{ id: string 
             {r.attempts.length === 0 ? <p className="text-sm text-muted">None.</p> : (
               <table className="w-full text-sm"><tbody>{r.attempts.map((t) => (
                 <tr key={t.id} className="border-t border-border first:border-t-0">
-                  <td className="py-2"><Link href={`/ops/reviews/${t.id}`} className="hover:text-primary">{t.assessment} v{t.version}</Link><p className="text-xs text-muted">Attempt {t.attempt_no} · {dateTime(t.submitted_at)}{t.valid_until && ` · valid until ${date(t.valid_until)}`}</p></td>
-                  <td className="tnum py-2 text-right font-medium">{t.final_score ?? t.auto_score ?? "–"}{(t.final_score ?? t.auto_score) != null && "%"}</td>
+                  {t.evidence_only ? (
+                    <td className="py-2" data-testid="attempt-evidence"><span>{t.assessment} v{t.version}</span><p className="text-xs text-muted">Result from another project{t.valid_until && ` · valid until ${date(t.valid_until)}`}</p></td>
+                  ) : (
+                    <td className="py-2"><Link href={`/ops/reviews/${t.id}`} className="hover:text-primary">{t.assessment} v{t.version}</Link><p className="text-xs text-muted">Attempt {t.attempt_no} · {dateTime(t.submitted_at)}{t.valid_until && ` · valid until ${date(t.valid_until)}`}</p></td>
+                  )}
+                  <td className="tnum py-2 text-right font-medium">{(t.evidence_only ? t.final_score : t.final_score ?? t.auto_score) ?? "–"}{(t.evidence_only ? t.final_score : t.final_score ?? t.auto_score) != null && "%"}</td>
                   <td className="py-2 pl-3 text-right"><StatusBadge status={t.status} /></td>
                 </tr>
               ))}</tbody></table>

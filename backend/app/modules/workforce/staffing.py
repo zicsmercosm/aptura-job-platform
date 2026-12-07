@@ -54,6 +54,32 @@ def create(db: Session, project: Project, week: date, mode: str, hours: float | 
     return r
 
 
+def retarget_task_requests(db: Session, project: Project, actor: User) -> list[StaffingRequest]:
+    """After a project's minutes-per-task range changes: every current or future request given in tasks gets its
+    minute target recalculated at the new slowest pace (tasks x maximum minutes), and its status re-evaluated, so a
+    request can't count as filled at a total planned for the old range. Past weeks and closed requests keep their
+    history."""
+    tm = project.task_minutes
+    changed = []
+    if tm is None:
+        return changed
+    week = calendar.current_week()
+    rows = db.scalars(select(StaffingRequest).where(
+        StaffingRequest.project_id == project.id, StaffingRequest.tasks.is_not(None),
+        StaffingRequest.week_start >= week, StaffingRequest.status.in_(OPEN + ("filled",))).with_for_update(of=StaffingRequest)).all()
+    for r in rows:
+        minutes = r.tasks * tm[1]
+        if minutes == r.minutes:
+            continue
+        before, r.minutes, r.status = r.minutes, minutes, "open"
+        _refresh_status(db, r)
+        changed.append(r)
+        audit.record(db, actor_id=actor.id, entity_type="staffing_request", entity_id=r.id, project_id=project.id,
+                     action="staffing_request_retargeted",
+                     meta={"tasks": r.tasks, "minutes_before": before, "minutes": minutes, "task_minutes": list(tm)})
+    return changed
+
+
 def project_committed(db: Session, project_id: uuid.UUID, week: date) -> int:
     total = 0
     experts = {m.expert_id for m, _ in service._valid_memberships(db, week, project_id=project_id)}
@@ -259,10 +285,11 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         offer_reason, offer_meta = (offer[0], offer[1] or {}) if offer else (None, {})
         given = set(declarations or [])
         outstanding = cp.declared(db, "membership", m.id, cp.project_declarations(db, m.project_id, STAFFING_WORKFLOWS))
-        cp.record_declarations(db, actor.id, "membership", m.id, [d for d in outstanding if d.key in given])
-        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance.
+        # The offer's reason covers only the violations ops saw then; a later one blocks acceptance. Declarations ticked
+        # now count for this check but are recorded only once the acceptance goes through.
         decision = cp.Decision(cp.membership_findings(db, m, stage="staffing", workflows=STAFFING_WORKFLOWS,
-                                                      reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or []))
+                                                      reviewed_violation_ids=offer_meta.get("reviewed_violation_ids") or [],
+                                                      given=list(given)))
         if any(f.code == "confirmed_violation_not_reviewed" for f in decision.findings):
             # This offer can't be accepted any more: release it, so its hours return to capacity and ops can review
             # the new finding and make a fresh offer.
@@ -280,6 +307,7 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
             raise cp.policy_error(decision, "This offer needs a compliance check before it can be accepted. Contact the ops team.")
         cp.enforce(decision, override_reason=offer_reason,
                    message="This offer needs a compliance check before it can be accepted. Contact the ops team.")
+        cp.record_declarations(db, actor.id, "membership", m.id, [d for d in outstanding if d.key in given])
         res.status = "accepted"
         db.add(WeeklyAllocation(membership_id=m.id, expert_id=expert.id, project_id=r.project_id, week_start=res.week_start,
                                 minutes=res.minutes, kind="one_off", source_ref=f"reservation:{res.id}", state="committed"))

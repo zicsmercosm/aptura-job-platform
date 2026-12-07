@@ -6,6 +6,9 @@ import { Badge, Button, Card, ErrorBox, Input, Spinner, Textarea } from "@/compo
 import { api, post } from "@/lib/api";
 import { dateTime } from "@/lib/format";
 
+// Same limit as the API (policy.MAX_PROJECT_DECLARATIONS): approved templates can compose up to 20 declarations.
+const MAX_PROJECT_DECLARATIONS = 20;
+
 type Decl = { id: string; text: string };
 type PolicyVersion = { id: string; version: number; rules: Record<string, boolean>; declarations: Decl[]; notes: string; created_at: string };
 type PolicyView = { current: PolicyVersion | null; history: PolicyVersion[]; effective_rules: Record<string, boolean>; declarations: { key: string; text: string; policy_id: string; policy_version: string }[] };
@@ -46,7 +49,7 @@ export function ProjectPolicyEditor({ projectId }: { projectId: string }) {
               <Button variant="ghost" size="sm" onClick={() => setDecls(decls.filter((_, j) => j !== i))}>Remove</Button>
             </div>
           ))}
-          {decls.length < 5 && <Button variant="secondary" size="sm" onClick={() => setDecls([...decls, { id: `declaration_${decls.length + 1}`, text: "" }])}>Add declaration</Button>}
+          {decls.length < MAX_PROJECT_DECLARATIONS && <Button variant="secondary" size="sm" onClick={() => setDecls([...decls, { id: `declaration_${decls.length + 1}`, text: "" }])}>Add declaration</Button>}
         </div>
         <Textarea rows={2} aria-label="Change notes" placeholder="What changed and why (kept with this version)" value={notes} onChange={(e) => setNotes(e.target.value)} />
         <ErrorBox error={save.error} />

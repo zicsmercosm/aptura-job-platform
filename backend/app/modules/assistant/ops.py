@@ -112,7 +112,7 @@ class OpsAnswer(BaseModel):
     suggestions: list[str] = Field(default_factory=list, max_length=3)
 
 
-def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None) -> dict:
+def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None, scope=None) -> dict:
     if kind is None or sid is None:
         return {}
     if kind == "project":
@@ -139,8 +139,6 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None) -> di
             raise not_found("Proposal form")
         return {"form_policy": f.policy, "publication_check": form_checks(db, f).out(),
                 "declarations": [d.out() for d in cp.proposal_declarations(db, f)]}
-    from app.modules.integrity import service as integrity
-
     if kind == "attempt":
         from app.modules.assessments.models import AssessmentAttempt
         from app.modules.assessments.service import required_declarations
@@ -150,6 +148,12 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None) -> di
             raise not_found("Attempt")
         required = required_declarations(db, a)
         missing = {d.key for d in cp.declared(db, "attempt", a.id, required)} if a.submitted_at else {d.key for d in required}
+        # An attempt can count for several projects. Only the declarations of projects in the operator's view go to
+        # the model (and can be cited); the others are reported as a count, never by text or project.
+        shown = [d for d in required if _declaration_in_view(d, scope)]
+        hidden = len(required) - len(shown)
+        return _signals(db, kind, sid, {"status": a.status, "declarations": [d.out() | {"made": d.key not in missing} for d in shown],
+                                        "other_project_declarations": hidden})
     else:
         from app.modules.proposals.models import Proposal
         from app.modules.proposals.service import required_declarations
@@ -159,7 +163,22 @@ def _subject_context(db: Session, kind: str | None, sid: uuid.UUID | None) -> di
             raise not_found("Proposal")
         required = required_declarations(db, a)
         missing = {d.key for d in cp.declared(db, "proposal", a.id, required)} if a.submitted_at else {d.key for d in required}
-    return {"status": a.status, "declarations": [d.out() | {"made": d.key not in missing} for d in required],
+    return _signals(db, kind, sid, {"status": a.status, "declarations": [d.out() | {"made": d.key not in missing} for d in required]})
+
+
+def _declaration_in_view(d, scope) -> bool:
+    if scope is None or not d.policy_id.startswith("project:"):
+        return True
+    try:
+        return scope.in_view(uuid.UUID(d.policy_id.split(":", 1)[1]))
+    except ValueError:
+        return False
+
+
+def _signals(db: Session, kind: str, sid: uuid.UUID, base: dict) -> dict:
+    from app.modules.integrity import service as integrity
+
+    return base | {
             # Signals go to the model as kind, status and a fixed description only: reviewer notes and follow-ups are
             # internal ops text, and rule summaries can quote the expert's own answers (years, overlaps).
             "integrity_signals": [{"kind": s.kind, "status": s.status, "source": s.source,
@@ -296,7 +315,7 @@ def answer(db: Session, scope, message: str, subject_type: str | None, subject_i
         raise DomainError("invalid_subject", "Give both subject_type and subject_id, or neither", 422)
     subject_project = check_subject(db, scope, subject_type, subject_id)
     ctx = {"platform_policies": [{k: p[k] for k in ("id", "version", "title", "text", "declaration")} for p in cp.platform_out()],
-           "subject": _subject_context(db, subject_type, subject_id) | ({"type": subject_type} if subject_type else {})}
+           "subject": _subject_context(db, subject_type, subject_id, scope) | ({"type": subject_type} if subject_type else {})}
     # The project comes from the validated switcher selection (or an authorised project subject), never the question.
     project_id = scope.selected if scope.selection == "project" else subject_project
     if project_id is not None and scope.in_view(project_id):

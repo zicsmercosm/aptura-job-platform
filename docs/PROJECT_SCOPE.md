@@ -54,7 +54,7 @@ expert themself. "Revocation" is what happens on the next request after an admin
 | Expert record | Shared | Full: A, D:talent.manage. Project: P sees their projects' records only. Others: purpose-limited summary | n/a | n/a | n/a | Falls back to summary | Same | Done |
 | Multi-project expert hours | Shared | P sees aggregate committed hours, never other projects' names or rates | n/a | n/a | n/a | n/a | Same | Done |
 | Assessments and interviews library | Shared | A, P (published) | A, D:library.manage | A, D:library.manage | Versions immutable | Can still reference published versions in own projects | Same | Done |
-| Attempts, interview sessions, reviews | Project of the job/membership | A, P | n/a | Decide: A, P | Void with reason | 404 | Same | Done |
+| Attempts, interview sessions, reviews | Project of the job/membership | A, P (any linked project) | n/a | Decide: A, D:talent.manage, or P assigned to every linked project (otherwise `409 decision_spans_projects`) | Void with reason | 404 | Same | Done |
 | Offers, onboarding board | Project of the job | A, P; platform onboarding D:talent.manage | Send/withdraw: A, P | n/a | Withdraw | 404 | Same | Done |
 | Identity review, MSA template | Platform | A, D:talent.manage | same | same | n/a | Hidden | Same | Done |
 | Staffing requests, staffing interest | Project | A, P | A, P | Offers: A, P | Close | 404 | Same | Done |
@@ -70,7 +70,7 @@ expert themself. "Revocation" is what happens on the next request after an admin
 | Payouts | Cross-project | A, D:finance.manage | same | same | n/a | Independent of project access | Same | Done |
 | Sourcing links and funnel | Project of the job; general campaigns are platform | A, P; general D:talent.manage | same | n/a | Deactivate | 404 | Same | Done |
 | Support requests (expert-raised) | Project, or platform | A, P; platform D:talent.manage | n/a | Resolve: same | n/a | 404 | Same | Done |
-| Ops assistant | Selected project, or the user's portfolio in "All" | A, P | Read-only | Never publishes | n/a | 403 on the stale scope | Same | Done |
+| Ops assistant | Selected project, or the user's portfolio in "All" (an attempt's declarations only from projects in view; others as a count) | A, P | Read-only | Never publishes | n/a | 403 on the stale scope | Same | Done |
 | Dashboard and notifications | Scoped counts | A, P | n/a | n/a | n/a | Counts shrink | Same | Done |
 | Scheduler run | Platform | A | n/a | n/a | n/a | n/a | Same | Done |
 
@@ -120,7 +120,13 @@ selected project.
   interest shows as expired, but an interest with an offer always shows the offer. A replacement offer (after the
   expert declined or withdrew) is linked to the interest, so its answer updates it. Hours that round to zero minutes
   are refused. Candidate groups list experts not yet asked first and say how many more each group holds.
-- A project policy that covers staffing offers asks its declarations when the expert accepts the offer.
+- A project policy that covers staffing offers asks its declarations when the expert accepts the offer. They are
+  recorded only if the acceptance goes through; a refused acceptance (for example a newly confirmed integrity finding)
+  leaves them unconfirmed, so the next offer asks again.
+- Compensation is fixed by the expert's first answer: an hours change, or a new answer after withdrawing, keeps the
+  rate, basis and task range saved then.
+- An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
+  accepting it, declining it or withdrawing acts on the live offer.
 - One response per expert, request and week (unique constraint). Statuses: awaiting response, interested, declined,
   withdrawn, offer issued, accepted, expired. Offers never exceed the expert's global capacity; acceptance reduces the
   request's open demand.
@@ -133,7 +139,9 @@ everywhere; tasks are derived from it.
 
 - **Demand in tasks**: a staffing request on a task-based project can give `tasks` instead of `hours`; it is planned at
   the slowest pace (tasks × max minutes), so the plan never assumes the fast end. The request shows required and
-  remaining tasks as ranges.
+  remaining tasks as ranges. When ops change the range, every current or future request given in tasks is retargeted
+  at the new maximum (audited as `staffing_request_retargeted`, status re-evaluated, so a filled request can reopen);
+  past weeks and closed requests keep their history.
 - **Expected tasks and earnings**: for spare minutes `m`, expected tasks are `m ÷ max` to `m ÷ min` (whole tasks), and
   the earnings estimate is that range × the per-task rate. The range is snapshotted with the expert's answer.
 - **Ranking**: matches show tasks that fit next week; the filter `min_spare_tasks` uses the low end of the range.

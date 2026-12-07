@@ -6,6 +6,7 @@ import { use, useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { Badge, Button, Callout, Card, ErrorBox, PageHeader, PageSkeleton, StatusBadge, Textarea } from "@/components/ui";
 import { ApiError, api, post, put } from "@/lib/api";
+import { InterviewDeclarations, allTicked, type InterviewDeclaration } from "@/components/interview-declarations";
 import { LiveInterview } from "@/components/live-interview";
 
 type Answer = { text?: string; transcript_source?: "typed" | "simulated"; audio_id?: string; revision?: number };
@@ -15,7 +16,7 @@ type S = { id: string; name: string; description: string; status: string; due_at
   version?: number | null; instructions?: string | null; answer_formats?: string[]; adaptive?: boolean; followups_left?: number;
   started_at?: string | null; deadline_at?: string | null; server_now?: string; duration_minutes?: number | null; attempt_no?: number;
   timing?: { finalised_by?: string; unanswered?: string[]; extra_minutes?: number; technical_failure?: boolean }; valid_until?: string | null; voided_reason?: string | null; note?: string;
-  format?: "async" | "live"; mode?: "live" | "written" | null };
+  format?: "async" | "live"; mode?: "live" | "written" | null; declarations?: InterviewDeclaration[] };
 
 /** Server-anchored countdown. Lives in its own component so the one-second tick never re-renders the answer editors. */
 function Countdown({ deadline, serverNow, onExpire }: { deadline: string; serverNow: string; onExpire: () => void }) {
@@ -266,7 +267,8 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   const [polling, setPolling] = useState(false);
   const q = useQuery({ queryKey: ["interview", id], queryFn: () => api<S>(`/me/interviews/${id}`),
     refetchInterval: polling ? 5_000 : false });
-  const start = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/start`), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
+  const [ticked, setTicked] = useState<string[]>([]);
+  const start = useMutation({ mutationFn: () => post<S>(`/me/interviews/${id}/start`, { declarations: ticked }), onSuccess: (v) => qc.setQueryData(["interview", id], v), onError: (e) => toast.error((e as Error).message) });
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const onBusy = useCallback((qid: string, b: boolean) => setBusy((m) => (m[qid] === b ? m : { ...m, [qid]: b })), []);
   const anyBusy = Object.values(busy).some(Boolean);
@@ -348,13 +350,14 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
         {liveFlow ? <p className="flex items-start gap-2 text-muted"><UserCheck className="mt-0.5 size-4 shrink-0" aria-hidden />A spoken interview with an AI interviewer{s.duration_minutes ? `, ${s.duration_minutes} minutes once started` : ""}. A person reviews the transcript and makes the decision.</p> : <p className="flex items-start gap-2 text-muted"><UserCheck className="mt-0.5 size-4 shrink-0" aria-hidden />A person reviews every interview and makes the decision. Written answers may be summarised by an AI model to help the reviewer. Recordings are listened to by people only: we don&apos;t analyse your voice, accent or tone. Speech-to-text isn&apos;t enabled here, so if you record, also type your answer if you want it considered in writing.</p>}
         <a className="text-primary hover:underline" href="/expert/support?category=assessment_adjustment">Need an adjustment?</a>
       </Card>
-      {liveFlow && <LiveInterview id={id} onWritten={() => void q.refetch()} />}
+      {s.status === "invited" && <InterviewDeclarations items={s.declarations ?? []} ticked={ticked} onChange={setTicked} />}
+      {liveFlow && <LiveInterview id={id} declarations={ticked} declarationsReady={allTicked(s.declarations, ticked)} onWritten={() => void q.refetch()} />}
       {liveDecided && <div className="space-y-4">{result}<LiveInterview id={id} decided onWritten={() => void q.refetch()} /></div>}
       {s.status === "voided" && <Callout tone="neutral" title="This attempt was cancelled by the ops team">{s.voided_reason} It doesn&apos;t count against you.</Callout>}
       {liveFlow || liveDecided ? null : s.status === "invited" ? (
         <div className="space-y-2">
           {s.duration_minutes && <p className="text-sm text-muted">The {s.duration_minutes}-minute timer starts when you press Start and keeps running if you leave the page. Answers save as you go.</p>}
-          <Button onClick={() => start.mutate()} loading={start.isPending}>Start interview</Button>
+          <Button onClick={() => start.mutate()} loading={start.isPending} disabled={!allTicked(s.declarations, ticked)}>Start interview</Button>
         </div>
       ) : s.status !== "voided" && (
         <div className="space-y-4">

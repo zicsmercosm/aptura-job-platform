@@ -2,7 +2,7 @@ import uuid
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, File, Response, UploadFile
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -69,6 +69,11 @@ class TransitionIn(BaseModel):
     project_ids: list[uuid.UUID] = Field(default_factory=list, max_length=50)
     apply_to_open: bool = False
     reason: str = Field(min_length=10, max_length=2000)
+
+
+class StartIn(BaseModel):
+    """Project declarations ticked before starting (a project policy that covers interviews asks for them)."""
+    declarations: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default_factory=list, max_length=50)
 
 
 class TextIn(BaseModel):
@@ -171,7 +176,8 @@ def evaluate(session_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Sessi
 
 @router.post("/ops/interviews/{session_id}/decide")
 def decide(session_id: uuid.UUID, body: DecideIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
-    resolve.interview_session(db, scope, session_id)
+    s = resolve.interview_session(db, scope, session_id)
+    resolve.check_decide(scope, resolve.projects_of_session(db, s), "talent.manage", "Interview")
     s = service.decide(db, session_id, body.outcome, body.reason, body.scores, scope.user)
     db.commit()
     return service.ops_view(db, s)
@@ -212,8 +218,8 @@ def my_interview(session_id: uuid.UUID, user: User = Depends(require_expert), db
 
 
 @router.post("/me/interviews/{session_id}/start")
-def start(session_id: uuid.UUID, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    s = service.start(db, experts.profile_for_user(db, user), session_id)
+def start(session_id: uuid.UUID, body: StartIn | None = None, user: User = Depends(require_expert), db: Session = Depends(get_db)):
+    s = service.start(db, experts.profile_for_user(db, user), session_id, (body or StartIn()).declarations)
     db.commit()
     return service.expert_view(db, s)
 
@@ -249,6 +255,7 @@ def submit(session_id: uuid.UUID, body: SubmitIn | None = None, user: User = Dep
 class LiveJoinIn(BaseModel):
     model_config = {"extra": "forbid"}
     consent: bool = False
+    declarations: list[Annotated[str, StringConstraints(max_length=200)]] = Field(default_factory=list, max_length=50)
 
 
 @router.get("/interviews/live/availability")
@@ -269,7 +276,7 @@ def live_state(session_id: uuid.UUID, response: Response, user: User = Depends(r
 
 @router.post("/me/interviews/{session_id}/live/join")
 def live_join(session_id: uuid.UUID, body: LiveJoinIn, response: Response, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    out = live.join(db, experts.profile_for_user(db, user), user, session_id, body.consent)
+    out = live.join(db, experts.profile_for_user(db, user), user, session_id, body.consent, body.declarations)
     db.commit()
     response.headers["Cache-Control"] = "private, no-store"  # transcript and room token: never in shared caches
     return out

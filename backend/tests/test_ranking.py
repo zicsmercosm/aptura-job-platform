@@ -157,6 +157,21 @@ def test_ascending_fit_keeps_eligibility_groups_and_unknown_fit_last(ops, pool):
         assert fits == known + [None] * (len(fits) - len(known)) and known == sorted(known)
 
 
+def test_ascending_fit_puts_unknown_fit_after_known_fits_in_the_same_group(ops, pool):
+    """Round 2: with balanced weights no fixture expert had an unknown fit, so the unknown-last rule went untested.
+    Experience-only weights on a project without an experience minimum give Dan (no years given) an unknown fit in
+    the same eligibility group as experts with known fits."""
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "No minimum", "capacity": 5, "mandatory_skills": ["Python"]})
+    out = get(ops, p, sort="fit", order="asc", w_skills=0, w_domain=0, w_assessments=0, w_experience=100, w_past_performance=0)
+    rows = out["results"]
+    dan = next(r for r in rows if r["name"] == "Dan Unknown")
+    assert dan["fit"] is None
+    group = [r for r in rows if r["eligibility"] == dan["eligibility"]]
+    known = [r["fit"] for r in group if r["fit"] is not None]
+    assert known, "a known fit in Dan's group"
+    assert group[-1]["name"] == "Dan Unknown" and known == sorted(known)
+
+
 def test_sorting_by_coverage_does_not_read_availability(ops, pool, monkeypatch):
     """#36: the sort value dictionary evaluated availability for every candidate whatever the sort key."""
     from app.modules.intelligence import matching
