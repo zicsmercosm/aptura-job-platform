@@ -207,7 +207,8 @@ def _question(s: InterviewSession, qid: str) -> dict:
     return q
 
 
-def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: str, text: str) -> InterviewSession:
+def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: str, text: str, *,
+              revision: int | None = None) -> InterviewSession:
     s = _mine(db, expert, session_id, lock=True)
     if finalise_if_expired(db, s):
         db.commit()
@@ -219,7 +220,12 @@ def save_text(db: Session, expert: ExpertProfile, session_id: uuid.UUID, qid: st
         raise DomainError("text_not_allowed", "This interview takes recorded answers only", 422)
     _question(s, qid)
     prev = s.answers.get(qid, {})
-    s.answers = {**s.answers, qid: {**prev, "text": text.strip()[:6000], "transcript_source": "typed"}}
+    if revision is not None and prev.get("revision") is not None and revision <= prev["revision"]:
+        return s  # an older save arriving late (the row lock orders requests): keep the newer answer
+    entry = {**prev, "text": text.strip()[:6000], "transcript_source": "typed"}
+    if revision is not None:
+        entry["revision"] = revision
+    s.answers = {**s.answers, qid: entry}
     s.status = "in_progress"
     return s
 

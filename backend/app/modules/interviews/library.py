@@ -299,8 +299,10 @@ def open_session(db: Session, expert_id: uuid.UUID, version_id: uuid.UUID) -> In
 
 def lock_expert(db: Session, expert_id: uuid.UUID) -> None:
     """Qualification reads and writes for one expert (requirement creation, pass recording, starts) are serialised on
-    the expert row, so a requirement created at the same moment as a pass can't miss it."""
-    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert_id).with_for_update())
+    the expert row, so a requirement created at the same moment as a pass can't miss it. FOR NO KEY UPDATE, like the
+    assessment-start mutex: it serialises these writers without conflicting with the KEY SHARE locks that foreign-key
+    checks take when an application or membership row referencing the expert was inserted earlier in the transaction."""
+    db.execute(select(ExpertProfile.id).where(ExpertProfile.id == expert_id).with_for_update(key_share=True))
 
 
 def build_requirements(db: Session, expert_id: uuid.UUID, version_ids: list[uuid.UUID], *, transition: bool = False,
@@ -500,6 +502,14 @@ def transition(db: Session, version_id: uuid.UUID, job_ids: list[uuid.UUID], pro
         replace_links(db, owner, "interviews", "interview_version_id", ids, make)
 
     from app.core.db import get_locked
+
+    # Take every owner lock first, jobs then projects, each in id order, so two transitions that list the same owners in
+    # a different order can't deadlock. The response keeps the request's order.
+    job_ids, project_ids = list(dict.fromkeys(job_ids)), list(dict.fromkeys(project_ids))
+    for jid in sorted(job_ids):
+        get_locked(db, Job, jid)
+    for pid in sorted(project_ids):
+        get_locked(db, Project, pid)
 
     for jid in job_ids:
         job = get_locked(db, Job, jid)  # same lock as apply, so a concurrent application can't skip the new step

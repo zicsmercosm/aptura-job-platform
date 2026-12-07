@@ -1,5 +1,5 @@
 "use client";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { use, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { AlertTriangle, Check, CheckCircle2, CloudOff, Loader2 } from "lucide-react";
@@ -43,8 +43,11 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
       }
     },
   });
+  // Every upload in flight for this proposal (several fields can upload at once), not just the latest one.
+  const uploading = useIsMutating({ mutationKey: ["proposal-upload", id] }) > 0;
   const withdraw = useMutation({ mutationFn: () => post(`/me/proposals/${id}/withdraw`), onSuccess: () => qc.invalidateQueries() });
   const uploadFile = useMutation({
+    mutationKey: ["proposal-upload", id],
     mutationFn: ({ field, file }: { field: string; file: File }) => {
       const fd = new FormData(); fd.append("field_id", field); fd.append("file", file);
       return api<{ id: string }>(`/me/proposals/${id}/files`, { method: "POST", form: fd });
@@ -156,7 +159,7 @@ export default function ProposalRunner({ params }: { params: Promise<{ id: strin
           <Button variant="ghost" size="sm" loading={withdraw.isPending} onClick={() => withdraw.mutate()}>Withdraw draft</Button>
           {step > 0 && <Button variant="secondary" onClick={() => setStep(step - 1)}>Back</Button>}
           {!review ? <Button onClick={() => setStep(step + 1)}>{step === sections.length - 1 ? "Review" : "Next"}</Button>
-            : <Button loading={submit.isPending} disabled={declared.length < p.required_declarations.length || !!p.form.deadline_passed || uploadFile.isPending} onClick={() => submit.mutate()}>Confirm and submit</Button>}
+            : <Button loading={submit.isPending} disabled={declared.length < p.required_declarations.length || !!p.form.deadline_passed || uploading} onClick={() => submit.mutate()}>Confirm and submit</Button>}
         </div>
       </div>
     </>

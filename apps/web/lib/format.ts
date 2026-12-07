@@ -5,17 +5,23 @@ export function money(min: string | null, max: string | null, currency: string, 
   return "Rate on request";
 }
 
-const TZ_KEY = "aptura-tz";
+// The signed-in account's display time zone. Set by the workspace shell from /auth/me before any page content renders,
+// so switching accounts replaces it; public pages (no account) use the browser's own zone.
+let activeTimeZone: string | undefined;
+
+function validZone(tz: string | null | undefined): string | undefined {
+  if (!tz) return undefined;
+  try { new Intl.DateTimeFormat(undefined, { timeZone: tz }); return tz; } catch { return undefined; }
+}
 
 /** The account's saved time zone for displayed times (Settings), or undefined for the browser's own. Operational-week
- * calculations don't use this: they stay on Europe/London on the server. */
+ * calculations don't use this: they stay on Europe/London on the server. A zone this browser rejects is ignored. */
 export function displayTimeZone(): string | undefined {
-  if (typeof window === "undefined") return undefined;
-  try { return window.localStorage.getItem(TZ_KEY) || undefined; } catch { return undefined; }
+  return activeTimeZone;
 }
 
 export function setDisplayTimeZone(tz: string | null | undefined) {
-  try { if (tz) window.localStorage.setItem(TZ_KEY, tz); else window.localStorage.removeItem(TZ_KEY); } catch { /* storage blocked */ }
+  activeTimeZone = validZone(tz);
 }
 
 const DATE_ONLY = /^\d{4}-\d{2}-\d{2}$/;

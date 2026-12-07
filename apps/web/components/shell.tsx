@@ -9,6 +9,7 @@ import { NotificationsBell } from "@/components/notifications";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { Drawer, PageSkeleton } from "@/components/ui";
 import { useLogout, useRequireRole } from "@/lib/auth";
+import { setDisplayTimeZone } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
 export type NavItem = { href: string; label: string; icon: LucideIcon; exact?: boolean };
@@ -135,6 +136,8 @@ export function Shell({ role, nav, brand, children, dense }: { role: "expert" | 
   React.useEffect(() => setMobileOpen(false), [path]);
 
   if (!ready || !me) return <div className="mx-auto max-w-5xl p-8"><PageSkeleton label="Loading your workspace" /></div>;
+  // Before any page content renders: timestamps use this account's saved zone (or the browser's when it has none).
+  setDisplayTimeZone(me.timezone);
 
   const home = role === "ops" ? "/ops" : "/expert";
   const where = locate(path, groups);

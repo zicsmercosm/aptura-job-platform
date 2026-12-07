@@ -1,5 +1,5 @@
 // Shapes returned by the API (mirrors backend Pydantic models; regenerate full types with `npm run gen:api`).
-export type Me = { id: string; email: string; full_name: string; roles: string[]; expert_id: string | null };
+export type Me = { id: string; email: string; full_name: string; roles: string[]; expert_id: string | null; timezone?: string | null };
 
 export type Step = {
   version_id: string; assessment_id: string; name: string; kind: string; version: number; question_count: number;

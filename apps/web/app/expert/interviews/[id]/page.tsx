@@ -48,6 +48,8 @@ function Countdown({ deadline, serverNow, onExpire }: { deadline: string; server
 }
 
 type Flush = () => Promise<void>;
+// Slightly under the server's 15-second grace period for saves sent at the deadline.
+const FLUSH_WAIT_MS = 12_000;
 
 function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, deadlineAt }: { s: S; q: S["questions"][number]; i: number; editable: boolean;
   onBusy: (id: string, busy: boolean) => void; onTimeUp: () => void; registerFlush: (id: string, f: Flush | null) => void; deadlineAt: number | null }) {
@@ -62,23 +64,23 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
   const fileRef = useRef<HTMLInputElement>(null);
   const set = (v: S) => qc.setQueryData(["interview", s.id], v);
   const timeUp = (e: unknown) => e instanceof ApiError && e.code === "interview_time_up";
-  // Saves for one question are serialised and always send the latest text, so an older save can't land last.
+  // Every save is sent at once with an increasing revision; the server ignores a save older than the one it already
+  // stored. So a slow response can never hold back a newer answer, and an older save can't land last.
   const textRef = useRef(text);
   textRef.current = text;
-  const sending = useRef<Promise<void> | null>(null);
-  const again = useRef(false);
+  const revision = useRef(0);
+  const pending = useRef(new Set<Promise<void>>());
   const saveText = useMutation({
-    mutationFn: (_: { quiet?: boolean } = {}) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current }),
-    onSuccess: (v, vars) => { set(v); if (!vars?.quiet) toast.success("Answer saved"); },
+    mutationFn: (v: { quiet?: boolean; revision: number }) => put<S>(`/me/interviews/${s.id}/answers/${q.id}`, { text: textRef.current, revision: v.revision }),
+    // Only the newest save's response updates the page, so a late older response can't show stale text as saved.
+    onSuccess: (v, vars) => { if (vars.revision === revision.current) set(v); if (!vars.quiet) toast.success("Answer saved"); },
     onError: (e) => { if (timeUp(e)) onTimeUp(); else toast.error((e as Error).message); },
   });
   const save = useCallback((quiet: boolean): Promise<void> => {
-    if (sending.current) { again.current = true; return sending.current; }
-    const run = saveText.mutateAsync({ quiet }).then(() => undefined, () => undefined).finally(() => {
-      sending.current = null;
-      if (again.current) { again.current = false; void save(true); }
-    });
-    sending.current = run;
+    revision.current = Math.max(revision.current + 1, Date.now());
+    const run = saveText.mutateAsync({ quiet, revision: revision.current }).then(() => undefined, () => undefined);
+    pending.current.add(run);
+    void run.finally(() => pending.current.delete(run));
     return run;
   }, [saveText]);
   // Progressive save: a typed answer is saved a moment after typing stops, so a refresh or the deadline loses nothing.
@@ -125,7 +127,7 @@ function QuestionCard({ s, q, i, editable, onBusy, onTimeUp, registerFlush, dead
       }
       await uploadDone.current;
       if (formats.includes("text") && textRef.current.trim() && textRef.current !== saved) await save(true);
-      else await sending.current;
+      else await Promise.all([...pending.current]);
     });
     return () => registerFlush(q.id, null);
   });
@@ -224,7 +226,10 @@ export default function Interview({ params }: { params: Promise<{ id: string }> 
   // The countdown reached zero: flush pending text and recordings first (the server accepts them for a short grace
   // period), then re-read; the server finalises on that read.
   const onExpire = useCallback(async () => {
-    await Promise.all([...flushes.current.values()].map((f) => f().catch(() => undefined)));
+    // Wait for the flushes, but never past the server's grace period: a stalled upload must not stop the page from
+    // picking up the final status (polling starts regardless; a flush that finishes later is simply too late).
+    const flushed = Promise.all([...flushes.current.values()].map((f) => f().catch(() => undefined)));
+    await Promise.race([flushed, new Promise((done) => setTimeout(done, FLUSH_WAIT_MS))]);
     setAwaitingFinal(true);
     qc.invalidateQueries({ queryKey: ["interview", id] });
   }, [qc, id]);

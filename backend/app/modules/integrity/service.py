@@ -217,9 +217,10 @@ def subject_context(db: Session, s: SubmissionSignal, cache: dict | None = None)
 
 
 def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None = None, subject_type: str | None = None,
-              action: str | None = None, since=None, until=None, limit: int = 200) -> list[SubmissionSignal]:
+              action: str | None = None, since=None, until=None, limit: int | None = 200) -> list[SubmissionSignal]:
     """Newest first. Every filter applies before the limit: status, type, dates and action in SQL; the project in
-    Python (an attempt's projects are derived), scanning in batches until `limit` matches are found."""
+    Python (an attempt's projects are derived), scanning in batches until `limit` matches are found. limit=None
+    returns every match (used for the filter facets)."""
     from sqlalchemy import and_, or_
 
     stmt = select(SubmissionSignal).order_by(SubmissionSignal.created_at.desc(), SubmissionSignal.id.desc())
@@ -242,17 +243,22 @@ def ops_queue(db: Session, status: str | None, *, project_id: uuid.UUID | None =
         stmt = stmt.where(~closed, SubmissionSignal.responded_at.is_(None),
                           or_(SubmissionSignal.visible_to_expert.is_(False), SubmissionSignal.visible_to_expert.is_(None)))
     if not project_id:
-        return list(db.scalars(stmt.limit(limit)))
+        return list(db.scalars(stmt.limit(limit) if limit else stmt))
+    from sqlalchemy import tuple_
+
+    # Keyset pagination on (created_at, id), the sort key, so a signal inserted or changed during the scan can't shift
+    # the pages and be returned twice or skipped.
     cache: dict = {}
     out: list[SubmissionSignal] = []
-    offset, batch = 0, 500
-    while len(out) < limit:
-        rows = list(db.scalars(stmt.offset(offset).limit(batch)))
+    last, batch = None, 500
+    while limit is None or len(out) < limit:
+        page = stmt if last is None else stmt.where(tuple_(SubmissionSignal.created_at, SubmissionSignal.id) < last)
+        rows = list(db.scalars(page.limit(batch)))
         if not rows:
             break
         out += [r for r in rows if any(p["id"] == str(project_id) for p in subject_context(db, r, cache)["projects"])]
-        offset += batch
-    return out[:limit]
+        last = (rows[-1].created_at, rows[-1].id)
+    return out[:limit] if limit else out
 
 
 def mine(db: Session, expert: ExpertProfile) -> list[SubmissionSignal]:

@@ -87,7 +87,9 @@ def expand(db: Session, q: str, base: Select) -> dict:
                     corrections[t] = close[0]
                     word = close[0]
         concept = _BY_WORD.get(word)
-        groups.append(sorted({word} | set(VOCABULARY[concept])) if concept else [word])
+        # The original word stays in its group: PostgreSQL's lexemes (stemming, dotted names) may match it even when
+        # the plain-word corpus did not, so a correction only ever adds matches.
+        groups.append(sorted({t, word} | set(VOCABULARY[concept] if concept else ())))
     return {"tokens": tokens, "groups": groups, "corrections": corrections}
 
 
@@ -120,11 +122,15 @@ def search(db: Session, base: Select, q: str) -> tuple[list[Job], dict]:
                 return sum(any(t in blob for t in g) for g in info["groups"])
             jobs.sort(key=coverage, reverse=True)  # stable: keeps rank order within equal coverage
     info["fallback"] = False
-    if not jobs:
+    if not jobs or info["corrections"]:
+        # Substring match on the query as typed: the fallback when full-text search finds nothing, and an addition
+        # after a typo correction, so jobs containing the original text are never lost to the correction.
         like = f"%{q.strip()}%"
-        jobs = list(db.scalars(base.where(or_(Job.title.ilike(like), Job.summary.ilike(like), Job.domain.ilike(like),
-                                                 func.array_to_string(Job.skills, " ").ilike(like),
-                                                 func.array_to_string(Job.requirements, " ").ilike(like),
-                                                 Job.description.ilike(like), cast(Job.details, String).ilike(like)))).unique())
-        info["fallback"] = True
+        extra = list(db.scalars(base.where(or_(Job.title.ilike(like), Job.summary.ilike(like), Job.domain.ilike(like),
+                                                  func.array_to_string(Job.skills, " ").ilike(like),
+                                                  func.array_to_string(Job.requirements, " ").ilike(like),
+                                                  Job.description.ilike(like), cast(Job.details, String).ilike(like)))).unique())
+        info["fallback"] = not jobs
+        seen = {j.id for j in jobs}
+        jobs += [j for j in extra if j.id not in seen]
     return jobs, info

@@ -3,6 +3,8 @@
 Additive and idempotent: it only adds structured job descriptions, an interview library, project onboarding resources
 and proposal guidance (as a new form version), and records a marker so it runs once. A fresh seed runs it at the end;
 an existing demo database gets it only with `python -m seed --connected` (it never resets or deletes anything)."""
+import uuid
+
 from sqlalchemy import select
 
 from app.core.db import SessionLocal
@@ -132,6 +134,21 @@ def _mark(actor_id: str) -> None:
         db.commit()
 
 
+FORM_DRAFT = "demo_seed_connected_form_draft"
+
+
+def _seed_form_drafts() -> set[str]:
+    """Proposal form versions this seed created (recorded so a rerun resumes only its own draft)."""
+    with SessionLocal() as db:
+        return {str(x) for x in db.scalars(select(AuditEvent.entity_id).where(AuditEvent.action == FORM_DRAFT))}
+
+
+def _record_form_draft(form_id: str) -> None:
+    with SessionLocal() as db:
+        db.add(AuditEvent(entity_type="proposal_form", entity_id=uuid.UUID(form_id), action=FORM_DRAFT, meta={}))
+        db.commit()
+
+
 def _job_body(j: dict, **extra) -> dict:
     return {k: j[k] for k in JOB_KEYS if k in j} | {"assessment_version_ids": [s["version_id"] for s in j["steps"]]} | extra
 
@@ -183,10 +200,17 @@ def connected_demo(ops) -> None:
     if lexicon:
         forms = ops.get(f"/ops/projects/{lexicon['id']}/proposal-forms")
         latest = max(forms, key=lambda f: f["version"]) if forms else None
+        mine = _seed_form_drafts()
         if latest and latest["status"] == "draft":
-            nv = latest  # an earlier run created the version but stopped before publishing it: resume that draft
+            if latest["id"] in mine:
+                nv = latest  # this seed created the version in an earlier run that stopped before publishing: resume it
+            else:
+                nv = None  # someone else's draft: leave it alone
+                print(f"Lexicon has an unpublished proposal form draft (version {latest['version']}) that this seed did "
+                      "not create; skipping proposal guidance. Publish or discard that draft, then rerun.")
         elif latest and not (latest.get("guidance") or {}).get("purpose"):
             nv = ops.post(f"/ops/proposal-forms/{latest['id']}/versions", {})
+            _record_form_draft(nv["id"])
         else:
             nv = None
         if nv is not None:

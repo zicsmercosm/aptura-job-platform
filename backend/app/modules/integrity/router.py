@@ -56,9 +56,10 @@ def queue(status: str | None = None, project_id: uuid.UUID | None = None, subjec
         out.append(service.signal_out(s, True) | {"context": service.subject_context(db, s, cache),
                                                   "action_required": service.action_required(s),
                                                   "expert_name": e.full_name if e else None})
-    # Project choices come from the other filters only, so picking a project never hides the rest of the list.
-    pool = rows if project_id is None else service.ops_queue(db, status, subject_type=subject_type, action=action,
-                                                              since=at(since), until=at(until, 1))
+    # Project choices come from every signal matching the other filters (not just the 200 shown), so picking a
+    # project never hides the rest of the list and older projects stay selectable.
+    pool = service.ops_queue(db, status, subject_type=subject_type, action=action, since=at(since), until=at(until, 1),
+                             limit=None)
     projects = {p["id"]: p["name"] for r in pool for p in service.subject_context(db, r, cache)["projects"]}
     return {"detector": service.detector_status(), "signals": out,
             "facets": {"projects": [{"id": k, "name": v} for k, v in sorted(projects.items(), key=lambda x: x[1])]}}

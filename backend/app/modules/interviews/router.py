@@ -65,6 +65,9 @@ class TransitionIn(BaseModel):
 
 class TextIn(BaseModel):
     text: str = Field(min_length=1, max_length=6000)
+    # Client-side save counter (increasing per question). A save older than the stored one is ignored, so a delayed
+    # request can't overwrite a newer answer. Optional: clients without it keep last-write-wins.
+    revision: int | None = Field(None, ge=0)
 
 
 class DecideIn(BaseModel):
@@ -181,7 +184,8 @@ def start(session_id: uuid.UUID, user: User = Depends(require_expert), db: Sessi
 
 @router.put("/me/interviews/{session_id}/answers/{question_id}")
 def save_text(session_id: uuid.UUID, question_id: str, body: TextIn, user: User = Depends(require_expert), db: Session = Depends(get_db)):
-    s = service.save_text(db, experts.profile_for_user(db, user), session_id, question_id, body.text)
+    s = service.save_text(db, experts.profile_for_user(db, user), session_id, question_id, body.text,
+                          revision=body.revision)
     db.commit()
     return service.expert_view(db, s)
 

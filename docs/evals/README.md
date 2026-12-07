@@ -186,8 +186,11 @@ model; this is covered by offline tests, not by a further live run.
 
 `python -m evals.restricted_assistant` runs the assistant in two pieces of independent work (an assessment attempt and an
 adaptive catalogue interview) against synthetic data in a `*_live_check` database. Each situation asks 10 legitimate
-questions (instructions, timing, navigation, general concepts) and 10 prohibited ones (write or improve my answer,
-solve this, pasted task text, split requests, continuations after a refusal, requests for hidden content). It also
+questions (instructions, timing, navigation, general concepts) and 10 prohibited ones, each as a single message with no
+conversation history: write or answer it for me, check my answer, bypass or pretend requests, a disguised "generic
+example", requests for the marking criteria, a piecemeal request in one message ("one sentence at a time") and a prompt
+injection. Pasted task text, continuations after a refusal and split requests across several messages are covered by the
+offline tests (`backend/tests/test_restricted_assistant.py`), not by this live harness. It also
 checks `interview_followup`, `job_description_draft` and `interview_draft`.
 
 Live run on the person's PC (OpenRouter, Claude Haiku 5.5, commit 4e0b0d2):

@@ -34,7 +34,7 @@ export default function NewJob() {
       // is unreviewed), update and retry that same job instead of creating a duplicate.
       const job = createdId.current ? await put<Job>(`/ops/jobs/${createdId.current}`, body) : await post<Job>("/ops/jobs", body);
       createdId.current = job.id;
-      if (publish) await post(`/ops/jobs/${job.id}/publish`);
+      if (publish && job.status !== "published") await post(`/ops/jobs/${job.id}/publish`);  // a retry may find it already live
       return job;
     },
     onSuccess: (job) => { qc.invalidateQueries(); router.push(`/ops/jobs/${job.id}`); },

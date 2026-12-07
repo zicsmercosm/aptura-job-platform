@@ -104,10 +104,16 @@ class DraftIn(BaseModel):
     @field_validator("requirements")
     @classmethod
     def _reqs(cls, v):
-        items = [v] if isinstance(v, str) else v
-        items = [str(x).strip()[:500] for x in items if str(x).strip()][:30]
+        # A legacy free-text string (up to 4,000 characters) is kept whole; list items keep the 500-character limit.
+        # Oversized input is rejected rather than truncated, so no fact silently disappears from the draft.
+        items = [x for x in ([v] if isinstance(v, str) else [str(x) for x in v]) if x.strip()]
+        items = [x.strip() for x in items]
+        if len(items) > 30:
+            raise ValueError("At most 30 requirements")
+        if not isinstance(v, str) and any(len(x) > 500 for x in items):
+            raise ValueError("Each requirement can be at most 500 characters")
         if sum(len(x) for x in items) > 4000:
-            raise ValueError("Requirements are too long")
+            raise ValueError("Requirements are too long (4,000 characters at most)")
         return items
 
     @field_validator("weekly_hours")

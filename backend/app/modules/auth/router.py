@@ -45,6 +45,7 @@ class MeOut(BaseModel):
     full_name: str
     roles: list[str]
     expert_id: uuid.UUID | None
+    timezone: str | None = None  # the account's display time zone (Settings); None means the browser's own
 
 
 def normalise_email(email: str) -> str:
@@ -53,7 +54,8 @@ def normalise_email(email: str) -> str:
 
 def _me(db: Session, user: User) -> MeOut:
     expert_id = db.scalar(select(ExpertProfile.id).where(ExpertProfile.user_id == user.id))
-    return MeOut(id=user.id, email=user.email, full_name=user.full_name, roles=user.role_names, expert_id=expert_id)
+    return MeOut(id=user.id, email=user.email, full_name=user.full_name, roles=user.role_names, expert_id=expert_id,
+                 timezone=(user.preferences or {}).get("timezone"))
 
 
 def _set_cookie(response: Response, token: str) -> None:

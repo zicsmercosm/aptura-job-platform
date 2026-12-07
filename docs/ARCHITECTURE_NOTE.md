@@ -227,24 +227,37 @@ from magic bytes with a size cap; answer keys and rubric guidance never sent to 
   `users.preferences`, `users.password_changed_at`, `proposal_files`, `assistant_events`, `interview_definitions`,
   `interview_versions`, `interview_requirements`, `job_interviews`, `project_interviews`, and version, timing and
   attempt columns on `interview_sessions`. Legacy interview templates become published version 1 of a library definition. Demo data for
-  an existing database: `python -m seed --connected --migrate`. Legacy question `guidance` is mapped to
+  an existing database: `docker compose run --rm api python -m seed --connected --migrate` (outside Docker: from
+  `backend/`, `SEED_DEMO=1 ENVIRONMENT=local .venv/bin/python -m seed --connected --migrate`). Legacy question `guidance` is mapped to
   `reviewer_guidance` when a template becomes version 1; templates and existing session snapshots are unchanged.
   Published versions also pin their competency list, so later edits to a definition never change a published version.
 
 ### Rolling back `0010` after the interview library has been used
 
-`0010`'s downgrade drops the library tables, so sessions started from a library version (and their audio rows) cannot
-survive it. The downgrade therefore refuses to run while such sessions exist. The supported procedure is:
+`0010`'s downgrade drops everything the migration added. Before running it, know what is lost:
 
-1. Stop the API and worker so nothing writes during the rollback.
-2. Take a full backup: `pg_dump -Fc -d "$DATABASE_URL" -f aptura-before-0010-downgrade.dump` (and keep the S3 bucket's
-   object versions, since interview audio lives there).
-3. Run `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1 alembic downgrade 0009`. This deletes library-native sessions and their
-   audio rows; legacy template sessions are kept.
+- **Library-native interview sessions** (started from a library version, `template_id IS NULL`) and their audio rows are
+  deleted. The downgrade refuses to run while any exist unless `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set.
+- **Sessions started from a migrated template** are not counted by that guard (they have a `template_id`) and are kept,
+  but they lose their version link, attempt number, timing, deadline, instructions and rubric snapshot.
+- **Proposal file metadata** (`proposal_files`) is dropped. Proposal answers keep the file ids, but the filename, size
+  and storage key needed to download those files are gone; the objects stay in S3 without a reference.
+- Interview definitions, versions and requirements, job and project interview links, assistant events, structured job
+  descriptions (`jobs.details`), proposal guidance, and account preferences and `password_changed_at` are dropped.
+
+The supported procedure:
+
+1. Stop the API and worker, and keep them stopped (a write freeze) until step 4.
+2. Take a full backup. `pg_dump` needs a libpq URL, not the app's SQLAlchemy URL: drop the `+psycopg` driver suffix, for
+   example `pg_dump -Fc -d "postgresql://app:…@db-host:5432/aptura" -f aptura-before-0010-downgrade.dump`. Keep the S3
+   bucket's object versions, since interview audio and proposal files live there.
+3. Run `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1 alembic downgrade 0009` (only after reading the list above).
 4. Deploy the older API and worker.
 5. To undo the rollback, restore the dump into a fresh database
-   (`pg_restore -d "$NEW_DATABASE_URL" --clean --if-exists aptura-before-0010-downgrade.dump`), point the services at
-   it and deploy the newer version again.
+   (`pg_restore -d "postgresql://…/aptura_restored" --clean --if-exists aptura-before-0010-downgrade.dump`), point the
+   services at it and deploy the newer version again. The dump does not contain anything written after the downgrade:
+   either keep the write freeze until you decide, or plan how to re-apply those later writes (for example from the
+   audit log) before switching services to the restored database.
 
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused

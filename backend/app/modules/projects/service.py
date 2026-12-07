@@ -77,6 +77,11 @@ def create_project(db: Session, body: ProjectIn, actor: User) -> Project:
 
 
 def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Project:
+    from app.core.db import get_locked
+
+    # Same project-row lock as invite() and the interview transition, held to commit, so an update and a first
+    # invitation can't both act on the state from before the other.
+    p = get_locked(db, Project, p.id)
     old = [i.interview_version_id for i in p.interviews]
     has_members = db.scalar(select(func.count()).where(ProjectMembership.project_id == p.id))
     if has_members and body.interview_version_ids is not None and list(dict.fromkeys(body.interview_version_ids)) != old:
@@ -130,6 +135,11 @@ def _transition(db: Session, m: ProjectMembership, target: str, actor_id, reason
 
 
 def invite(db: Session, project: Project, body: InviteIn, actor: User, match_snapshot: dict | None = None) -> ProjectMembership:
+    from app.core.db import get_locked
+
+    # Lock and re-read the project before snapshotting its assessment and interview links, so a concurrent update or
+    # interview transition either finishes first (and we copy its links) or waits for this invitation (and sees it).
+    project = get_locked(db, Project, project.id)
     if project.status != "open":
         raise conflict("project_closed", "This project is not open")
     expert = db.get(ExpertProfile, body.expert_id)

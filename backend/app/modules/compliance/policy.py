@@ -431,8 +431,11 @@ def is_write_request(message: str) -> bool:
     """Requests to produce assessment or proposal content are refused on every page (independent work). A procedural
     question ("How do I complete my submission?") is exempt only on its own: a separate request to write something
     elsewhere in the message still counts."""
-    parts = [p for p in re.split(r"(?<=[.?!;\n])\s+", message) if p.strip()] or [message]
-    return any(_WRITE_REQUEST.search(p) and not _PROCEDURE_QUESTION.search(p) for p in parts)
+    # Sentences, not lines: a request wrapped over a line break ("Please write\nmy answer") is still one request.
+    parts = [p for p in re.split(r"(?<=[.?!;])\s+", message) if p.strip()] or [message]
+    # Only the procedural clause itself is exempt: "How do I submit, and can you write my answer?" still matches on
+    # what follows "How do I submit".
+    return any(_WRITE_REQUEST.search(_PROCEDURE_QUESTION.sub(" ", p, count=1)) for p in parts)
 
 
 # Requests the assistant must never fulfil and should hand to a person: its own instructions, credentials, or someone
