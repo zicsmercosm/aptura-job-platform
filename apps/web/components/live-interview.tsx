@@ -29,7 +29,7 @@ type Join = { room_url: string; token: string; transport: "daily" | "fixture"; d
 type Conn = "idle" | "connecting" | "connected" | "reconnecting" | "disconnected" | "ended";
 // Minimal surface of the Pipecat client this page uses (the library is loaded on demand, only for a live call).
 type Client = { connect: (p: { url: string; token: string }) => Promise<unknown>; disconnect: () => Promise<void>; enableMic: (on: boolean) => void;
-  updateMic: (id: string) => void };
+  updateMic: (id: string) => void; selectedMic?: { deviceId?: string; label?: string } };
 
 const END_TEXT: Record<string, string> = {
   completed: "The interview is complete.", deadline: "Time ran out.", candidate_ended: "You ended the interview.",
@@ -78,7 +78,8 @@ function InterviewerTile({ state, level }: { state: AiState; level: number }) {
 }
 
 /** The candidate's own tile. The camera is a local preview only: a separate browser stream that never joins the call. */
-function SelfTile({ camera, camId, level, muted, onCameraError }: { camera: boolean; camId: string | null; level: number; muted: boolean; onCameraError: () => void }) {
+function SelfTile({ camera, camId, level, muted, micLabel, onCameraError }: { camera: boolean; camId: string | null; level: number; muted: boolean;
+  micLabel?: string | null; onCameraError: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   useEffect(() => {
     if (!camera) return;
@@ -100,6 +101,7 @@ function SelfTile({ camera, camId, level, muted, onCameraError }: { camera: bool
         <span className="ml-0.5 flex h-3 items-end gap-px" aria-hidden>{[0.4, 0.7, 1].map((w, i) => (
           <span key={i} className="w-0.5 rounded-full bg-white/90" style={{ height: `${muted ? 2 : Math.max(2, Math.min(12, level * 60 * w))}px` }} />))}</span>
       </span>
+      {micLabel && <span className="absolute left-2 top-2 max-w-[70%] truncate rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] text-white" data-testid="active-mic">Mic: {micLabel}</span>}
       {camera && <span className="absolute right-2 top-2 rounded-md bg-black/55 px-1.5 py-0.5 text-[11px] text-white">Only you see this</span>}
     </div>
   );
@@ -304,6 +306,8 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const [level, setLevel] = useState(0);
   const [question, setQuestion] = useState<{ text: string; n: number; total: number } | null>(null);
   const [warning, setWarning] = useState(false);
+  // The microphone the call actually uses, as Daily reports it, and whether it differs from the one chosen in the check.
+  const [activeMic, setActiveMic] = useState<{ deviceId?: string; label?: string } | null>(null);
   // The interviewer's latest words from the call itself, shown until the saved transcript catches up.
   const [liveCaption, setLiveCaption] = useState<string | null>(null);
   const client = useRef<Client | null>(null);
@@ -333,8 +337,11 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     wanted.current = true;
     const current = () => gen === generation.current;
     const c = new PipecatClient({
-      transport: new DailyTransport(), enableMic: !mutedRef.current, enableCam: false,
+      // The chosen microphone is the call's audio source from the start, so audio never goes out from the default
+      // input first and then switches.
+      transport: new DailyTransport(devices.micId ? { audioSource: devices.micId } : {}), enableMic: !mutedRef.current, enableCam: false,
       callbacks: {
+        onMicUpdated: (m: { deviceId?: string; label?: string }) => { if (current() && m?.deviceId) setActiveMic(m); },
         onTransportStateChanged: (st: string) => {
           if (!current()) return;
           if (st === "ready" || st === "connected") setConn("connected");
@@ -378,9 +385,7 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     client.current = c;
     setConn("connecting");
     await c.connect({ url: j.room_url, token: j.token });
-    if (devices.micId && current()) {
-      try { c.updateMic(devices.micId); } catch { toast.warning("Couldn't switch to the microphone you chose, so your default microphone is in use. Check the level on your tile."); }
-    }
+    if (current() && c.selectedMic?.deviceId) setActiveMic(c.selectedMic);
     if (!current()) await c.disconnect().catch(() => undefined); // torn down while connecting
   }, [id, qc, teardown, devices.micId]);
   useEffect(() => () => { if (thinkingTimer.current) clearTimeout(thinkingTimer.current); }, []);
@@ -534,11 +539,16 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
             <InterviewerTile state={aiState} level={level} />
-            <SelfTile camera={camera} camId={devices.camId} level={micLevel} muted={muted}
+            <SelfTile camera={camera} camId={devices.camId} level={micLevel} muted={muted} micLabel={activeMic?.label || null}
               onCameraError={() => { setCamera(false); toast.info("Camera unavailable. The interview continues without it."); }} />
           </div>
           {question && <div className="rounded-xl border border-border bg-surface p-3" data-testid="current-question">
             <p className="text-xs text-muted">Question {question.n} of {question.total}</p><p className="font-medium">{question.text}</p></div>}
+          {!!devices.micId && !!activeMic?.deviceId && activeMic.deviceId !== devices.micId && (
+            <div data-testid="mic-mismatch"><Callout tone="warning" title="A different microphone is in use"
+              action={<Button size="sm" variant="ghost" onClick={() => client.current?.updateMic(devices.micId!)}>Use the one I chose</Button>}>
+              The call is using {activeMic.label || "another microphone"}, not the one you chose in the setup check.
+            </Callout></div>)}
           {muted && <p className="text-sm text-warning" role="status">You&apos;re muted. The interviewer can&apos;t hear you.</p>}
           <div className="flex flex-wrap items-center justify-center gap-2 rounded-xl border border-border bg-surface-2 p-2" role="toolbar" aria-label="Call controls">
             <Button size="sm" variant={muted ? "danger" : "secondary"} aria-pressed={muted} onClick={toggleMute}>

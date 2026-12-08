@@ -52,7 +52,7 @@ function TranscriptQuality({ live }: { live: LiveOps }) {
       <SectionHeader title="Transcript quality" description="Technical facts about the call. They are not scored, and technical problems never count against the candidate." />
       {tech && <Callout tone="warning" title="Technical failure">The call stopped for a technical reason. This is not a fail: review what was said, or void the attempt so it doesn&apos;t count.</Callout>}
       <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-sm">
-        {rows.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted">{k}</dt><dd className={cn("first-letter:uppercase", k === "Unclear transcription" && live.uncertain_segments ? "text-warning" : "")}>{v}</dd></div>)}
+        {rows.map(([k, v]) => <div key={k} className="contents"><dt className="text-muted">{k}</dt><dd className={cn(k !== "Interviewer model" && "first-letter:uppercase", k === "Unclear transcription" && live.uncertain_segments ? "text-warning" : "")}>{v}</dd></div>)}
       </dl>
       {live.uncertain_segments > 0 && <p className="text-xs text-muted">Unclear lines may contain recognition errors. Don&apos;t judge wording there; the AI was told the same.</p>}
     </Card>
@@ -119,7 +119,6 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
   // v1 follow-ups are plain text and still render; a v2 follow-up must name its question.
   const followUps = (ev?.follow_up_questions ?? []).filter((f) => typeof f === "string" || !!f.question_id);
   const aiScore = new Map((ev?.dimensions ?? []).map((d) => [d.dimension, d.score]));
-  // Show where a quote was said: the transcript line in a live interview, otherwise the question's answer.
   // Where a quote was said. A quote tied to a question is only looked for in that question's part of the conversation.
   // A dimension quote has no question: it links only when exactly one scored answer contains it (simulated transcripts
   // were never scored), and otherwise stays plain text rather than point at a guess.
@@ -127,8 +126,10 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
   const source = (quote: string, qid?: string): { seq?: number; q?: string } | null => {
     const qs = qid ? [qid] : s.questions.map((x) => x.id).filter((id) => scoredAnswer(id).includes(quote));
     if (qs.length !== 1) return null;
-    const seg = s.live?.transcript.find((x) => x.speaker === "candidate" && x.question_id === qs[0] && x.text.includes(quote));
-    return seg ? { seq: seg.seq, q: qs[0] } : { q: qs[0] };
+    // A transcript line is highlighted only when it is the one place in that question where the words occur; otherwise
+    // the jump goes to the question, not to an occurrence that may be in a different context.
+    const segs = (s.live?.transcript ?? []).filter((x) => x.speaker === "candidate" && x.question_id === qs[0] && x.text.includes(quote));
+    return segs.length === 1 ? { seq: segs[0].seq, q: qs[0] } : { q: qs[0] };
   };
   const linkFor = (qid?: string) => (quote: string) => (source(quote, qid) ? (t: string) => jump(t, qid) : undefined);
   const jump = (quote: string, qid?: string) => {
@@ -171,11 +172,14 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                         {x.text}{x.uncertain && <Badge tone="warning" className="ml-1.5">Unclear transcription</Badge>}
                       </li>))}
                   </ol>
-                ) : a.text ? <div className={`whitespace-pre-wrap rounded-lg p-3 text-sm leading-relaxed ${a.transcript_source === "simulated" ? "border border-warning-border bg-warning-soft" : "bg-surface-2"}`}>{a.transcript_source === "simulated" && <p className="mb-1.5"><Badge tone="warning">Simulated transcript, not scored</Badge></p>}{a.text}</div>
+                ) : null}
+                {a.transcript_source === "live" && !!a.exchange?.length && !a.exchange.some((x) => x.speaker === "candidate") &&
+                  <p className="text-sm text-muted" data-testid="question-unanswered">Asked, but not answered in the live interview</p>}
+                {a.transcript_source === "live" && a.exchange?.length ? null : a.text ? <div className={`whitespace-pre-wrap rounded-lg p-3 text-sm leading-relaxed ${a.transcript_source === "simulated" ? "border border-warning-border bg-warning-soft" : "bg-surface-2"}`}>{a.transcript_source === "simulated" && <p className="mb-1.5"><Badge tone="warning">Simulated transcript, not scored</Badge></p>}{a.text}</div>
                   : <p className="text-sm text-muted">{a.transcript_source === "live" || s.live ? "Not reached in the live interview" : "No written answer"}</p>}
                 {perQ.has(qq.id) && (() => { const x = perQ.get(qq.id)!; return (
                   <div className="space-y-1.5 rounded-lg border border-info-border/60 p-3 text-sm" data-testid="question-analysis">
-                    <p className="flex items-center gap-1.5 text-xs font-medium text-info"><Sparkles className="size-3.5" aria-hidden />AI notes for this question (advisory)</p>
+                    <p className="flex items-center gap-1.5 text-xs font-medium text-info"><Sparkles className="size-3.5" aria-hidden />AI notes for this question (advisory: quotes are the candidate&apos;s words; check they support the note)</p>
                     {!x.answered && <p className="text-xs text-muted">The AI found no substantive answer to this question.</p>}
                     {!!x.key_points.length && <div><p className="text-xs text-muted">Key points made</p><ul className="ml-4 list-disc">{x.key_points.map((k) => <li key={k}>{k}</li>)}</ul></div>}
                     {x.evidence.map((e) => <Quote key={e} text={e} onJump={linkFor(qq.id)(e)} />)}
@@ -209,6 +213,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                 {ev.analysis_omitted && <p className="text-xs text-warning">{ev.analysis_omitted}</p>}
                 {!!ev.removed_non_job_text && <p className="text-xs text-warning">{ev.removed_non_job_text} remark(s) removed: they were about the person, not the answer.</p>}
                 <p className="text-xs text-muted">Judged on answer content only. Voice, accent, appearance, emotion and personality are never analysed.</p>
+                <p className="text-xs text-muted" data-testid="advice-limit">Advisory. Each quote is checked to be the candidate&apos;s own words for that question, but not that it supports the note next to it. Read the answer before relying on a note.</p>
               </>
             )}
           </Card>

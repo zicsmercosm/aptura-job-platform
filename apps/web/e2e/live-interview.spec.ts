@@ -116,8 +116,15 @@ test("live interview: consent, scripted conversation, review transcript", async 
     follow_up_questions: [{ question: "How would you split price from volume?", question_id: q1, probes: "Price/volume split" },
       { question: "Unbound suggestion", question_id: null, probes: "" }],
     removed_non_job_text: 1 };
-  await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated", evaluation: v2 } }));
+  // From the first real-provider run: the call ended right after Q2 was asked, and the model id is lower case.
+  const q2Asked = { transcript_source: "live", text: "", exchange: [{ speaker: "interviewer", kind: "question", text: real.questions[1].prompt }] };
+  const liveMock = real.live?.room ? { ...real.live, room: { ...real.live.room, telemetry: { ...(real.live.room.telemetry ?? {}), model: "anthropic/claude-haiku-5.5" } } } : real.live;
+  await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated", evaluation: v2, live: liveMock,
+    answers: { ...real.answers, [real.questions[1].id]: q2Asked } } }));
   await ops.reload();
+  await expect(ops.locator(`#q-${real.questions[1].id}`).getByTestId("question-unanswered")).toBeVisible();
+  expect(real.live?.room).toBeTruthy();
+  await expect(ops.getByTestId("transcript-quality")).toContainText("anthropic/claude-haiku-5.5", { useInnerText: true });
   const analysis = ops.getByTestId("question-analysis");
   await expect(analysis).toContainText("Explains the variance drivers");
   await expect(analysis).toContainText("Mix effect");
@@ -137,6 +144,19 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await expect(t.locator("li.ring-2")).toContainText(quote);
   await points.getByRole("button", { name: "“describing the approach step by step”" }).click();
   await expect(t.locator("li.ring-2")).toContainText("question 2");
+  await expect(ops.getByTestId("advice-limit")).toContainText("not that it supports the note");
+  // The same words said twice within one question: no single line is the source, so the jump goes to the question.
+  const liveSeg = real.live?.transcript?.find((x: { speaker: string; question_id: string; text: string }) => x.speaker === "candidate" && x.question_id === real.questions[1].id && x.text.includes("describing the approach step by step"));
+  expect(liveSeg).toBeTruthy();
+  {
+    const twice = { ...liveMock, transcript: [...real.live.transcript, { ...liveSeg, seq: 9999, text: `Later, describing the approach step by step again.` }] };
+    await ops.unroute(`**/api/v1/ops/interviews/${id}`);
+    await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated", evaluation: v2, live: twice } }));
+    await ops.reload();
+    await ops.getByTestId("analysis-points").getByRole("button", { name: "“describing the approach step by step”" }).click();
+    await expect(ops.locator(`#q-${real.questions[1].id}`)).toHaveClass(/ring-2/);
+    await expect(ops.getByTestId("live-transcript").locator("li.ring-2")).toHaveCount(0);
+  }
   // Written interviews have no transcript: a dimension quote shows the question whose answer contains it.
   await ops.unroute(`**/api/v1/ops/interviews/${id}`);
   const q2 = real.questions[1].id as string;

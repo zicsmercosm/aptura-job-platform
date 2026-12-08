@@ -44,7 +44,10 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
   picker, an optional speaker test tone generated in the browser, and an optional camera preview. Microphone and
   camera are requested separately, so refusing or lacking a camera never blocks the microphone. Start needs the
   microphone and some sound heard; "Skip the sound check" covers a quiet room. Unsupported browsers are told so and
-  pointed at the written format.
+  pointed at the written format. The chosen microphone is the call's audio source from the start (Daily
+  `audioSource`), so audio never goes out from the default input first. The candidate's tile names the microphone the
+  call reports in use; if it differs from the chosen one, a warning offers to switch back. The browser can't prove
+  which physical device is used beyond what it reports.
 - **Call layout**: an AI interviewer panel (a neutral mark with audio-driven bars and a Speaking / Considering your
   answer / Listening state; never a face or avatar) next to the candidate's own tile (local camera or a placeholder,
   with a mic level and a muted marker). A control bar has Mute, Camera, Captions and End. A header shows the question
@@ -77,8 +80,10 @@ word list backs up the prompt; it can't catch every paraphrase, so the reviewer 
 transcript. Over-long or extra advisory items are cut to size rather than failing the whole evaluation, and the
 per-question list has room for every main and follow-up question. If the whole analysis still doesn't fit in one
 response, the evaluation is asked again for scores only and says so, so an oversized analysis never costs the scores.
-A dimension quote (which has no question) links to the transcript only when exactly one scored answer contains it. The candidate never receives any of it; a
-person decides.
+A dimension quote (which has no question) links only when exactly one scored answer contains it, and a quote
+highlights a transcript line only when it is the one line in that question with those words (otherwise the jump goes
+to the question). These checks prove the quote is the candidate's own words; they do not prove it supports the note
+beside it, and the ops page says so next to the advice. The candidate never receives any of it; a person decides.
 
 The ops page shows a transcript-quality card (how the call ended, joins, unclear segments, response time; never
 scored), the conversation under each question with the AI's notes, dimension cards with their definitions and a
@@ -184,6 +189,27 @@ saves), which needs the agent's dependencies and is skipped without them
 with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, ending early, countdown, refresh and rejoin,
 captions, finalisation and the ops transcript, plus the setup check (camera off by default, a refused camera never
 blocking the microphone), the call layout and controls, and the reviewer's analysis view.
+
+## Real-provider test (developer PC, 2026-12-08, PR 7)
+
+Synthetic FP&A interview taken by the developer (not an FP&A specialist, so short answers: a pipeline check, not a
+quality judgement). Stack: Daily, Deepgram nova-3 STT and aura-2 TTS, Claude Haiku 5.5 via OpenRouter, on the first
+PR 7 commit (ef180b9).
+
+- Call: 95 s, one join, ended by the candidate during Q2. The interviewer asked one clarifying follow-up on an
+  unclear Q1 answer, then moved on. Five transcript segments, none flagged unclear.
+- Latency: interviewer response p50 ~3.2 s (2 responses); model first token 1.28 s, STT 0.35 s p50, TTS 0.14 s p50.
+  1,152 model tokens for the call.
+- Candidate view: setup check, AI interviewer panel, local-only camera preview ("Only you see this"), captions,
+  question stepper, timer and connection state all worked.
+- Ops page: the transcript-quality card, live transcript and per-question exchanges rendered; Q3 showed "Not reached".
+- Evaluation: **failed** with a 502 on that commit. Haiku returned four "not covered" points for Q1 where the schema
+  allowed three, and the whole result was rejected (2,863 prompt / 2,415 output tokens, ~$0.0015). The same model
+  output, replayed against the round 1 fix (over-long advisory lists are cut, not rejected), passes with the list
+  trimmed to three. The evaluation was not re-run live on the fixed code; regression test:
+  `test_round1_over_long_advice_is_cut_not_rejected_and_covers_follow_up_questions`.
+- Found and fixed afterwards: a question that was asked but not answered had no label (now "Asked, but not answered
+  in the live interview"), and the model name was shown with a capital first letter.
 
 ## Limitations
 
