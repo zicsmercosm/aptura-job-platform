@@ -690,7 +690,8 @@ def _before_offer(i: StaffingInterest) -> str:
 
 def repair_lapsed_links(db: Session) -> int:
     """Interests still showing an offer whose reservation was closed by a writer that didn't update them (e.g. an older
-    worker during a rolling deploy): give them the same transition offer_answered would have."""
+    worker during a rolling deploy): give them the same transition offer_answered would have. Also cards an older API
+    never linked to an offer it issued and accepted: they show that acceptance. Runs with every expiry sweep."""
     db.flush()  # the sweep's own transitions first, so they aren't picked up again here
     rows = db.scalars(select(StaffingInterest).join(AllocationReservation, AllocationReservation.id == StaffingInterest.reservation_id)
                       .where(StaffingInterest.status == "offer_issued", AllocationReservation.status != "offered")
@@ -699,7 +700,21 @@ def repair_lapsed_links(db: Session) -> int:
         res = db.get(AllocationReservation, i.reservation_id) if i.reservation_id else None
         if res is not None:
             offer_answered(db, res)
-    return len(rows)
+    # An offer an older API both issued and accepted (during a rollback) never linked the card, so it can still show
+    # the expert as interested (and count for ops) after the hours are committed: the acceptance stands, so show it.
+    # A card showing a live offer the upgraded API issued since is left alone; offer_answered settles it when it closes.
+    db.flush()
+    taken = (select(AllocationReservation.id).where(AllocationReservation.staffing_request_id == StaffingInterest.staffing_request_id,
+                                                    AllocationReservation.expert_id == StaffingInterest.expert_id,
+                                                    AllocationReservation.week_start == StaffingInterest.week_start,
+                                                    AllocationReservation.status == "accepted")
+             .order_by(AllocationReservation.responded_at, AllocationReservation.id).limit(1).scalar_subquery())
+    unlinked = db.execute(select(StaffingInterest, taken).where(StaffingInterest.status.not_in(("accepted", "offer_issued")),
+                                                                taken.is_not(None))
+                          .with_for_update(skip_locked=True, of=StaffingInterest)).all()
+    for i, res_id in unlinked:
+        _set(i, "accepted", None, reservation_id=res_id)
+    return len(rows) + len(unlinked)
 
 
 def _accepted_offer(db: Session, i: StaffingInterest, exclude: uuid.UUID | None = None) -> uuid.UUID | None:

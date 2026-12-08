@@ -177,6 +177,9 @@ selected project.
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
   Acceptances take a per project and week advisory lock before that check, so two answers on different requests of
   the same project and week can't both read the old committed total.
+- An offer an older API issued and accepted (during a rollback) never links the card. Once the upgraded API is back,
+  every expiry sweep shows such an acceptance on the card (unless the card shows a live offer issued since), so it
+  stops counting as interest after the hours are committed.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
   accepting it, declining it or withdrawing acts on the live offer.
 - One response per expert, request and week (unique constraint). Statuses: awaiting response, interested, declined,
