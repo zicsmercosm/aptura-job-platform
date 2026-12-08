@@ -59,7 +59,8 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
 
 The existing evaluation service (written and live interviews) now also returns, for the reviewer only:
 
-- `per_question`: answered or not, key points made, verbatim evidence from that question's candidate words, and what
+- `per_question`: for the answered questions the model returns (it may leave some out; questions with no answer are
+  listed separately in `unscored_questions` and never analysed): answered or not, key points made, verbatim evidence from that question's candidate words, and what
   the question asked for that the answer did not show.
 - `strengths` (each needs a verified quote) and `knowledge_gaps` (`not_demonstrated`, which needs no quote because it
   describes an absence, or `incorrect`, which must quote the wrong statement).
@@ -73,7 +74,9 @@ four dimensions are scored as before, separately, with no composite. Technical t
 activity detection, passive voice, emotion recognition, accented characters, confidence intervals) are kept. The
 word list backs up the prompt; it can't catch every paraphrase, so the reviewer still reads the advice against the
 transcript. Over-long or extra advisory items are cut to size rather than failing the whole evaluation, and the
-per-question list covers every main and follow-up question. The candidate never receives any of it; a
+per-question list has room for every main and follow-up question. If the whole analysis still doesn't fit in one
+response, the evaluation is asked again for scores only and says so, so an oversized analysis never costs the scores.
+A dimension quote (which has no question) links to the transcript only when exactly one scored answer contains it. The candidate never receives any of it; a
 person decides.
 
 The ops page shows a transcript-quality card (how the call ended, joins, unclear segments, response time; never

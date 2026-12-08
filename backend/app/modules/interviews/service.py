@@ -22,6 +22,7 @@ from app.core import clock
 from app.core.db import get_locked
 from app.core.errors import DomainError, conflict, not_found
 from app.integrations.storage import get_storage
+from app.integrations.ai.base import AIError, AIOutputError
 from app.integrations.ai.structured import Clip
 from app.modules.ai_usage import service as ai_usage
 from app.modules.assessments.files import safe_filename
@@ -67,6 +68,7 @@ Also, for the reviewer:
   verbatim; otherwise use "not_demonstrated" (the answer did not show it, which is not the same as not knowing it).
 - follow_up_questions: at most 3 questions a human interviewer could ask next, each tied to a question_id and to the
   gap or claim it probes, within the competencies already asked about.
+- Keep every key point, gap, strength and follow-up short (under 25 words) so the whole answer stays compact.
 - Never mention fluency, filler words, pace, accent, voice, appearance, eye contact, facial expression, body language,
   personality, emotion, nervousness or confidence as a trait, in any field."""
 
@@ -127,6 +129,16 @@ class InterviewEvaluation(BaseModel):
     knowledge_gaps: Clip(list[KnowledgeGap], 5) = Field(default_factory=list)
     follow_up_questions: Clip(list[FollowUp], 3) = Field(default_factory=list)
 
+
+class ScoresOnly(BaseModel):
+    """Fallback when the full analysis doesn't fit in one response: the scores are kept, the advisory detail is not."""
+    model_config = {"extra": "forbid"}
+    dimensions: list[DimensionScore] = Field(min_length=1, max_length=4)
+    summary: str = Field("", max_length=1200)
+
+
+SCORES_ONLY_NOTE = ("\nFor this request return only the dimensions and the summary; per_question, strengths, knowledge_gaps "
+                    "and follow_up_questions are not requested.")
 
 # Free text that refers to these is dropped from the advisory output: the evaluation judges answer content only, never
 # the person (see LIVE_NOTE and SYSTEM). A word list can't catch everything; it backs up the prompt, it doesn't replace it.
@@ -512,8 +524,20 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
         if any("candidate_text" in i for i in scorable):
             body["TRANSCRIPT_NOTE"] = LIVE_NOTE
         payload = json.dumps(body)
-        res = ai_usage.run(db, "interview_evaluation", PROMPT_VERSION, SYSTEM, payload, "evaluate", InterviewEvaluation,
-                           subject_type="interview", subject_id=s.id)
+        omitted = None
+        try:
+            res = ai_usage.run(db, "interview_evaluation", PROMPT_VERSION, SYSTEM, payload, "evaluate", InterviewEvaluation,
+                               subject_type="interview", subject_id=s.id, raise_domain=False)
+        except AIOutputError:
+            # Usually the detailed analysis ran past the output limit. The scores matter more than the advice: ask
+            # again for scores only, so an oversized analysis never costs the reviewer the dimension scores.
+            res = ai_usage.run(db, "interview_evaluation", f"{PROMPT_VERSION}-scores", SYSTEM + SCORES_ONLY_NOTE, payload,
+                               "evaluate", ScoresOnly, subject_type="interview", subject_id=s.id)
+            if res is not None:
+                res.output = InterviewEvaluation(dimensions=res.output.dimensions, summary=res.output.summary)
+                omitted = "The detailed analysis didn't fit in one response, so only the scores were kept. Re-run to try again."
+        except AIError as exc:
+            raise ai_usage.unavailable(exc) from None
         if res is None:
             s.evaluation = {**base, "source": "fixture", "dimensions": [{"dimension": d, "score": None, "evidence": [],
                             "rationale": "No AI provider configured"} for d in DIMENSIONS],
@@ -536,7 +560,7 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
                             "knowledge_gaps": extra["knowledge_gaps"], "follow_up_questions": extra["follow_up_questions"],
                             "dropped_unverified_evidence": dropped + extra["dropped"]["unverified_evidence"],
                             "dropped_unsupported_items": extra["dropped"]["unsupported_items"],
-                            "removed_non_job_text": removed}
+                            "removed_non_job_text": removed, **({"analysis_omitted": omitted} if omitted else {})}
     s.status = "evaluated"
     audit.record(db, actor_id=actor.id, entity_type="interview", entity_id=s.id, expert_id=s.expert_id, action="interview_evaluated",
                  meta={"source": s.evaluation["source"]})

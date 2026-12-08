@@ -171,3 +171,40 @@ def test_round1_technical_terms_are_not_mistaken_for_remarks_about_the_person():
         assert service._clean(t) == (t, False), t
     for t in drop:
         assert service._clean(t) == (REMOVED, True), t
+
+
+def test_round2_an_analysis_too_long_for_one_response_keeps_the_scores(ops, monkeypatch):
+    from app.integrations.ai.base import AIOutputError, AITransientError
+    from app.modules.interviews.service import ScoresOnly
+
+    _, s = submitted_written(ops)
+    calls = []
+
+    class Fake:
+        name = "openrouter"
+
+        def structured(self, capability, system, user, tool, schema):
+            calls.append(schema)
+            if schema is InterviewEvaluation:
+                raise AIOutputError("Output truncated at 4096 tokens", {"completion_tokens": 4096})
+            assert "return only the dimensions and the summary" in system
+            return StructuredResult(output=ScoresOnly(dimensions=[DimensionScore(dimension="relevance", score=4, evidence=["EXPLAIN ANALYZE"])],
+                                                      summary="Relevant answers."), source="ai", model_id="m", usage={})
+
+    monkeypatch.setattr("app.modules.ai_usage.service.get_llm", lambda: Fake())
+    ev = ops.ok("POST", f"{API}/ops/interviews/{s['id']}/evaluate")["evaluation"]
+    assert calls == [InterviewEvaluation, ScoresOnly]
+    assert ev["source"] == "ai" and ev["dimensions"][0]["score"] == 4 and ev["dimensions"][0]["evidence"] == ["EXPLAIN ANALYZE"]
+    assert ev["per_question"] == [] and ev["strengths"] == [] and "only the scores were kept" in ev["analysis_omitted"]
+
+    # Any other provider failure is still the usual 502, and nothing is saved.
+    class Down:
+        name = "openrouter"
+
+        def structured(self, *a):
+            raise AITransientError("timeout")
+
+    monkeypatch.setattr("app.modules.ai_usage.service.get_llm", lambda: Down())
+    r = ops.post(f"{API}/ops/interviews/{s['id']}/evaluate")
+    assert r.status_code == 502 and r.json()["error"]["code"] == "ai_unavailable"
+    assert ops.ok("GET", f"{API}/ops/interviews/{s['id']}")["evaluation"]["dimensions"][0]["score"] == 4

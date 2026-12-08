@@ -60,7 +60,8 @@ function TranscriptQuality({ live }: { live: LiveOps }) {
 }
 
 /** A verbatim quote from the candidate. Clicking it shows where it was said. */
-function Quote({ text, onJump }: { text: string; onJump: (q: string) => void }) {
+function Quote({ text, onJump }: { text: string; onJump?: (q: string) => void }) {
+  if (!onJump) return <blockquote className="mt-1 border-l-2 border-info-border pl-2 text-xs">“{text}”</blockquote>;
   return (
     <button type="button" onClick={() => onJump(text)} title="Show where this was said"
       className="mt-1 block w-full border-l-2 border-info-border pl-2 text-left text-xs hover:bg-info-soft">“{text}”</button>
@@ -81,7 +82,7 @@ type S = { id: string; expert_name: string; template: string; status: string; ve
   answers: Record<string, { text?: string; transcript_source?: string; audio_id?: string; uncertain?: boolean;
     exchange?: { speaker: string; kind: string; text: string; uncertain?: boolean }[] }>; audio: { id: string; question_id: string; filename: string }[];
   evaluation: { source: string; model?: string; prompt_version?: string; dimensions: Dim[]; summary: string; unscored_questions: string[];
-    dropped_unverified_evidence?: number; dropped_unsupported_items?: number; removed_non_job_text?: number;
+    dropped_unverified_evidence?: number; dropped_unsupported_items?: number; removed_non_job_text?: number; analysis_omitted?: string;
     per_question?: QA[]; strengths?: Point[]; knowledge_gaps?: Point[]; follow_up_questions?: FollowUpQ[] } | null;
   dimensions: Record<string, string>; outcome: string | null; feedback: string | null; decision_scores: Record<string, number> | null };
 
@@ -117,17 +118,27 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
   const perQ = new Map((ev?.per_question ?? []).map((x) => [x.question_id, x]));
   const aiScore = new Map((ev?.dimensions ?? []).map((d) => [d.dimension, d.score]));
   // Show where a quote was said: the transcript line in a live interview, otherwise the question's answer.
-  // A quote tied to a question is only looked for in that question's part of the conversation, so repeated wording
-  // never points at another answer.
+  // Where a quote was said. A quote tied to a question is only looked for in that question's part of the conversation.
+  // A dimension quote has no question: it links only when exactly one scored answer contains it (simulated transcripts
+  // were never scored), and otherwise stays plain text rather than point at a guess.
+  const scoredAnswer = (qid: string) => { const a = s.answers[qid]; return a && a.transcript_source !== "simulated" ? a.text ?? "" : ""; };
+  const source = (quote: string, qid?: string): { seq?: number; q?: string } | null => {
+    const qs = qid ? [qid] : s.questions.map((x) => x.id).filter((id) => scoredAnswer(id).includes(quote));
+    if (qs.length !== 1) return null;
+    const seg = s.live?.transcript.find((x) => x.speaker === "candidate" && x.question_id === qs[0] && x.text.includes(quote));
+    return seg ? { seq: seg.seq, q: qs[0] } : { q: qs[0] };
+  };
+  const linkFor = (qid?: string) => (quote: string) => (source(quote, qid) ? (t: string) => jump(t, qid) : undefined);
   const jump = (quote: string, qid?: string) => {
-    const seg = s.live?.transcript.find((x) => x.speaker === "candidate" && (!qid || x.question_id === qid) && x.text.includes(quote));
-    if (seg) {
-      setHighlight(seg.seq);
-      setTimeout(() => setHighlight((h) => (h === seg.seq ? null : h)), 2500);
-      document.getElementById(`seg-${seg.seq}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const src = source(quote, qid);
+    if (src?.seq != null) {
+      const seq = src.seq;
+      setHighlight(seq);
+      setTimeout(() => setHighlight((h) => (h === seq ? null : h)), 2500);
+      document.getElementById(`seg-${seq}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
       return;
     }
-    const q = qid ?? s.questions.find((x) => (s.answers[x.id]?.text ?? "").includes(quote))?.id;
+    const q = src?.q;
     if (!q) return;
     setHighlightQ(q);
     setTimeout(() => setHighlightQ((h) => (h === q ? null : h)), 2500);
@@ -165,7 +176,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                     <p className="flex items-center gap-1.5 text-xs font-medium text-info"><Sparkles className="size-3.5" aria-hidden />AI notes for this question (advisory)</p>
                     {!x.answered && <p className="text-xs text-muted">The AI found no substantive answer to this question.</p>}
                     {!!x.key_points.length && <div><p className="text-xs text-muted">Key points made</p><ul className="ml-4 list-disc">{x.key_points.map((k) => <li key={k}>{k}</li>)}</ul></div>}
-                    {x.evidence.map((e) => <Quote key={e} text={e} onJump={(t) => jump(t, qq.id)} />)}
+                    {x.evidence.map((e) => <Quote key={e} text={e} onJump={linkFor(qq.id)(e)} />)}
                     {!!x.not_covered.length && <div><p className="text-xs text-muted">Not shown in the answer</p><ul className="ml-4 list-disc text-muted">{x.not_covered.map((k) => <li key={k}>{k}</li>)}</ul></div>}
                   </div>); })()}
               </Card>
@@ -186,13 +197,14 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                     <div className="flex items-center justify-between gap-2"><span className="font-medium first-letter:uppercase">{d.dimension.replaceAll("_", " ")}</span>
                       {d.score == null ? <Badge>No basis to score</Badge> : <span className="flex items-center gap-1.5" aria-label={`${d.score} of 5`}>{[1, 2, 3, 4, 5].map((n) => <span key={n} aria-hidden className={`h-1.5 w-3 rounded-full ${n <= d.score! ? "bg-info" : "bg-surface-3"}`} />)}<span className="tnum ml-1 text-xs font-semibold">{d.score}/5</span></span>}</div>
                     {s.dimensions[d.dimension] && <p className="text-xs text-muted">{s.dimensions[d.dimension]}</p>}
-                    {d.evidence.map((x) => <Quote key={x} text={x} onJump={(t) => jump(t)} />)}
+                    {d.evidence.map((x) => <Quote key={x} text={x} onJump={linkFor()(x)} />)}
                     {d.rationale && <p className="text-xs">{d.rationale}</p>}
                   </li>
                 ))}</ul>
                 {!!ev.unscored_questions.length && <p className="text-xs text-muted">Not scored: {ev.unscored_questions.map((x) => qLabel(x) ?? x).join(", ")} (not reached, recordings or no text)</p>}
                 {!!ev.dropped_unverified_evidence && <p className="text-xs text-warning">{ev.dropped_unverified_evidence} quote(s) dropped: not found in the candidate&apos;s words.</p>}
                 {!!ev.dropped_unsupported_items && <p className="text-xs text-warning">{ev.dropped_unsupported_items} unsupported point(s) dropped (no verifiable quote or unknown question).</p>}
+                {ev.analysis_omitted && <p className="text-xs text-warning">{ev.analysis_omitted}</p>}
                 {!!ev.removed_non_job_text && <p className="text-xs text-warning">{ev.removed_non_job_text} remark(s) removed: they were about the person, not the answer.</p>}
                 <p className="text-xs text-muted">Judged on answer content only. Voice, accent, appearance, emotion and personality are never analysed.</p>
               </>
@@ -202,11 +214,11 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
             <Card className="space-y-3" data-testid="analysis-points">
               <SectionHeader title="Strengths, gaps and follow-ups" description="AI suggestions with the candidate's own words as evidence. Check them against the transcript." />
               {!!ev.strengths?.length && <div className="space-y-1.5"><h3 className="flex items-center gap-1.5 text-sm font-medium"><CheckCircle2 className="size-4 text-success" aria-hidden />Strengths</h3>
-                <ul className="space-y-2 text-sm">{ev.strengths.map((x, i) => <li key={i}><span className="mr-1 text-xs text-muted">{qLabel(x.question_id)}</span>{x.point}{x.evidence.map((e) => <Quote key={e} text={e} onJump={(t) => jump(t, x.question_id)} />)}</li>)}</ul></div>}
+                <ul className="space-y-2 text-sm">{ev.strengths.map((x, i) => <li key={i}><span className="mr-1 text-xs text-muted">{qLabel(x.question_id)}</span>{x.point}{x.evidence.map((e) => <Quote key={e} text={e} onJump={linkFor(x.question_id)(e)} />)}</li>)}</ul></div>}
               {!!ev.knowledge_gaps?.length && <div className="space-y-1.5"><h3 className="flex items-center gap-1.5 text-sm font-medium"><AlertTriangle className="size-4 text-warning" aria-hidden />Knowledge gaps</h3>
                 <ul className="space-y-2 text-sm">{ev.knowledge_gaps.map((x, i) => <li key={i}><span className="mr-1 text-xs text-muted">{qLabel(x.question_id)}</span>
                   <Badge tone={x.kind === "incorrect" ? "warning" : "neutral"} className="mr-1">{x.kind === "incorrect" ? "Incorrect statement" : "Not demonstrated"}</Badge>{x.point}
-                  {x.evidence.map((e) => <Quote key={e} text={e} onJump={(t) => jump(t, x.question_id)} />)}</li>)}</ul>
+                  {x.evidence.map((e) => <Quote key={e} text={e} onJump={linkFor(x.question_id)(e)} />)}</li>)}</ul>
                 <p className="text-xs text-muted">&quot;Not demonstrated&quot; means the answer didn&apos;t show it, not that the candidate doesn&apos;t know it.</p></div>}
               {!!ev.follow_up_questions?.length && <div className="space-y-1.5"><h3 className="flex items-center gap-1.5 text-sm font-medium"><MessageSquareQuote className="size-4 text-info" aria-hidden />Suggested follow-up questions</h3>
                 <ol className="ml-4 list-decimal space-y-1.5 text-sm">{ev.follow_up_questions.map((f, i) => typeof f === "string" ? <li key={i}>{f}</li> : (

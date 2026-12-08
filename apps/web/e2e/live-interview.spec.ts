@@ -128,6 +128,9 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await expect(ops.getByText("1 remark(s) removed")).toBeVisible();
   await expect(ops.getByText("AI suggested 4/5")).toBeVisible();
   // A quote shows where it was said in the transcript.
+  // A dimension quote has no question: these words open every scripted answer, so it stays plain text, not a guess.
+  await expect(ops.getByTestId("dimension-card").first().getByRole("button", { name: `“${quote}”` })).toHaveCount(0);
+  await expect(ops.getByTestId("dimension-card").first().locator("blockquote")).toContainText(quote);
   await points.getByRole("button", { name: `“${quote}”` }).first().click();
   await expect(t.locator("li.ring-2")).toContainText(quote);
   await points.getByRole("button", { name: "“describing the approach step by step”" }).click();
@@ -136,7 +139,9 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await ops.unroute(`**/api/v1/ops/interviews/${id}`);
   const q2 = real.questions[1].id as string;
   const written = { ...real, live: null, status: "evaluated",
-    answers: Object.fromEntries(Object.entries(real.answers as Record<string, { text: string }>).map(([k, v]) => [k, { text: v.text }])),
+    // q1 is a simulated transcript (never scored) that also contains the quoted words: it must not be the target.
+    answers: Object.fromEntries(Object.entries(real.answers as Record<string, { text: string }>).map(([k, v]) =>
+      [k, k === q1 ? { text: `${v.text} answer to question 2`, transcript_source: "simulated" } : { text: v.text }])),
     evaluation: { ...v2, dimensions: v2.dimensions.map((d: object, i: number) => (i === 0 ? { ...d, evidence: ["answer to question 2"] } : d)) } };
   await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: written }));
   await ops.reload();
