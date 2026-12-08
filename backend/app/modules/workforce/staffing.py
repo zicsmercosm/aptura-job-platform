@@ -235,9 +235,11 @@ STAFFING_WORKFLOWS = ("onboarding", "staffing")
 
 
 def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accept: bool, actor: User,
-            declarations: list[str] | None = None) -> AllocationReservation:
+            declarations: list[str] | None = None, settle_expired: bool = False) -> AllocationReservation:
     """declarations: project declarations the expert confirms with this acceptance (a policy that applies to staffing
-    offers, or a re-confirmation after a policy change). Anything still missing blocks the acceptance."""
+    offers, or a re-confirmation after a policy change). Anything still missing blocks the acceptance.
+    settle_expired: the caller owns the transaction (a withdrawal settling the expert's offers): an offer found past
+    its deadline is marked expired as part of it, instead of being committed separately and answered with 409."""
     peek = db.get(AllocationReservation, reservation_id)
     if peek is None or peek.expert_id != expert.id:
         raise not_found("Offer")
@@ -255,6 +257,8 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         from app.modules.workforce import interest
 
         interest.offer_answered(db, res)  # the opportunity card goes back to "interested", not a stale offer
+        if settle_expired:
+            return res
         db.commit()
         raise conflict("offer_expired", "This offer has expired")
     res.responded_at = clock.now()
@@ -403,3 +407,39 @@ def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
              "expires_at": x.expires_at.isoformat(), "role": x.request.role, "notes": x.request.notes,
              "declarations": outstanding(x)} for x in rows]
 
+
+def unfit_offers(db: Session) -> list[AllocationReservation]:
+    """Open staffing offers that their request can no longer take (retargeted below what is filled plus this offer,
+    or other offers accepted meanwhile). The upgraded API releases such an offer when the expert answers; an older
+    API (during a rollback) would let the expert accept it, so the rollback preparation releases them first."""
+    out = []
+    rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered")
+                      .order_by(AllocationReservation.id)).all()
+    for row in rows:
+        r = db.get(StaffingRequest, row.staffing_request_id)
+        s = summary(db, r)
+        filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
+        if filled + row.minutes > r.minutes:
+            out.append(row)
+    return out
+
+
+def release_unfit_offers(db: Session) -> int:
+    """Release unfit_offers(), as an acceptance on the upgraded API would (audited, card back to interested)."""
+    from app.modules.workforce import interest
+
+    n = 0
+    for row in unfit_offers(db):
+        get_locked(db, StaffingRequest, row.staffing_request_id)
+        get_locked(db, ProjectMembership, row.membership_id)
+        res = get_locked(db, AllocationReservation, row.id)
+        if res is None or res.status != "offered":
+            continue
+        res.status = "released"
+        audit.record(db, actor_id=None, entity_type="allocation_reservation", entity_id=res.id, expert_id=res.expert_id,
+                     action="staffing_offer_released", reason="Released before a rollback: the request no longer needs these hours",
+                     meta={"offer_minutes": res.minutes})
+        interest.offer_answered(db, res)
+        _refresh_status(db, db.get(StaffingRequest, res.staffing_request_id))
+        n += 1
+    return n

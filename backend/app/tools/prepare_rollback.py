@@ -16,6 +16,10 @@ which no cleanup can prevent), then switch traffic:
 so a demoted user could still read the staff alerts they kept. It also deletes those (back-office links, platform
 audiences, quarantined rows); their personal (expert-facing) notifications are kept.
 
+It also releases open staffing offers their request can no longer take (a task-based request retargeted below what
+is filled plus the offer): the upgraded API releases those when the expert answers, but the old API would let the
+expert accept them.
+
 Only rows the upgraded reader already hides from their recipient are removed: admins' and experts' notifications
 are kept, and so is anything an ops user can still read. Deleted alerts don't come back if access is re-granted
 later; the records they pointed to are unaffected."""
@@ -81,13 +85,18 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     what = "ops notifications" + (" (hidden, or staff alerts of non-admin ops users)" if args.staff_alerts
                                   else " hidden from their recipient")
+    from app.modules.workforce import staffing
+
     with SessionLocal() as db:
         if not args.apply:
             print(f"{count_hidden(db, args.staff_alerts)} {what}; --apply deletes them")
+            print(f"{len(staffing.unfit_offers(db))} open staffing offers their request no longer needs; --apply releases them")
             return 0
         n = purge_hidden(db, args.staff_alerts)
+        released = staffing.release_unfit_offers(db)
         db.commit()
     print(f"Deleted {n} {what}")
+    print(f"Released {released} open staffing offers their request no longer needs")
     return 0
 
 

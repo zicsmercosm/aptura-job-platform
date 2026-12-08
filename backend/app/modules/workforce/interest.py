@@ -632,7 +632,7 @@ def _close_for_withdrawal(db: Session, expert: ExpertProfile, res: AllocationRes
         res.status = "expired"  # as the sweep would; declining would fail with offer_expired
         offer_answered(db, res)
     else:
-        staffing.respond(db, expert, res.id, False, actor)
+        staffing.respond(db, expert, res.id, False, actor, settle_expired=True)
 
 
 # --- Hooks from the offer flow ----------------------------------------------------------------------------------
