@@ -4,7 +4,9 @@
   whose project can be read from their link (/ops/projects/<id>, /ops/jobs/<id>) get that project; the remaining
   pre-0013 ops notifications are marked unresolved and shown to admins only, instead of being treated as platform-level
   (which would show another project's details to an ops user assigned elsewhere). Experts' own notifications (links
-  under /expert, or recipients without an ops role) are untouched.
+  under /expert, or recipients without an ops role) are untouched. A back-office link (/ops/...) marks an ops alert
+  whatever the recipient's roles are now (round 20), so an ops user whose role is removed during a rollback and
+  restored after a re-upgrade still gets their unresolved alerts quarantined.
 * audit_events.project_id backfilled for support requests and job invitations (the 0013 backfill missed them).
 
 Additive and reversible: the downgrade drops the flag; backfilled project ids are left in place (they are facts).
@@ -38,7 +40,8 @@ def upgrade() -> None:
     op.execute("""
         UPDATE notifications n SET scope_unresolved = true
         WHERE n.project_id IS NULL AND (n.link IS NULL OR n.link NOT LIKE '/expert%')
-          AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = n.user_id AND r.role IN ('ops', 'admin'))""")
+          AND (n.link LIKE '/ops/%'
+               OR EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = n.user_id AND r.role IN ('ops', 'admin')))""")
     op.execute("""
         UPDATE audit_events a SET project_id = s.project_id FROM support_requests s
         WHERE a.project_id IS NULL AND a.entity_type = 'support_request' AND a.entity_id = s.id AND s.project_id IS NOT NULL""")

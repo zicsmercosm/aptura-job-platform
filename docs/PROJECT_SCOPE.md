@@ -265,13 +265,20 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   2. While the ops roles still exist, run `python -m app.tools.prepare_rollback` (counts) and `--apply`: it deletes the
      ops notifications the scoped inbox already hides from their recipient (it identifies ops recipients by role, so
      it must run before step 3).
-  3. Put the back-office in admin-only mode: remove the `ops` role from every non-admin ops user. Their assignments
-     and permissions are kept in `ops_project_assignments`/`ops_permissions`. Experts are unaffected.
+  3. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
+     permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their
+     assignments and permissions stay in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. A user
+     without a staff role never reads staff alerts addressed to them earlier (back-office links, platform audiences,
+     quarantined rows), so the upgraded API doesn't leak them either.
   4. Route traffic to the old API. Letting project-scoped ops users work on it is an explicit decision to accept that
      every ops user sees every project.
-  5. To return: re-upgrade, then restore the `ops` roles. Migration 0017 relabels platform alerts by kind and
-     back-office link, not by the recipient's current roles, so alerts of users demoted in step 3 get their audience
-     back before access returns.
+  5. To return: re-upgrade, then restore the `ops` role to the users saved in step 3. Migrations 0015 and 0017 classify
+     alerts by their back-office link and kind, not by the recipient's current roles, so alerts of demoted users get
+     their audience (0017) or quarantine (0015) back before access returns.
+  The old API runs on the upgraded schema (every PR #6 migration is additive), so keep the schema for an app rollback.
+  A schema downgrade through 0013 also drops notifications' `project_id`: after a re-upgrade, 0015 restores it from
+  `/ops/projects/<id>` and `/ops/jobs/<id>` links and quarantines every other back-office alert without a project
+  (admins only), so a lost project scope is never relabelled as a platform alert.
 - **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
   assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
   re-upgrade.

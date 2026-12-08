@@ -32,12 +32,16 @@ class NotificationList(BaseModel):
 
 
 def _visible(request: Request, db: Session, user: User):
-    """An expert sees all their notifications. An ops user sees those for the projects in the current switcher view
+    """An expert sees all their own (non-staff) notifications. An ops user sees those for the projects in the current switcher view
     (validated against their assignments, so a revoked project's notifications disappear) plus their personal and
     platform-level ones in the All/platform views."""
     clause = Notification.user_id == user.id
     if not user.has_role("ops", "admin"):
-        return clause
+        # Someone without a staff role now (an expert, or an ops user whose role was removed) never reads staff alerts
+        # addressed to them earlier: those carry the back-office link, a platform audience or the legacy quarantine,
+        # and are only for current ops/admin users with the matching access.
+        return clause & Notification.scope_unresolved.is_(False) & Notification.required_permission.is_(None) & (
+            Notification.link.is_(None) | ~Notification.link.startswith("/ops/"))
     from app.modules.access.scope import SCOPE_HEADER, load_scope
 
     scope = load_scope(db, user, request.headers.get(SCOPE_HEADER))
