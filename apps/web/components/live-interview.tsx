@@ -507,8 +507,13 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const useChosenMic = () => {
     const c = client.current, want = devices.micId;
     if (!c || !want) return;
+    // Daily rejects a failed switch inside the transport with no handler of its own; absorb that one rejection here
+    // (the check below reports it) instead of leaving an unhandled rejection.
+    const absorb = (e: PromiseRejectionEvent) => e.preventDefault();
+    window.addEventListener("unhandledrejection", absorb);
     try { c.updateMic(want); } catch { /* checked below */ }
     setTimeout(() => {
+      window.removeEventListener("unhandledrejection", absorb);
       if (client.current !== c) return;
       const sel = c.selectedMic;
       if (sel?.deviceId) setActiveMic(sel);
