@@ -64,7 +64,8 @@ The existing evaluation service (written and live interviews) now also returns, 
   the question asked for that the answer did not show.
 - `strengths` (each needs a verified quote) and `knowledge_gaps` (`not_demonstrated`, which needs no quote because it
   describes an absence, or `incorrect`, which must quote the wrong statement).
-- `follow_up_questions` tied to a question and to what they probe (v1 plain-text follow-ups still render).
+- `follow_up_questions` tied to a question and to what they probe; one without a scored question is dropped and
+  counted (v1 plain-text follow-ups still render).
 
 Checks on the model output: a quote counts only if it is verbatim in the candidate's own words for that question
 (interviewer lines never count); unsupported points and entries for unknown questions are dropped and counted; text

@@ -78,7 +78,8 @@ def test_strengths_and_gaps_need_evidence_and_follow_ups_point_at_a_question(ops
                         KnowledgeGap(question_id="q7", point="Unknown question")],
         follow_up_questions=[FollowUp(question="How long would you keep processed event ids?", question_id="q1",
                                       probes="Retention of the dedup table"),
-                             FollowUp(question="What else would you check?", question_id="q42")]))
+                             FollowUp(question="What else would you check?", question_id="q42"),
+                             FollowUp(question="Anything else to add?")]))
     ev = ops.ok("POST", f"{API}/ops/interviews/{s['id']}/evaluate")["evaluation"]
     assert ev["strengths"] == [{"question_id": "q1", "point": "Knows idempotent consumers", "evidence": ["idempotency key"]}]
     # "Not demonstrated" describes an absence and needs no quote; calling something wrong needs the wrong words.
@@ -86,8 +87,10 @@ def test_strengths_and_gaps_need_evidence_and_follow_ups_point_at_a_question(ops
     assert ev["knowledge_gaps"][1]["evidence"] == ["composite index on customer and date"]
     assert ev["follow_up_questions"][0] == {"question": "How long would you keep processed event ids?", "question_id": "q1",
                                             "probes": "Retention of the dedup table"}
-    assert ev["follow_up_questions"][1]["question_id"] is None
-    assert ev["dropped_unsupported_items"] == 4  # two unquoted strengths, the unquoted 'incorrect' gap, unknown question
+    # Round 4: a follow-up with an unknown or missing question is not shown with a blank link; it is dropped and counted.
+    assert len(ev["follow_up_questions"]) == 1
+    # two unquoted strengths, the unquoted 'incorrect' gap, the unknown-question gap, two unbound follow-ups
+    assert ev["dropped_unsupported_items"] == 6
 
 
 def test_text_about_the_person_rather_than_the_answer_is_removed(ops, monkeypatch):
@@ -165,7 +168,8 @@ def test_round1_technical_terms_are_not_mistaken_for_remarks_about_the_person():
     keep = ["Correctly explains voice activity detection before the turn ends.", "Correctly explains voice synthesis.",
             "Compares voice cloning safeguards.", "Uses passive voice in the spec review.",
             "Knows emotion recognition models need consent.", "Mentions accented characters in the tokenizer.",
-            "Designs a fluent API for the forecast builder.", "Correct use of confidence intervals."]
+            "Designs a fluent API for the forecast builder.", "Correct use of confidence intervals.",
+            "Explains accent detection in the speech pipeline.", "Explains how voice is synthesized from text."]
     drop = ["Has a strong accent.", "Her voice was shaky.", "The voice sounded tense.", "Speaks in a calm voice.", "Seemed nervous at first.", "Answered confidently.",
             "Pleasant personality.", "Kept good eye contact.", "Spoke fluently."]
     for t in keep:

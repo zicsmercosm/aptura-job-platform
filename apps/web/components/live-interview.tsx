@@ -258,10 +258,10 @@ function Captions({ lines, className }: { lines: Line[]; className?: string }) {
   const box = useRef<HTMLDivElement>(null);
   const follow = useRef(true); // false while the reader has scrolled up to re-read; back at the bottom, it follows again
   const last = lines.at(-1);
-  // Follow new lines and any live line that grows in place (same key, longer text): the candidate's and the
-  // interviewer's live lines can both be showing, and either can grow.
+  // Follow new lines and any line that grows in place (same key, longer text): a saved answer can grow under the same
+  // seq, and the candidate's and the interviewer's live lines can both be showing, and either can grow.
   const liveText = lines.filter((l) => l.live).map((l) => l.text).join("\u0000");
-  useEffect(() => { if (follow.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines.length, last?.key, liveText]);
+  useEffect(() => { if (follow.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines.length, last?.key, last?.text, liveText]);
   return (
     <div ref={box} onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
       className={cn("max-h-72 space-y-2 overflow-y-auto rounded-lg bg-surface-2 p-3 text-sm", className)} aria-label="Live captions" role="log" aria-live="polite" data-testid="live-captions">

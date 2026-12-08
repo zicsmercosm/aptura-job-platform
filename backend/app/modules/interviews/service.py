@@ -150,7 +150,9 @@ _NON_JOB = re.compile(r"\b(emotion\w*|nervous\w*|anxi(?:ous|ety)|accents?|eye[- 
                       r"self-confiden\w*|confident(?:ly)?)\b", re.I)
 # Technical terms that contain those words and are about the subject matter, not the person.
 _TECHNICAL = re.compile(r"\b(voice (?:activity|assistant|recognition|interface|channel|traffic|over ip|of the customer)\w*|"
+                        r"voice (?:is|was|gets|can be) (?:synthesi[sz]ed|generated|cloned|encoded|compressed|transcribed|streamed|routed)|"
                         r"(?:active|passive|brand) voice|voip|accent (?:colou?r|mark)s?|accented characters?|"
+                        r"accent (?:detection|recognition|classification|identification|conversion|adaptation|robustness)|"
                         r"emotion (?:recognition|detection|classification|analysis)|facial recognition|"
                         r"fluent (?:api|interface|builder)s?|confidently (?:reject|accept)\w*)\b", re.I)
 REMOVED = "[removed: referred to something other than the answer content]"
@@ -172,7 +174,8 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
     """Per-question analysis, strengths, gaps and follow-ups, checked against the answers. A quote counts only when it
     is verbatim in the candidate's own words for that question; a strength or an 'incorrect' gap without one is dropped
     (an unsupported 'not demonstrated' gap needs no quote: it describes an absence). Entries for unknown questions are
-    dropped, and free text about anything other than the answer content is removed."""
+    dropped, a follow-up not tied to a scored question is dropped, and free text about anything other than the answer
+    content is removed."""
     corpus = {i["question_id"]: i.get("candidate_text") or i["answer"] or "" for i in scorable}
     dropped = {"unverified_evidence": 0, "unsupported_items": 0, "non_job_text": 0}
 
@@ -213,10 +216,13 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
         gaps.append({"question_id": x.question_id, "point": x.point, "kind": x.kind, "evidence": ev})
     follow = []
     for f in out.follow_up_questions:
+        if f.question_id not in corpus:  # v2 follow-ups are tied to a scored question; an unbound one is dropped
+            dropped["unsupported_items"] += 1
+            continue
         if _about_person(f"{f.question} {f.probes}"):
             dropped["non_job_text"] += 1
             continue
-        follow.append({"question": f.question, "question_id": f.question_id if f.question_id in corpus else None, "probes": f.probes})
+        follow.append({"question": f.question, "question_id": f.question_id, "probes": f.probes})
     return {"per_question": per_q, "strengths": strengths, "knowledge_gaps": gaps, "follow_up_questions": follow,
             "dropped": dropped}
 

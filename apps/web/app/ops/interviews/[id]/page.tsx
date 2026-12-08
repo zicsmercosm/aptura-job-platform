@@ -116,6 +116,8 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
   const ev = s.evaluation;
   const qLabel = (qid: string | null | undefined) => { const i = s.questions.findIndex((x) => x.id === qid); return i >= 0 ? `Q${i + 1}` : null; };
   const perQ = new Map((ev?.per_question ?? []).map((x) => [x.question_id, x]));
+  // v1 follow-ups are plain text and still render; a v2 follow-up must name its question.
+  const followUps = (ev?.follow_up_questions ?? []).filter((f) => typeof f === "string" || !!f.question_id);
   const aiScore = new Map((ev?.dimensions ?? []).map((d) => [d.dimension, d.score]));
   // Show where a quote was said: the transcript line in a live interview, otherwise the question's answer.
   // Where a quote was said. A quote tied to a question is only looked for in that question's part of the conversation.
@@ -210,7 +212,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
               </>
             )}
           </Card>
-          {ev && (!!ev.strengths?.length || !!ev.knowledge_gaps?.length || !!ev.follow_up_questions?.length) && (
+          {ev && (!!ev.strengths?.length || !!ev.knowledge_gaps?.length || !!followUps.length) && (
             <Card className="space-y-3" data-testid="analysis-points">
               <SectionHeader title="Strengths, gaps and follow-ups" description="AI suggestions with the candidate's own words as evidence. Check them against the transcript." />
               {!!ev.strengths?.length && <div className="space-y-1.5"><h3 className="flex items-center gap-1.5 text-sm font-medium"><CheckCircle2 className="size-4 text-success" aria-hidden />Strengths</h3>
@@ -220,8 +222,8 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                   <Badge tone={x.kind === "incorrect" ? "warning" : "neutral"} className="mr-1">{x.kind === "incorrect" ? "Incorrect statement" : "Not demonstrated"}</Badge>{x.point}
                   {x.evidence.map((e) => <Quote key={e} text={e} onJump={linkFor(x.question_id)(e)} />)}</li>)}</ul>
                 <p className="text-xs text-muted">&quot;Not demonstrated&quot; means the answer didn&apos;t show it, not that the candidate doesn&apos;t know it.</p></div>}
-              {!!ev.follow_up_questions?.length && <div className="space-y-1.5"><h3 className="flex items-center gap-1.5 text-sm font-medium"><MessageSquareQuote className="size-4 text-info" aria-hidden />Suggested follow-up questions</h3>
-                <ol className="ml-4 list-decimal space-y-1.5 text-sm">{ev.follow_up_questions.map((f, i) => typeof f === "string" ? <li key={i}>{f}</li> : (
+              {!!followUps.length && <div className="space-y-1.5"><h3 className="flex items-center gap-1.5 text-sm font-medium"><MessageSquareQuote className="size-4 text-info" aria-hidden />Suggested follow-up questions</h3>
+                <ol className="ml-4 list-decimal space-y-1.5 text-sm">{followUps.map((f, i) => typeof f === "string" ? <li key={i}>{f}</li> : (
                   <li key={i}>{f.question}{(f.question_id || f.probes) && <span className="block text-xs text-muted">{qLabel(f.question_id) ? `${qLabel(f.question_id)}: ` : ""}{f.probes}</span>}</li>))}</ol></div>}
             </Card>
           )}

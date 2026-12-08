@@ -113,7 +113,8 @@ test("live interview: consent, scripted conversation, review transcript", async 
       // The same words appear in every scripted answer: a question-linked quote must point at its own question.
       { question_id: real.questions[1].id, point: "Structured second answer", evidence: ["describing the approach step by step"] }],
     knowledge_gaps: [{ question_id: q1, point: "Price and volume not separated", kind: "not_demonstrated", evidence: [] }],
-    follow_up_questions: [{ question: "How would you split price from volume?", question_id: q1, probes: "Price/volume split" }],
+    follow_up_questions: [{ question: "How would you split price from volume?", question_id: q1, probes: "Price/volume split" },
+      { question: "Unbound suggestion", question_id: null, probes: "" }],
     removed_non_job_text: 1 };
   await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated", evaluation: v2 } }));
   await ops.reload();
@@ -125,6 +126,7 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await expect(points).toContainText("Not demonstrated");
   await expect(points).toContainText("How would you split price from volume?");
   await expect(points).toContainText("Q1: Price/volume split");
+  await expect(points).not.toContainText("Unbound suggestion"); // a v2 follow-up without its question is not shown
   await expect(ops.getByText("1 remark(s) removed")).toBeVisible();
   await expect(ops.getByText("AI suggested 4/5")).toBeVisible();
   // A quote shows where it was said in the transcript.
