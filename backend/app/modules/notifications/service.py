@@ -8,9 +8,9 @@ from app.modules.notifications.models import Notification
 
 
 def notify(db: Session, user_id: uuid.UUID, kind: str, title: str, body: str = "", link: str | None = None,
-           project_id: uuid.UUID | None = None) -> None:
+           project_id: uuid.UUID | None = None, required_permission: str | None = None) -> None:
     db.add(Notification(user_id=user_id, kind=kind, title=title, body=body, link=link, project_id=project_id,
-                        scope_unresolved=False))  # explicit: the column's server default quarantines (0016)
+                        scope_unresolved=False, required_permission=required_permission))  # explicit: the column's server default quarantines (0016)
 
 
 def ops_recipients(db: Session, project_id: uuid.UUID | None, permission: str = "talent.manage") -> set[uuid.UUID]:
@@ -41,7 +41,8 @@ def notify_ops(db: Session, kind: str, title: str, body: str = "", link: str | N
     for uid in ops_ids:
         if any(kind.startswith(m) for m in muted.get(uid, [])):
             continue
-        notify(db, uid, kind, title, body, link, project_id)
+        # A platform-level alert keeps its audience, rechecked on read (a revoked permission hides it).
+        notify(db, uid, kind, title, body, link, project_id, required_permission=permission if project_id is None else None)
 
 
 __all__ = ["notify", "notify_ops", "ops_recipients", "User"]

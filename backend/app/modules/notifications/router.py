@@ -43,6 +43,9 @@ def _visible(request: Request, db: Session, user: User):
     scope = load_scope(db, user, request.headers.get(SCOPE_HEADER))
     if not scope.is_admin:  # legacy rows of unknown project: never treated as platform-level
         clause = clause & Notification.scope_unresolved.is_(False)
+        # A platform alert's audience is rechecked: a permission revoked since it was delivered hides it.
+        clause = clause & (Notification.required_permission.is_(None)
+                           | Notification.required_permission.in_(sorted(scope.permissions)))
     if scope.selection == "project":
         return clause & (Notification.project_id == scope.selected)
     in_view = scope.where(Notification.project_id)

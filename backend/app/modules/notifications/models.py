@@ -21,3 +21,6 @@ class Notification(IdMixin, TimestampMixin, Base):
     # A pre-scoping ops notification whose project couldn't be worked out (migration 0015): admins only. The server
     # default is true (0016): a write from pre-scoping code, which doesn't know this column, is quarantined too.
     scope_unresolved: Mapped[bool] = mapped_column(Boolean, default=False, server_default="true")
+    # A platform-level ops notification's audience (the platform permission it was sent for, migration 0017):
+    # rechecked when the inbox is read, so a former holder stops seeing it.
+    required_permission: Mapped[str | None] = mapped_column(String(64))

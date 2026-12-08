@@ -258,6 +258,7 @@ def release_membership(db: Session, membership: ProjectMembership, reason: str |
     for r in db.scalars(select(AllocationReservation).where(AllocationReservation.membership_id == membership.id,
                                                             AllocationReservation.status == "offered")).all():
         r.status = "released"
+        db.flush()  # the offer row is locked (updated) before its interest is probed: offers first, then interests
         from app.modules.workforce import interest
 
         # The opportunity card stops showing an offer that can't be answered. Membership end holds the membership row,

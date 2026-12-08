@@ -733,6 +733,7 @@ def offer_answered(db: Session, res: AllocationReservation) -> None:
 
 
 def close_request(db: Session, r: StaffingRequest) -> None:
+    db.flush()  # the offers this close released are written (locked) first: offers before interests, as everywhere
     for i in db.scalars(select(StaffingInterest).where(StaffingInterest.staffing_request_id == r.id,
                                                        StaffingInterest.status.in_(LIVE))).all():
         # Closing releases open offers; an acceptance (one an older API never linked included) still stands.

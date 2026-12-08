@@ -195,7 +195,7 @@ Synthetic logins (demo password): `ops.atlas@aptura.dev` (Atlas only), `ops.meri
 
 Details and the feature and permissions matrix: [docs/PROJECT_SCOPE.md](docs/PROJECT_SCOPE.md).
 
-**Adding PR #6 demo data to an existing database** (additive only, never resets; applies migrations 0013–0016, adds the
+**Adding PR #6 demo data to an existing database** (additive only, never resets; applies migrations 0013–0017, adds the
 task-based Vela project and assigns the existing demo ops accounts to their projects; safe to rerun, including after
 an interrupted run):
 

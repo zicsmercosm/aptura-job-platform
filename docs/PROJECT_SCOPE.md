@@ -162,6 +162,9 @@ selected project.
   membership; the membership saved when the expert was targeted is history only. Ending a membership releases its
   open offers and updates their cards in the same transaction, unless an expert's withdrawal holds that card right
   now: it never waits for it (that could deadlock), and the withdrawal or the next expiry sweep reconciles it.
+- Lock order for staffing: offers (reservations) before interests. Membership end and request close write the
+  offers they release before touching any interest; a withdrawal takes the request lock first, so it serialises with
+  a close, and membership end never waits on an interest.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
@@ -235,6 +238,9 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   The upgrade sets the project from the notification's link where it can (`/ops/projects/<id>`, `/ops/jobs/<id>`);
   the remaining pre-0013 ops notifications are marked `scope_unresolved` and shown to admins only. Experts' own
   notifications are untouched. Support-request and job-invitation audit events get their project too.
+- **Platform alert audience (migration 0017).** A platform-level ops notification (no project) stores the platform
+  permission it was sent for and is shown only while the reader still holds it, so revoking `compliance.manage` also
+  hides custom policy request alerts already delivered. Existing policy request alerts are backfilled.
 - **Old producers after the upgrade (migration 0016).** A pre-PR #6 worker or API still running during the rollout
   writes project notifications without a project id. The flag's database default is now `true`, so those rows are
   admins-only (never platform-level for every ops user); current code always sets it explicitly. Stop old producers
