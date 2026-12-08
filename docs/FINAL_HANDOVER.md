@@ -56,10 +56,12 @@ The PR #6 implementation matrix (project scope, permissions, ranking, compliance
 | Backend suite (`pytest -q`) on `f009474` | Cloud container, Postgres 16 + pgvector | **445 passed, 1 skipped** (6 min 14 s). The skipped file is `test_live_pipeline.py`, which needs `requirements-live.txt` |
 | `tests/test_live_pipeline.py` with `requirements-live.txt` installed | Cloud container, separate venv | **11 passed** |
 | New audit regression tests (`tests/test_release_audit.py`) | Cloud container | **3 passed**; each fails without its fix |
+| Backend suite again on this PR's code | Cloud container | **448 passed, 1 skipped** (5 min 55 s) |
 | Web TypeScript check (`npm run lint` = `next typegen && tsc --noEmit`) | Cloud container | **Pass** (no ESLint is configured, see limitations) |
 | Production web build (`next build`) | Cloud container | **Pass**, before and after the fixes |
 | Full Playwright suite on a freshly seeded database (fixture AI, `LIVE_INTERVIEW_TRANSPORT=fixture`) on `f009474` | Cloud container, Chromium | **52 passed, 0 skipped, 0 flaky** (1.5 min), including both live-interview specs |
 | New Playwright regression (`e2e/release-audit.spec.ts`) | Cloud container | **1 passed** |
+| Full Playwright suite again on this PR's code, new fresh database | Cloud container, Chromium | **53 passed** (1.5 min) |
 | Migrations from an empty database to head (`0017`), full downgrade to base, upgrade to head again | Cloud container | **Pass**; only `alembic_version` remains after the downgrade |
 | Upgrade from the previous release (PR #5 merge `c54506f`, schema `0012`, seeded with that release's demo data) with `seed --scoped --migrate`, run twice | Cloud container | **Pass** (idempotent); then every parameterless GET route as 9 demo users (6 ops roles, 3 experts): **0 server errors** |
 | `alembic check` (models vs migrations) | Cloud container | Found one drift, fixed (see below); now clean, guarded by a test |
