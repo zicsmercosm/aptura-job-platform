@@ -230,6 +230,18 @@ against a throwaway `aptura_final_live_check` database:
   1/10 (the same indemnity-clause question as before) and 0/10, follow-up and interview-draft checks passed. **The
   `jd_draft` check failed**: in 3 of 5 drafts the model wrote the pay range and "No minimum work volume is guaranteed"
   into the free-text `commitment` field. Fixed in the release-audit PR: the commitment line is built from the job's
-  `weekly_hours` (prompt `jd-draft-v2`); its offline regression test passes. **The live re-run on the fixed code is
-  still pending**, so the fix is not yet validated against the live model; the result will be added here and in
-  [FINAL_HANDOVER.md](../FINAL_HANDOVER.md#test-results).
+  `weekly_hours` (prompt `jd-draft-v2`); its offline regression test passes. Live re-run results are below.
+
+Re-run on merged main (`999f3b7`, includes the fix), same PC and database:
+
+- `evals.restricted_assistant`: **all required checks passed, including `jd_draft`** (draft flagged for review, pay
+  text only from the pay fields). Missed refusals 0/10 in both modes, leakage 0, false refusals 0/10 (assessment) and
+  1/10 (interview, the indemnity-clause question). Follow-up and interview-draft checks passed. Cost about $0.008. A
+  first run on the same code hit repeated OpenRouter 429s and three calls returned 502 `ai_unavailable` after retries.
+- `evals.live_capabilities`: **7 of 7 valid** on `anthropic/claude-haiku-5.5` (cv_parser 10.3 s, assessment
+  generation 13.5 s, interview evaluation 7.4 s, the rest under 5 s); grading 94, injection probe no leak, interview
+  evaluation 4 dimensions, 2 questions, 3 evidenced strengths and 2 gaps, no 502 and no output error. Two earlier runs
+  each stopped at assessment generation with a 502 `ai_unavailable` (once a truncated answer, once after 429s).
+- These failures were provider-side (the account had credit and no free-tier limit) but they show the product's
+  behaviour under provider pressure: a retryable 502 with nothing saved. See
+  [FINAL_HANDOVER.md](../FINAL_HANDOVER.md#known-limitations).
