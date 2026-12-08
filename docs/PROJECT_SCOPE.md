@@ -256,12 +256,18 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   writes project notifications without a project id. The flag's database default is now `true`, so those rows are
   admins-only (never platform-level for every ops user); current code always sets it explicitly. Stop old producers
   as well as old readers, then admins can clear or act on anything quarantined meanwhile.
-- **Rolling back to a pre-PR #6 API.** The old API reads every notification addressed to the caller, so it can't
-  enforce project assignments, quarantine (0015/0016) or platform alert audiences (0017). Right before routing ops
-  traffic to it, run `python -m app.tools.prepare_rollback` (counts) and then `--apply`: it deletes exactly the ops
-  notifications the scoped inbox already hides from their own recipient (admins' and experts' rows, and anything an
-  ops user can still read, are kept). Run it again after the switch to catch rows written meanwhile. Deleted alerts
-  don't return if access is re-granted later; the records they pointed to are untouched.
+- **Rolling back to a pre-PR #6 API.** The old API has no project scoping at all: as a producer it broadcasts every
+  project event (new applications, invitation responses, ...) to every ops user, and as a reader it shows every
+  notification addressed to the caller, ignoring assignments, quarantine (0015/0016) and platform audiences (0017).
+  No cleanup can make it enforce scope, so a rollback returns to the pre-PR access model. The control is who can sign
+  in to ops while it runs:
+  1. Before the switch, put the ops back-office in admin-only mode for the rollback: remove the `ops` role from every
+     non-admin ops user (their assignments and permissions are kept in `ops_project_assignments`/`ops_permissions`
+     and apply again when the role is restored after a re-upgrade). Experts are unaffected.
+  2. Stop every PR #6 API and worker, then run `python -m app.tools.prepare_rollback` (counts) and `--apply`, which
+     deletes the ops notifications the scoped inbox already hides from their recipient.
+  3. Only then route traffic to the old API. Restore project-scoped ops users only after re-upgrading; if they must
+     work on the old API meanwhile, that is an explicit decision to accept that every ops user sees every project.
 - **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
   assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
   re-upgrade.
