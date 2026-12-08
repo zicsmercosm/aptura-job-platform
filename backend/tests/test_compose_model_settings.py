@@ -63,6 +63,10 @@ def test_live_checks_do_not_leave_provider_overrides_in_the_shell():
     assert config < cutover.index("docker compose up -d --force-recreate api worker"), \
         "the effective configuration must be checked before the new api and worker start"
     assert "_MODEL" in cutover[:config], "cutover must clear model overrides that hold OpenRouter ids"
+    env_check = next(line for line in cutover.splitlines() if line.startswith("env | grep"))
+    assert "grep -oE" in env_check, "the shell-override check must print variable names, never a key value"
+    assert "<set: remove it>" in cutover[config:], "the compose config check must hide the OpenRouter key value"
+    assert "fixture mode refuses any explicit model id" in cutover
     guide = (COMPOSE.parent / "docs" / "live-interviews.md").read_text()
     start = guide.index("LIVE_INTERVIEW_ENABLED=true docker compose --profile live up -d --build")
     assert "synthetic" in guide[start - 600:start], "live guide's real-provider start lacks the isolation warning"

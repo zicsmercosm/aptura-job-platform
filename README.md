@@ -383,9 +383,11 @@ workers first, check that none is left, then start under the new configuration:
 docker compose stop api worker live-agent       # no new intake; no old worker reads the queue or claims live rooms
 docker compose ps --all api worker live-agent   # every one of them must show as exited (or absent) before you continue
 # edit the root .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY, and clear or translate every
-# *_MODEL override that holds an OpenRouter id (vendor/model): Bedrock rejects them and the API would not start
-env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|OPENROUTER_API_KEY|[A-Z_]*_MODEL)='   # must print nothing: shell exports override .env
-docker compose config api worker | grep -E 'PROVIDER|OPENROUTER_API_KEY|_MODEL'   # the values Compose will start with: check them before starting
+# *_MODEL override that holds an OpenRouter id (vendor/model): Bedrock rejects them and the API would not start.
+# Going back to fixture mode instead? Clear every *_MODEL override: fixture mode refuses any explicit model id.
+env | grep -oE '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|OPENROUTER_API_KEY|[A-Z_]*_MODEL)='   # names only; must print nothing (shell exports override .env)
+docker compose config api worker | grep -E 'PROVIDER|OPENROUTER_API_KEY|_MODEL' \
+  | sed -E 's/(OPENROUTER_API_KEY: *)[^" ].*/\1<set: remove it>/'   # what Compose will start with, key value hidden
 docker compose up -d --force-recreate api worker
 docker compose exec api python -c "from app.core.config import get_settings as g; s=g(); print(s.resolved_llm_provider, s.resolved_embedding_provider)"
                                         # confirm the new providers before reopening intake
