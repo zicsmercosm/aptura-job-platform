@@ -282,10 +282,13 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
      releases open staffing offers the old API would let be accepted past what the work still needs (it accepts any
      open offer without rechecking demand): every offer on a target request, whose room depends on the project's
      committed minutes, which the kept admin can still change; and an incremental request's offers beyond what it
-     still needs (its oldest live offers are kept up to the remaining minutes). Offers that can't commit hours anyway
-     use no budget and are left alone: those past their deadline (the sweep expires them) and those an answer would
-     release for an integrity violation confirmed after ops reviewed the expert. An offer awaiting a staffing
-     declaration is kept: on the old API the member makes it first on the project's declarations page, then accepts.
+     still needs (its oldest live offers are kept up to the remaining minutes). An offer an answer would release now
+     (an integrity violation confirmed after ops reviewed the expert) uses no budget and is released too, since a
+     dismissal on appeal on the old API would make it acceptable again. Offers past their deadline use no budget and
+     are left to the expiry sweep. An offer awaiting a staffing declaration is kept: on the old API the member makes
+     it first on the project's declarations page, then accepts. Known limitation: the old API asks every declaration
+     of the latest project policy, including ones published only for interviews or other workflows, so a member may
+     have to make those too before accepting during the rollback.
      Make fresh offers after step 6. It reads project assignments by the ops role, so it must run before step 4.
   4. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
      permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their

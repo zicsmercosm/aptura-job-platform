@@ -449,10 +449,13 @@ def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
       once the upgraded API is back.
     * "request_filled": an incremental request's offers beyond what it still needs. Its room counts only its own
       accepted offers, which nothing else changes, so its oldest live offers are kept up to the remaining minutes.
-    Offers that can't commit hours anyway are left out and use no budget: those past their deadline (the sweep expires
-    them) and those an answer would release for an integrity violation confirmed after ops reviewed the expert. An
-    offer that still needs a project declaration is kept: the older API takes it on the member's declarations endpoint
-    before the expert accepts."""
+    * "violation_not_reviewed": an offer an answer would release now (an integrity violation confirmed after ops
+      reviewed the expert). It uses no budget, but it is released too: a dismissal on appeal while the older API runs
+      would otherwise make it acceptable past the request's demand.
+    Offers past their deadline are left out and use no budget (the sweep expires them). An offer that still needs a
+    project declaration is kept: the older API takes it on the member's declarations endpoint before the expert
+    accepts (that API asks every declaration of the latest project policy, including ones published only for other
+    workflows; a documented rollback limitation)."""
     rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered",
                                                           AllocationReservation.expires_at > clock.now())
                       .order_by(AllocationReservation.created_at, AllocationReservation.id)).all()
@@ -460,6 +463,9 @@ def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
     for row in rows:
         r = db.get(StaffingRequest, row.staffing_request_id)
         if _released_on_answer(db, row):
+            # Any answer releases it today, but the kept admin could dismiss the finding on appeal while the older API
+            # runs, which would let it be accepted past the request's demand: settle it now (it uses no budget).
+            out.append((row, "violation_not_reviewed"))
             continue
         if r.mode == "target":
             out.append((row, "target_request"))
@@ -471,6 +477,11 @@ def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
             continue
         own[r.id] += row.minutes
     return out
+
+
+_RELEASE_REASONS = {"request_filled": "the request no longer needs these hours",
+                    "target_request": "a target request's room can change while the older API runs",
+                    "violation_not_reviewed": "an integrity violation needs review before a new offer"}
 
 
 def release_unfit_offers(db: Session) -> int:
@@ -487,8 +498,7 @@ def release_unfit_offers(db: Session) -> int:
         res.status = "released"
         audit.record(db, actor_id=None, entity_type="allocation_reservation", entity_id=res.id, expert_id=res.expert_id,
                      action="staffing_offer_released",
-                     reason="Released before a rollback: " + ("the request no longer needs these hours" if why == "request_filled"
-                                                              else "a target request's room can change while the older API runs"),
+                     reason="Released before a rollback: " + _RELEASE_REASONS[why],
                      meta={"offer_minutes": res.minutes, "why": why})
         interest.offer_answered(db, res)
         _refresh_status(db, db.get(StaffingRequest, res.staffing_request_id))

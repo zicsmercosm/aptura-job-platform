@@ -59,7 +59,17 @@ def test_an_offer_an_answer_would_release_uses_no_budget(ops):  # noqa: F811
                                 source="rule", summary="test", details={}, status="confirmed_violation"))
         db.execute(text("UPDATE staffing_requests SET minutes = 300 WHERE id = :r"), {"r": uuid.UUID(req["id"])})
         db.commit()
-    assert _unfit({doomed["id"], live["id"]}) == []
+    with SessionLocal() as db:  # round 33: it is released too (an appeal on the older API could revive it), budget-free
+        assert {str(res.id): why for res, why in staffing.unfit_offers(db) if str(res.id) in {doomed["id"], live["id"]}} == {
+            doomed["id"]: "violation_not_reviewed"}
+    from app.tools import prepare_rollback
+
+    assert prepare_rollback.main(["--apply"]) == 0
+    with SessionLocal() as db:  # the finding is dismissed on appeal afterwards: the doomed offer can't come back
+        db.execute(text("UPDATE submission_signals SET status = 'dismissed' WHERE expert_id = :e"), {"e": uuid.UUID(a)})
+        db.commit()
+        assert db.get(AllocationReservation, uuid.UUID(doomed["id"])).status == "released"
+        assert db.get(AllocationReservation, uuid.UUID(live["id"])).status == "offered"
 
 
 def test_acceptances_on_different_target_requests_serialise_per_project_week(ops):  # noqa: F811
