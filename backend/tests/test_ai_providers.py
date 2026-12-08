@@ -6,7 +6,7 @@ import pytest
 
 from app.core.config import ConfigError, Settings
 from app.integrations.ai import openrouter_provider as orp
-from app.integrations.ai.base import AIConfigError, AIOutputError, AITransientError
+from app.integrations.ai.base import AIConfigError, AIOutputError, AIOutputTruncated, AITransientError
 from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
 from app.integrations.ai.structured import strict_schema
 
@@ -157,8 +157,12 @@ def test_invalid_structured_output_is_rejected(mock):
 def test_truncated_output_is_rejected(mock):
     install, _ = mock
     llm, _ = install([(200, chat(json.dumps(VALID)[:50], finish="length"))])
-    with pytest.raises(AIOutputError, match="truncated"):
+    with pytest.raises(AIOutputTruncated, match="truncated"):  # its own type: callers may retry a smaller request
         llm.extract_cv("x" * 100)
+    llm, _ = install([(200, chat("not json at all"))])
+    with pytest.raises(AIOutputError) as bad:
+        llm.extract_cv("x" * 100)
+    assert not isinstance(bad.value, AIOutputTruncated)
 
 
 def test_error_inside_200_response(mock):

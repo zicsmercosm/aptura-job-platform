@@ -12,7 +12,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
-from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, StructuredResult, GradeResult,
+from app.integrations.ai.base import (AIConfigError, AIOutputError, AIOutputTruncated, AITransientError, ExtractionResult, StructuredResult, GradeResult,
                                       embedding_space)
 from app.integrations.ai.prompts import CV_PROMPT_VERSION, CV_SYSTEM, GRADE_SYSTEM, cv_user_message, grade_user_message
 from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
@@ -68,7 +68,7 @@ class BedrockLLM:
                  "completion_tokens": u.get("outputTokens"), "total_tokens": u.get("totalTokens"), "cost_usd": None,
                  "latency_ms": round(1000 * (time.monotonic() - started))}
         if resp.get("stopReason") == "max_tokens":
-            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
+            raise AIOutputTruncated(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
         for block in resp["output"]["message"]["content"]:
             if "toolUse" in block and block["toolUse"]["name"] == tool_name:
                 try:

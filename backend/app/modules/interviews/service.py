@@ -9,11 +9,12 @@
   that is not a verbatim quote of the answers is dropped. In fixture mode no scores are produced.
 - A person makes the decision; the AI evaluation is a suggestion and can be ignored."""
 import json
+import re
 import uuid
 from datetime import timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -21,6 +22,8 @@ from app.core import clock
 from app.core.db import get_locked
 from app.core.errors import DomainError, conflict, not_found
 from app.integrations.storage import get_storage
+from app.integrations.ai.base import AIError, AIOutputTruncated
+from app.integrations.ai.structured import Clip
 from app.modules.ai_usage import service as ai_usage
 from app.modules.assessments.files import safe_filename
 from app.modules.audit import service as audit
@@ -30,7 +33,7 @@ from app.modules.interviews.models import InterviewAudio, InterviewSession, Inte
 from app.modules.access.resolve import projects_of_attempt, projects_of_session
 from app.modules.notifications.service import notify, notify_ops, notify_ops_projects
 
-PROMPT_VERSION = "interview-eval-v1"
+PROMPT_VERSION = "interview-eval-v2"
 DIMENSIONS = {
     "technical_accuracy": "Are the statements technically correct for the question asked?",
     "depth_of_reasoning": "Does the answer explain why, weigh trade-offs and handle edge cases?",
@@ -55,7 +58,19 @@ Rules:
   nationality or any personal characteristic.
 - Each evidence item must be a short verbatim quote copied exactly from the answers.
 - Do not recommend hiring or rejecting; a person decides.
-- If an answer is marked as a simulated transcript, do not score it."""
+- If an answer is marked as a simulated transcript, do not score it.
+Also, for the reviewer:
+- per_question: one entry per question you were given, by question_id: whether it was answered, the key points the
+  candidate made, short verbatim evidence quotes from that question's answer only, and what the question asked for that
+  the answer did not show.
+- strengths: job-relevant knowledge the answers demonstrate, each with the question_id and at least one verbatim quote.
+- knowledge_gaps: each with the question_id. Use kind "incorrect" only for a statement that is wrong, quoting it
+  verbatim; otherwise use "not_demonstrated" (the answer did not show it, which is not the same as not knowing it).
+- follow_up_questions: at most 3 questions a human interviewer could ask next, each tied to a question_id and to the
+  gap or claim it probes, within the competencies already asked about.
+- Keep every key point, gap, strength and follow-up short (under 25 words) so the whole answer stays compact.
+- Never mention fluency, filler words, pace, accent, voice, appearance, eye contact, facial expression, body language,
+  personality, emotion, nervousness or confidence as a trait, in any field."""
 
 
 class DimensionScore(BaseModel):
@@ -66,11 +81,182 @@ class DimensionScore(BaseModel):
     rationale: str = Field("", max_length=600)
 
 
+# The advisory fields below are cut to size rather than rejected: the request schema can't carry length bounds
+# (integrations/ai/structured.py), and one over-long strength must not throw away the whole evaluation. A quote cut
+# short simply fails the verbatim check and is dropped.
+class QuestionAnalysis(BaseModel):
+    model_config = {"extra": "forbid"}
+    question_id: Clip(str, 80)
+    answered: bool
+    key_points: Clip(list[Clip(str, 300)], 4) = Field(default_factory=list)
+    evidence: Clip(list[Clip(str, 400)], 3) = Field(default_factory=list)
+    not_covered: Clip(list[Clip(str, 300)], 3) = Field(default_factory=list)
+
+
+class Strength(BaseModel):
+    model_config = {"extra": "forbid"}
+    question_id: Clip(str, 80)
+    point: Clip(str, 300)
+    evidence: Clip(list[Clip(str, 400)], 2) = Field(default_factory=list)
+
+
+class KnowledgeGap(BaseModel):
+    model_config = {"extra": "forbid"}
+    question_id: Clip(str, 80)
+    point: Clip(str, 300)
+    kind: Literal["not_demonstrated", "incorrect"] = "not_demonstrated"
+    evidence: Clip(list[Clip(str, 400)], 2) = Field(default_factory=list)
+
+
+class FollowUp(BaseModel):
+    model_config = {"extra": "forbid"}
+    question: Clip(str, 300)
+    question_id: Clip(str, 80) | None = None
+    probes: Clip(str, 300) = ""
+
+
+# A session has at most 20 main questions plus adaptive follow-ups (library.py); the list is cut, never rejected, and
+# only entries for questions that were sent are kept.
+MAX_ANALYSED_QUESTIONS = 30
+
+
 class InterviewEvaluation(BaseModel):
     model_config = {"extra": "forbid"}
     dimensions: list[DimensionScore] = Field(min_length=1, max_length=4)
     summary: str = Field("", max_length=1200)
-    follow_up_questions: list[str] = Field(default_factory=list, max_length=3)
+    # Not cut here: unknown and duplicate entries are dropped first, then the list is capped (_analysis), so stray
+    # entries can never push out a real question.
+    per_question: list[QuestionAnalysis] = Field(default_factory=list)
+    strengths: Clip(list[Strength], 5) = Field(default_factory=list)
+    knowledge_gaps: Clip(list[KnowledgeGap], 5) = Field(default_factory=list)
+    follow_up_questions: Clip(list[FollowUp], 3) = Field(default_factory=list)
+    _malformed_advice: int = PrivateAttr(default=0)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _advice_never_blocks_scores(cls, data, handler):
+        """The advisory lists are extra; the scores are what the reviewer needs. A malformed advisory entry (an unknown
+        gap kind, a missing field) is dropped and counted rather than failing the whole response."""
+        bad = 0
+        if isinstance(data, dict):
+            data = dict(data)
+            for key, item_type in _ADVICE_ITEMS.items():
+                items = data.get(key)
+                if not isinstance(items, list):
+                    if key in data:  # supplied but not a list (null included): dropped and counted; absent keeps the default
+                        data.pop(key)
+                        bad += 1
+                    continue
+                kept = []
+                for it in items:
+                    try:
+                        TypeAdapter(item_type).validate_python(it)
+                        kept.append(it)
+                    except ValidationError:
+                        bad += 1
+                data[key] = kept
+        out = handler(data)
+        out._malformed_advice = bad
+        return out
+
+
+_ADVICE_ITEMS = {"per_question": QuestionAnalysis, "strengths": Strength, "knowledge_gaps": KnowledgeGap,
+                 "follow_up_questions": FollowUp}
+
+
+class ScoresOnly(BaseModel):
+    """Fallback when the full analysis doesn't fit in one response: the scores are kept, the advisory detail is not."""
+    model_config = {"extra": "forbid"}
+    dimensions: list[DimensionScore] = Field(min_length=1, max_length=4)
+    summary: str = Field("", max_length=1200)
+
+
+SCORES_ONLY_NOTE = ("\nFor this request return only the dimensions and the summary; per_question, strengths, knowledge_gaps "
+                    "and follow_up_questions are not requested.")
+
+# Free text that refers to these is dropped from the advisory output: the evaluation judges answer content only, never
+# the person (see LIVE_NOTE and SYSTEM). A word list can't catch everything; it backs up the prompt, it doesn't replace it.
+_NON_JOB = re.compile(r"\b(emotion\w*|nervous\w*|anxi(?:ous|ety)|accents?|eye[- ]contact|facial|personality|"
+                      r"body language|tone of voice|(?:his|her|their|candidate'?s|speaking|pleasant|clear|shaky|soft|loud|calm) voice|"
+                      r"voice (?:was|sounded|is|shook|trembled|cracked)|filler(?: words?)?|stutter\w*|fluen(?:t|tly|cy)|appearance|"
+                      r"self-confiden\w*|confident(?:ly)?)\b", re.I)
+# Technical terms that contain those words and are about the subject matter, not the person.
+_TECHNICAL = re.compile(r"\b(voice (?:activity|assistant|recognition|interface|channel|traffic|over ip|of the customer)\w*|"
+                        r"voice (?:is|was|gets|can be) (?:synthesi[sz]ed|generated|cloned|encoded|compressed|transcribed|streamed|routed)|"
+                        r"(?:active|passive|brand) voice|voip|accent (?:colou?r|mark)s?|accented characters?|"
+                        r"accent (?:detection|recognition|classification|identification|conversion|adaptation|robustness)|"
+                        r"emotion (?:recognition|detection|classification|analysis)|facial recognition|"
+                        r"fluent (?:api|interface|builder)s?|confidently (?:reject|accept)\w*)\b", re.I)
+REMOVED = "[removed: referred to something other than the answer content]"
+
+
+def _about_person(text: str) -> bool:
+    return bool(text) and bool(_NON_JOB.search(_TECHNICAL.sub(" ", text)))
+
+
+def _clean(text: str) -> tuple[str, bool]:
+    return (REMOVED, True) if _about_person(text) else (text, False)
+
+
+def _verified(quotes: list[str], corpus: str) -> list[str]:
+    return [q for q in quotes if q.strip() and q.strip() in corpus]
+
+
+def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
+    """Per-question analysis, strengths, gaps and follow-ups, checked against the answers. A quote counts only when it
+    is verbatim in the candidate's own words for that question; a strength or an 'incorrect' gap without one is dropped
+    (an unsupported 'not demonstrated' gap needs no quote: it describes an absence). Entries for unknown questions are
+    dropped, a follow-up not tied to a scored question is dropped, and free text about anything other than the answer
+    content is removed."""
+    corpus = {i["question_id"]: i.get("candidate_text") or i["answer"] or "" for i in scorable}
+    dropped = {"unverified_evidence": 0, "unsupported_items": getattr(out, "_malformed_advice", 0), "non_job_text": 0}
+
+    def quotes(qid: str, items: list[str]) -> list[str]:
+        ok = _verified(items, corpus.get(qid, ""))
+        dropped["unverified_evidence"] += len(items) - len(ok)
+        return ok
+
+    def texts(items: list[str]) -> list[str]:
+        kept = [t for t in items if t.strip() and not _about_person(t)]
+        dropped["non_job_text"] += len([t for t in items if t.strip()]) - len(kept)
+        return kept
+
+    per_q, seen = [], set()
+    for a in out.per_question:
+        if a.question_id not in corpus or a.question_id in seen or len(per_q) >= MAX_ANALYSED_QUESTIONS:
+            dropped["unsupported_items"] += 1
+            continue
+        seen.add(a.question_id)
+        per_q.append({"question_id": a.question_id, "answered": a.answered, "key_points": texts(a.key_points),
+                      "evidence": quotes(a.question_id, a.evidence), "not_covered": texts(a.not_covered)})
+    strengths = []
+    for x in out.strengths:
+        ev = quotes(x.question_id, x.evidence) if x.question_id in corpus else []
+        if not ev or _about_person(x.point):
+            dropped["unsupported_items" if not ev else "non_job_text"] += 1
+            continue
+        strengths.append({"question_id": x.question_id, "point": x.point, "evidence": ev})
+    gaps = []
+    for x in out.knowledge_gaps:
+        if x.question_id not in corpus or _about_person(x.point):
+            dropped["unsupported_items" if x.question_id not in corpus else "non_job_text"] += 1
+            continue
+        ev = quotes(x.question_id, x.evidence)
+        if x.kind == "incorrect" and not ev:  # calling an answer wrong needs the wrong words
+            dropped["unsupported_items"] += 1
+            continue
+        gaps.append({"question_id": x.question_id, "point": x.point, "kind": x.kind, "evidence": ev})
+    follow = []
+    for f in out.follow_up_questions:
+        if f.question_id not in corpus:  # v2 follow-ups are tied to a scored question; an unbound one is dropped
+            dropped["unsupported_items"] += 1
+            continue
+        if _about_person(f"{f.question} {f.probes}"):
+            dropped["non_job_text"] += 1
+            continue
+        follow.append({"question": f.question, "question_id": f.question_id, "probes": f.probes})
+    return {"per_question": per_q, "strengths": strengths, "knowledge_gaps": gaps, "follow_up_questions": follow,
+            "dropped": dropped}
 
 
 def _audio_type(filename: str, data: bytes) -> str:
@@ -379,8 +565,20 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
         if any("candidate_text" in i for i in scorable):
             body["TRANSCRIPT_NOTE"] = LIVE_NOTE
         payload = json.dumps(body)
-        res = ai_usage.run(db, "interview_evaluation", PROMPT_VERSION, SYSTEM, payload, "evaluate", InterviewEvaluation,
-                           subject_type="interview", subject_id=s.id)
+        omitted = None
+        try:
+            res = ai_usage.run(db, "interview_evaluation", PROMPT_VERSION, SYSTEM, payload, "evaluate", InterviewEvaluation,
+                               subject_type="interview", subject_id=s.id, raise_domain=False)
+        except AIOutputTruncated:
+            # The detailed analysis ran past the output limit (and only then: other output errors end the request). The scores matter more than the advice: ask
+            # again for scores only, so an oversized analysis never costs the reviewer the dimension scores.
+            res = ai_usage.run(db, "interview_evaluation", f"{PROMPT_VERSION}-scores", SYSTEM + SCORES_ONLY_NOTE, payload,
+                               "evaluate", ScoresOnly, subject_type="interview", subject_id=s.id)
+            if res is not None:
+                res.output = InterviewEvaluation(dimensions=res.output.dimensions, summary=res.output.summary)
+                omitted = "The detailed analysis didn't fit in one response, so only the scores were kept. Re-run to try again."
+        except AIError as exc:
+            raise ai_usage.unavailable(exc) from None
         if res is None:
             s.evaluation = {**base, "source": "fixture", "dimensions": [{"dimension": d, "score": None, "evidence": [],
                             "rationale": "No AI provider configured"} for d in DIMENSIONS],
@@ -388,12 +586,22 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
         else:
             corpus = "\n".join(i.get("candidate_text") or i["answer"] for i in scorable)
             dims, dropped = [], 0
+            extra = _analysis(res.output, scorable)
+            removed = extra["dropped"]["non_job_text"]
             for d in res.output.dimensions:
-                ev = [q for q in d.evidence if q.strip() and q.strip() in corpus]
+                ev = _verified(d.evidence, corpus)
                 dropped += len(d.evidence) - len(ev)
-                dims.append({**d.model_dump(), "evidence": ev})
-            s.evaluation = {**base, "source": "ai", "model": res.model_id, "dimensions": dims, "summary": res.output.summary,
-                            "follow_up_questions": res.output.follow_up_questions, "dropped_unverified_evidence": dropped}
+                rationale, hit = _clean(d.rationale)
+                removed += hit
+                dims.append({**d.model_dump(), "evidence": ev, "rationale": rationale})
+            summary, hit = _clean(res.output.summary)
+            removed += hit
+            s.evaluation = {**base, "source": "ai", "model": res.model_id, "dimensions": dims, "summary": summary,
+                            "per_question": extra["per_question"], "strengths": extra["strengths"],
+                            "knowledge_gaps": extra["knowledge_gaps"], "follow_up_questions": extra["follow_up_questions"],
+                            "dropped_unverified_evidence": dropped + extra["dropped"]["unverified_evidence"],
+                            "dropped_unsupported_items": extra["dropped"]["unsupported_items"],
+                            "removed_non_job_text": removed, **({"analysis_omitted": omitted} if omitted else {})}
     s.status = "evaluated"
     audit.record(db, actor_id=actor.id, entity_type="interview", entity_id=s.id, expert_id=s.expert_id, action="interview_evaluated",
                  meta={"source": s.evaluation["source"]})

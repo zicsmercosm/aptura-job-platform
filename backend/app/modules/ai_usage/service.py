@@ -25,6 +25,13 @@ def _row(capability: str, prompt_version: str, status: str, usage: dict, subject
     )
 
 
+def unavailable(exc: AIError) -> DomainError:
+    """The 502 the UI shows for a provider failure (for callers that catch the AIError themselves)."""
+    hint = "check the AI configuration" if isinstance(exc, AIConfigError) else "try again in a moment"
+    return DomainError("ai_unavailable", f"The AI provider could not complete this request ({type(exc).__name__}); {hint}. "
+                       "Nothing was changed.", 502)
+
+
 def run(db: Session, capability: str, prompt_version: str, system: str, user: str, tool_name: str, schema: type, *,
         subject_type: str | None = None, subject_id: uuid.UUID | None = None, raise_domain: bool = True) -> StructuredResult | None:
     """Returns None in fixture mode (no model configured). With raise_domain the caller gets a 502 DomainError the
@@ -40,9 +47,7 @@ def run(db: Session, capability: str, prompt_version: str, system: str, user: st
             other.commit()
         if not raise_domain:
             raise
-        hint = "check the AI configuration" if isinstance(exc, AIConfigError) else "try again in a moment"
-        raise DomainError("ai_unavailable", f"The AI provider could not complete this request ({type(exc).__name__}); {hint}. "
-                          "Nothing was changed.", 502) from None
+        raise unavailable(exc) from None
     if res is None:
         return None
     # Billed usage is kept even if the caller later rejects the output and rolls back its own transaction.

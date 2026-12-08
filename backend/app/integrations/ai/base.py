@@ -35,6 +35,10 @@ class AIOutputError(AIError):
     """The model answered, but not with output that passes the schema (invalid JSON, wrong shape, truncated)."""
 
 
+class AIOutputTruncated(AIOutputError):
+    """The answer stopped at the output token limit. A smaller request may succeed; other output errors give no such hint."""
+
+
 @dataclass
 class ExtractionResult:
     output: CvExtractionOutput

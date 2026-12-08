@@ -81,7 +81,7 @@ def test_evaluation_dimensions_evidence_and_human_decision(ops, monkeypatch):
     assert ev["source"] == "ai" and ev["dropped_unverified_evidence"] == 1
     assert ev["dimensions"][0]["evidence"] == ["keep a processed table"]
     with SessionLocal() as db:
-        assert db.scalar(select(AiCall.prompt_version).where(AiCall.capability == "interview_evaluation")) == "interview-eval-v1"
+        assert db.scalar(select(AiCall.prompt_version).where(AiCall.capability == "interview_evaluation")) == "interview-eval-v2"
 
     # The expert never sees the AI evaluation; a person decides.
     assert "evaluation" not in e.ok("GET", f"{API}/me/interviews/{s['id']}")

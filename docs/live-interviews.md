@@ -38,6 +38,68 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
 - **Technical failures** (`provider_failure`, `agent_lost`, `agent_error`, `room_error`, `agent_shutdown`,
   `hard_stop`) are flagged for ops and never count as a fail; ops can void the attempt with a reason.
 
+## Candidate experience
+
+- **Setup check** before joining: microphone permission and a live level meter ("We can hear you"), a microphone
+  picker, an optional speaker test tone generated in the browser, and an optional camera preview. Microphone and
+  camera are requested separately, so refusing or lacking a camera never blocks the microphone. Start needs the
+  microphone and some sound heard; "Skip the sound check" covers a quiet room. Unsupported browsers are told so and
+  pointed at the written format. The chosen microphone is the call's audio source from the start (Daily
+  `audioSource`), so audio never goes out from the default input first. The candidate's tile names the microphone the
+  call reports in use; if it differs from the chosen one, a warning offers to switch back (on the Daily call object
+  itself, so a failed or partial switch is reported, never left as an unhandled rejection). If Daily can't join
+  with the chosen microphone (unplugged, in use), the call joins with the default input instead and says so, and
+  later reconnects keep the default (each one says so) until the candidate switches back successfully; that choice is
+  then pinned again on reconnects. The tile's device report is cleared on every reconnect, so it and the mismatch
+  warning only show what the new connection reports. Leaving or ending the call cancels any connection attempt in
+  progress: a join request still waiting for the server, a pending join, and a default-input retry that is still
+  closing the failed client. None of them can start a connection afterwards. If the failed client's disconnect itself
+  fails, no replacement is started (it might still hold the microphone); the candidate is told to reload to rejoin, and
+  the deadline is unchanged. A missing device can't lock the candidate out of a running attempt. The browser can't prove
+  which physical device is used beyond what it reports.
+- **Call layout**: an AI interviewer panel (a neutral mark with audio-driven bars and a Speaking / Considering your
+  answer / Listening state; never a face or avatar) next to the candidate's own tile (local camera or a placeholder,
+  with a mic level and a muted marker). A control bar has Mute, Camera, Captions and End. A header shows the question
+  stepper, the server-anchored countdown with a time-used bar (red in the last minute) and the connection state.
+- **Captions**: the saved transcript, plus the interviewer's and the candidate's latest words straight from the call
+  (marked as not yet saved) until the saved transcript has them. Captions can be hidden.
+- **Camera**: off by default, optional, and only a local preview. The self-view is a separate browser stream that
+  is never given to the call client (`enableCam: false`); the agent has video input disabled. No frame is sent,
+  analysed or recorded.
+
+## Reviewer analysis (evaluation `interview-eval-v2`)
+
+The existing evaluation service (written and live interviews) now also returns, for the reviewer only:
+
+- `per_question`: for the answered questions the model returns (it may leave some out; questions with no answer are
+  listed separately in `unscored_questions` and never analysed): answered or not, key points made, verbatim evidence from that question's candidate words, and what
+  the question asked for that the answer did not show.
+- `strengths` (each needs a verified quote) and `knowledge_gaps` (`not_demonstrated`, which needs no quote because it
+  describes an absence, or `incorrect`, which must quote the wrong statement).
+- `follow_up_questions` tied to a question and to what they probe; one without a scored question is dropped and
+  counted (v1 plain-text follow-ups still render).
+
+Checks on the model output: a quote counts only if it is verbatim in the candidate's own words for that question
+(interviewer lines never count); unsupported points and entries for unknown questions are dropped and counted; text
+about the person rather than the answer (accent, voice, fluency, filler words, emotion, nervousness, personality,
+appearance, eye contact, facial expression, body language, confidence as a trait) is removed and counted. The same
+four dimensions are scored as before, separately, with no composite. Technical terms that contain those words (voice
+activity detection, passive voice, emotion recognition, accented characters, confidence intervals) are kept. The
+word list backs up the prompt; it can't catch every paraphrase, so the reviewer still reads the advice against the
+transcript. Over-long or extra advisory items are cut to size, and a malformed advisory entry (an unknown gap kind, a missing
+field) is dropped and counted, rather than failing the whole evaluation, and the
+per-question list has room for every main and follow-up question. If the whole analysis still doesn't fit in one
+response, the evaluation is asked again for scores only and says so, so an oversized analysis never costs the scores.
+A dimension quote (which has no question) links only when exactly one scored answer contains it, and a quote
+highlights a transcript line only when it is the one line in that question with those words (otherwise the jump goes
+to the question). These checks prove the quote is the candidate's own words; they do not prove it supports the note
+beside it, and the ops page says so next to the advice. The candidate never receives any of it; a person decides.
+
+The ops page shows a transcript-quality card (how the call ended, joins, unclear segments, response time; never
+scored), the conversation under each question with the AI's notes, dimension cards with their definitions and a
+clear "No basis to score", strengths / gaps / follow-ups whose quotes jump to the transcript line, and the AI's
+suggested score next to the reviewer's own score input.
+
 ## Configuration
 
 | Variable | Where | Default | Notes |
@@ -130,12 +192,39 @@ Synthetic FP&A interview (three questions), 5-minute limit, one candidate on a l
 Latency (run 1, p50): Haiku first token 0.36–0.53 s, Deepgram TTS first audio ~0.20 s, STT ~0.38 s; end of candidate
 speech to interviewer speech ~1.3–2.3 s (most of it is the deliberate hold that stops the interviewer cutting in).
 
-Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`); the interviewer's
+Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`, `test_interview_analysis.py`); the interviewer's
 turn-taking with scripted turns (`test_live_pipeline.py`: repeat requests, late transcripts, the deadline, failed
 saves), which needs the agent's dependencies and is skipped without them
 (`pip install -r requirements-live.txt -r requirements-dev.txt && pytest tests/test_live_pipeline.py`); and Playwright tests
 with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, ending early, countdown, refresh and rejoin,
-captions, finalisation and the ops transcript.
+captions, finalisation and the ops transcript, plus the setup check (camera off by default, a refused camera never
+blocking the microphone), the call layout and controls, and the reviewer's analysis view.
+The fixture call has no media, so the microphone logic (`apps/web/lib/live-mic.ts`) is tested separately against a
+controlled stand-in for the Daily call object (`apps/web/e2e/live-mic.spec.ts`, no browser needed): a failed switch is
+reported once and never becomes an unhandled rejection, a slow switch isn't reported early, a different device reported by
+Daily is shown and flagged, a stale outcome is ignored, no global rejection handler is installed, and a chosen microphone
+that can't join falls back to the default once, a join cancelled by leaving the page never retries, leaving while the failed client closes stops the retry, and a successful switch back pins the choice for later reconnects. Still for a spoken run with two microphones: the same paths on real Daily.
+
+## Real-provider test (developer PC, 2026-12-08, PR 7)
+
+Synthetic FP&A interview taken by the developer (not an FP&A specialist, so short answers: a pipeline check, not a
+quality judgement). Stack: Daily, Deepgram nova-3 STT and aura-2 TTS, Claude Haiku 5.5 via OpenRouter, on the first
+PR 7 commit (ef180b9).
+
+- Call: 95 s, one join, ended by the candidate during Q2. The interviewer asked one clarifying follow-up on an
+  unclear Q1 answer, then moved on. Five transcript segments, none flagged unclear.
+- Latency: interviewer response p50 ~3.2 s (2 responses); model first token 1.28 s, STT 0.35 s p50, TTS 0.14 s p50.
+  1,152 model tokens for the call.
+- Candidate view: setup check, AI interviewer panel, local-only camera preview ("Only you see this"), captions,
+  question stepper, timer and connection state all worked.
+- Ops page: the transcript-quality card, live transcript and per-question exchanges rendered; Q3 showed "Not reached".
+- Evaluation: **failed** with a 502 on that commit. Haiku returned four "not covered" points for Q1 where the schema
+  allowed three, and the whole result was rejected (2,863 prompt / 2,415 output tokens, ~$0.0015). The same model
+  output, replayed against the round 1 fix (over-long advisory lists are cut, not rejected), passes with the list
+  trimmed to three. The evaluation was not re-run live on the fixed code; regression test:
+  `test_round1_over_long_advice_is_cut_not_rejected_and_covers_follow_up_questions`.
+- Found and fixed afterwards: a question that was asked but not answered had no label (now "Asked, but not answered
+  in the live interview"), and the model name was shown with a capital first letter.
 
 ## Limitations
 
@@ -149,6 +238,15 @@ captions, finalisation and the ops transcript.
   call deletes the Daily room before Aptura commits, so if that commit fails the attempt still shows as open and a
   rejoin points at a room Daily has already removed. The candidate sees the call fail to connect, and the attempt is
   finalised at its deadline or by the next End. Recording the close intent first would fix this too.
+- Evaluation lock: the evaluation holds the interview row lock through its provider call, as before; when the
+  detailed analysis is truncated, the scores-only retry runs under the same lock, so a manual decision on that
+  interview can wait for one extra provider call (bounded by the client timeout). A manual decision takes the
+  expert's decision lock before waiting for that row, so other work that needs that lock can wait too: other decisions
+  for the same expert, an expert starting a separate assessment, or a new qualification requirement for them, even
+  though none of these asks for an evaluation (and also when the retry fails). Provider timeouts bound each request, not
+  the total lock wait. Voiding a technical attempt takes the same interview row lock, so it also waits for the retry
+  before it can record the cancellation and notify the candidate. Accepted for now: splitting the
+  evaluation into a lock-free provider call and a short locked save would remove it.
 - Admission: new joins take one database lock that is held through Daily room creation, token issue and the
   commit, so slots can't be oversubscribed. A slow Daily call (at most 15 s, the client timeout) delays other
   candidates' joins in that window, never running calls or rejoins to an existing room. That is acceptable for an
