@@ -27,7 +27,8 @@ from app.modules.audit import service as audit
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.interviews.models import InterviewAudio, InterviewSession, InterviewTemplate
-from app.modules.notifications.service import notify, notify_ops
+from app.modules.access.resolve import projects_of_attempt, projects_of_session
+from app.modules.notifications.service import notify, notify_ops, notify_ops_projects
 
 PROMPT_VERSION = "interview-eval-v1"
 DIMENSIONS = {
@@ -178,7 +179,8 @@ def finalise_if_expired(db: Session, s: InterviewSession) -> bool:
     audit.record(db, actor_id=None, entity_type="interview", entity_id=s.id, expert_id=s.expert_id, action="interview_time_up",
                  meta={"unanswered": unanswered})
     e = db.get(ExpertProfile, s.expert_id)
-    notify_ops(db, "interview_submitted", f"Interview finalised at its deadline: {e.full_name}", "", f"/ops/interviews/{s.id}")
+    notify_ops_projects(db, "interview_submitted", f"Interview finalised at its deadline: {e.full_name}", "",
+                        f"/ops/interviews/{s.id}", projects_of_session(db, s))
     return True
 
 
@@ -192,11 +194,17 @@ def _open(s: InterviewSession) -> None:
         raise conflict("interview_time_up", "Time is up. Your saved answers were sent for review.")
 
 
-def start(db: Session, expert: ExpertProfile, session_id: uuid.UUID) -> InterviewSession:
+def start(db: Session, expert: ExpertProfile, session_id: uuid.UUID, declarations: list[str] | None = None) -> InterviewSession:
     s = _mine(db, expert, session_id, lock=True)
     if finalise_if_expired(db, s):
         return s
     _open(s)
+    if s.status == "invited":
+        # A project policy that covers interviews asks for its declarations before the interview begins.
+        from app.modules.access.resolve import projects_of_session
+        from app.modules.compliance import policy as cp
+
+        cp.interview_start_check(db, expert.user_id, s, projects_of_session(db, s), declarations)
     if s.mode is None and s.version_id:
         from app.modules.interviews.live import is_live_format
 
@@ -324,7 +332,8 @@ def submit(db: Session, expert: ExpertProfile, session_id: uuid.UUID,
         s.timing = {**(s.timing or {}), "finalised_by": "expert",
                     "seconds_left": max(int((s.deadline_at - s.submitted_at).total_seconds()), 0)}
     audit.record(db, actor_id=expert.user_id, entity_type="interview", entity_id=s.id, expert_id=expert.id, action="interview_submitted")
-    notify_ops(db, "interview_submitted", f"Interview submitted: {expert.full_name}", "", f"/ops/interviews/{s.id}")
+    notify_ops_projects(db, "interview_submitted", f"Interview submitted: {expert.full_name}", "", f"/ops/interviews/{s.id}",
+                        projects_of_session(db, s))
     return s
 
 
@@ -504,10 +513,22 @@ def expert_view(db: Session, s: InterviewSession, *, reveal: bool = False) -> di
             "answers": s.answers, "outcome": s.outcome if s.status == "decided" else None,
             "valid_until": s.valid_until.isoformat() if s.valid_until and s.status == "decided" else None,
             "feedback": s.decision_reason if s.status == "decided" else None,
-            "voided_reason": s.voided_reason if s.status == "voided" else None, "mode": s.mode}
+            "voided_reason": s.voided_reason if s.status == "voided" else None, "mode": s.mode,
+            "declarations": _interview_declarations(db, s)}
 
 
-def ops_view(db: Session, s: InterviewSession) -> dict:
+def _interview_declarations(db: Session, s: InterviewSession, scope=None) -> list[dict]:
+    """The project declarations this interview asks for, and whether each is made (shown before Start). The expert sees
+    all of them; an ops scope sees only those of projects in its view."""
+    from app.modules.access.resolve import projects_of_session
+    from app.modules.compliance import policy as cp
+
+    required = cp.interview_declarations(db, projects_of_session(db, s))
+    missing = {d.key for d in cp.declared(db, "interview", s.id, required)}
+    return [d.out() | {"declared": d.key not in missing} for d in required if cp.declaration_in_view(d, scope)]
+
+
+def ops_view(db: Session, s: InterviewSession, scope=None) -> dict:
     from sqlalchemy import select
 
     audio = db.scalars(select(InterviewAudio).where(InterviewAudio.session_id == s.id).order_by(InterviewAudio.created_at)).all()
@@ -517,7 +538,8 @@ def ops_view(db: Session, s: InterviewSession) -> dict:
             "decision_scores": s.decision_scores, "timing": s.timing or {},
             "outcome": s.outcome, "feedback": s.decision_reason, "application_id": str(s.application_id) if s.application_id else None,
             "audio": [{"id": str(a.id), "question_id": a.question_id, "filename": a.filename, "size_bytes": a.size_bytes} for a in audio],
-            "dimensions": DIMENSIONS, "live": _live_ops(db, s)}
+            "dimensions": DIMENSIONS, "live": _live_ops(db, s),
+            "declarations": _interview_declarations(db, s, scope) if scope is not None else view["declarations"]}
 
 
 def _live_ops(db: Session, s: InterviewSession) -> dict | None:

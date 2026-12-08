@@ -6,7 +6,9 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.errors import not_found
-from app.core.security import current_user, require_expert, require_ops
+from app.core.security import current_user, require_expert
+from app.modules.access import resolve
+from app.modules.access.scope import Scope, load_scope, ops_scope
 from app.modules.auth.models import User
 from app.modules.experts import service as experts
 from app.modules.integrity import service as integrity
@@ -19,65 +21,76 @@ router = APIRouter(prefix="/api/v1", tags=["proposals"])
 
 # --- Ops ---------------------------------------------------------------------------------------------------------------
 
+def _form(db: Session, scope: Scope, form_id: uuid.UUID) -> ProposalForm:
+    return resolve.by_project_column(db, scope, ProposalForm, form_id, "Proposal form")
+
+
 @router.get("/ops/projects/{project_id}/proposal-forms")
-def list_forms(project_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def list_forms(project_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.project(db, scope, project_id)
     return [service.form_out(db, f) for f in service.forms_for_project(db, project_id)]
 
 
 @router.post("/ops/projects/{project_id}/proposal-forms", status_code=201)
-def create_form(project_id: uuid.UUID, body: FormIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    f = service.create_form(db, project_id, body, user)
+def create_form(project_id: uuid.UUID, body: FormIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.project(db, scope, project_id)
+    f = service.create_form(db, project_id, body, scope.user)
     db.commit()
     return service.form_out(db, f)
 
 
 @router.get("/ops/proposal-forms/{form_id}")
-def get_form(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    f = db.get(ProposalForm, form_id)
-    if f is None:
-        raise not_found("Proposal form")
+def get_form(form_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    f = _form(db, scope, form_id)
     return service.form_out(db, f)
 
 
 @router.put("/ops/proposal-forms/{form_id}")
-def update_form(form_id: uuid.UUID, body: FormIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def update_form(form_id: uuid.UUID, body: FormIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    _form(db, scope, form_id)
+    user = scope.user
     f = service.update_form(db, form_id, body, user)
     db.commit()
     return service.form_out(db, f)
 
 
 @router.post("/ops/proposal-forms/{form_id}/publish")
-def publish_form(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def publish_form(form_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    _form(db, scope, form_id)
+    user = scope.user
     f = service.publish_form(db, form_id, user)
     db.commit()
     return service.form_out(db, f)
 
 
 @router.post("/ops/proposal-forms/{form_id}/versions", status_code=201)
-def new_version(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def new_version(form_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    _form(db, scope, form_id)
+    user = scope.user
     f = service.new_version(db, form_id, user)
     db.commit()
     return service.form_out(db, f)
 
 
 @router.post("/ops/proposal-forms/{form_id}/close")
-def close_form(form_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def close_form(form_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    _form(db, scope, form_id)
+    user = scope.user
     f = service.close_form(db, form_id, user)
     db.commit()
     return service.form_out(db, f)
 
 
 @router.get("/ops/proposals")
-def ops_proposals(status: str | None = None, form_id: uuid.UUID | None = None, user: User = Depends(require_ops),
+def ops_proposals(status: str | None = None, form_id: uuid.UUID | None = None, scope: Scope = Depends(ops_scope),
                   db: Session = Depends(get_db)):
-    return [service.proposal_out(db, p, ops=True) for p in service.ops_list(db, status, form_id)]
+    return [service.proposal_out(db, p, ops=True)
+            for p in service.ops_list(db, status, form_id, where=scope.where(Proposal.project_id))]
 
 
 @router.get("/ops/proposals/{proposal_id}")
-def ops_proposal(proposal_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = db.get(Proposal, proposal_id)
-    if p is None:
-        raise not_found("Proposal")
+def ops_proposal(proposal_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    p = resolve.by_project_column(db, scope, Proposal, proposal_id, "Proposal")
     service.ensure_not_draft_for_ops(p)
     return service.proposal_out(db, p, ops=True) | {
         "form": service.form_out(db, p.form, ops=False),
@@ -86,8 +99,9 @@ def ops_proposal(proposal_id: uuid.UUID, user: User = Depends(require_ops), db: 
 
 
 @router.post("/ops/proposals/{proposal_id}/decide")
-def decide(proposal_id: uuid.UUID, body: DecideIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    p = service.decide(db, proposal_id, body.outcome, body.reason, user)
+def decide(proposal_id: uuid.UUID, body: DecideIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.by_project_column(db, scope, Proposal, proposal_id, "Proposal")
+    p = service.decide(db, proposal_id, body.outcome, body.reason, scope.user)
     db.commit()
     return service.proposal_out(db, p, ops=True)
 
@@ -164,7 +178,8 @@ def download_file(file_id: uuid.UUID, user: User = Depends(current_user), db: Se
     # Ops see only files that were part of a submission (a proposal withdrawn after submitting keeps them) and that
     # the answers still select; replaced uploads stay private to the author.
     selected = service.is_selected(p, f)
-    if not (mine or (user.has_role("ops", "admin") and p.submitted_at is not None and selected)):
+    if not (mine or (user.has_role("ops", "admin") and p.submitted_at is not None and selected
+                     and load_scope(db, user).can_access(p.project_id))):
         raise not_found("File")
     return _send(get_storage().get(f.storage_key), f.content_type, f.filename)
 

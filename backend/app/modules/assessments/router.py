@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session
 from app.core import clock
 from app.core.db import get_db
 from app.core.errors import not_found
-from app.core.security import current_user, require_expert, require_ops
+from app.core.security import current_user, require_expert
+from app.modules.access import queues, resolve
+from app.modules.access.resolve import expert_access
+from app.modules.access.scope import Scope, load_scope, ops_scope, require_permission
 from app.integrations.storage import get_storage
 from app.modules.assessments import authoring, service
 from app.modules.assessments.grading import candidate_questions
@@ -23,6 +26,7 @@ from app.modules.experts import service as experts
 from app.modules.experts.models import ExpertProfile
 
 router = APIRouter(prefix="/api/v1", tags=["assessments"])
+_LIB = require_permission("library.manage")  # changing the shared library is a delegated platform task
 
 
 def _summary(v: AssessmentVersion) -> VersionSummary:
@@ -46,36 +50,44 @@ def _file_out(f) -> dict:
 # --- Library (ops) --------------------------------------------------------------------------------
 
 @router.get("/ops/assessments", response_model=list[AssessmentOut])
-def library(_: User = Depends(require_ops), db: Session = Depends(get_db)):
+def library(_: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """The shared assessment library: every ops user may browse and reference it; changing it needs library.manage."""
     return [_out(d) for d in db.scalars(select(AssessmentDefinition).order_by(AssessmentDefinition.name)).unique()]
 
 
 @router.post("/ops/assessments", response_model=AssessmentOut, status_code=201)
-def create(body: AssessmentIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    d = authoring.create(db, body, user)
+def create(body: AssessmentIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    d = authoring.create(db, body, scope.user)
     db.commit()
     db.refresh(d)
     return _out(d)
 
 
 @router.post("/ops/assessments/generate", status_code=201)
-def generate(body: GenerateIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    """Draft an assessment from a brief with the configured LLM (or a labelled template in fixture mode)."""
-    d = authoring.generate(db, body, user)
+def generate(body: GenerateIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    """Draft an assessment from a brief with the configured LLM (or a labelled template in fixture mode). A project or
+    job named as the source must be one the user can see: library.manage doesn't open every project's brief."""
+    if body.project_id is not None:
+        resolve.project(db, scope, body.project_id)
+    if body.job_id is not None:
+        resolve.job(db, scope, body.job_id)
+    d = authoring.generate(db, body, scope.user)
     db.commit()
     db.refresh(d)
-    return detail(d.id, user, db)
+    return detail(d.id, scope, db)
 
 
 @router.get("/ops/assessments/{definition_id}")
-def detail(definition_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
+def detail(definition_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     d = db.get(AssessmentDefinition, definition_id)
+    # Pilot reviewers are a library matter: their names and feedback are for library managers only.
+    show_pilots = scope.has("library.manage")
     if d is None:
         raise not_found("Assessment")
     full = []
     for v in d.versions:
         pilots = []
-        for r in authoring.pilot_reviews(db, v.id):
+        for r in (authoring.pilot_reviews(db, v.id) if show_pilots else []):
             e = db.get(ExpertProfile, r.expert_id)
             pilots.append({"id": str(r.id), "expert_id": str(e.id), "expert_name": e.full_name, "status": r.status,
                            "clarity_rating": r.clarity_rating, "difficulty_rating": r.difficulty_rating, "feedback": r.feedback,
@@ -87,7 +99,9 @@ def detail(definition_id: uuid.UUID, _: User = Depends(require_ops), db: Session
 
 
 @router.post("/ops/assessments/{definition_id}/versions", response_model=AssessmentOut, status_code=201)
-def new_version(definition_id: uuid.UUID, body: VersionIn, draft: bool = False, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def new_version(definition_id: uuid.UUID, body: VersionIn, draft: bool = False, scope: Scope = Depends(_LIB),
+                db: Session = Depends(get_db)):
+    user = scope.user
     """Published versions are immutable: a change is a new version (a draft with ?draft=true). Existing jobs keep the
     version they reference."""
     d = db.get(AssessmentDefinition, definition_id)
@@ -100,36 +114,42 @@ def new_version(definition_id: uuid.UUID, body: VersionIn, draft: bool = False, 
 
 
 @router.put("/ops/assessment-versions/{version_id}")
-def edit_draft(version_id: uuid.UUID, body: VersionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    v = authoring.update_draft(db, version_id, body, user)
+def edit_draft(version_id: uuid.UUID, body: VersionIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    v = authoring.update_draft(db, version_id, body, scope.user)
     db.commit()
-    return detail(v.definition_id, user, db)
+    return detail(v.definition_id, scope, db)
 
 
 @router.post("/ops/assessment-versions/{version_id}/publish")
-def publish(version_id: uuid.UUID, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    v = authoring.publish(db, version_id, user)
+def publish(version_id: uuid.UUID, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    v = authoring.publish(db, version_id, scope.user)
     db.commit()
-    return detail(v.definition_id, user, db)
+    return detail(v.definition_id, scope, db)
 
 
 @router.post("/ops/assessment-versions/{version_id}/files", status_code=201)
-async def add_reference_file(version_id: uuid.UUID, file: UploadFile = File(...), user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    f = authoring.add_reference_file(db, version_id, file.filename or "file", await file.read(), user)
+async def add_reference_file(version_id: uuid.UUID, file: UploadFile = File(...), scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    f = authoring.add_reference_file(db, version_id, file.filename or "file", await file.read(), scope.user)
     db.commit()
     return _file_out(f)
 
 
 @router.post("/ops/assessment-versions/{version_id}/pilots", status_code=201)
-def invite_pilot(version_id: uuid.UUID, body: PilotInviteIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    r = authoring.invite_pilot(db, version_id, body.expert_id, user)
+def invite_pilot(version_id: uuid.UUID, body: PilotInviteIn, scope: Scope = Depends(_LIB), db: Session = Depends(get_db)):
+    r = authoring.invite_pilot(db, version_id, body.expert_id, scope.user)
     db.commit()
     return {"id": str(r.id), "status": r.status}
 
 
 @router.post("/ops/experts/{expert_id}/assessment-versions/{version_id}/grant-attempt", status_code=201)
-def grant_attempt(expert_id: uuid.UUID, version_id: uuid.UUID, body: GrantIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    g = authoring.grant_attempt(db, expert_id, version_id, body.reason, user)
+def grant_attempt(expert_id: uuid.UUID, version_id: uuid.UUID, body: GrantIn, scope: Scope = Depends(ops_scope),
+                  db: Session = Depends(get_db)):
+    """An extra attempt for an expert linked to one of the user's projects (the talent-pool owner: anyone)."""
+    if expert_access(db, scope, expert_id) == "summary":
+        raise not_found("Expert")
+    # The extra attempt belongs to the expert; only requirements in projects this user manages are reopened.
+    g = authoring.grant_attempt(db, expert_id, version_id, body.reason, scope.user,
+                                in_scope=lambda pid: scope.can_access(pid) if pid else scope.has("talent.manage"))
     db.commit()
     return {"id": str(g.id), "extra": g.extra, "allowed": service.attempts_allowed(db, expert_id, db.get(AssessmentVersion, version_id))}
 
@@ -171,8 +191,10 @@ def download_deliverable(file_id: uuid.UUID, user: User = Depends(current_user),
     # Ops see an upload only once the attempt is submitted, and only if an answer selected it; drafts and replaced
     # uploads stay the expert's own.
     selected = str((a.answers or {}).get(f.question_id) or "") == str(f.id)
-    if owner != user.id and not (user.has_role("ops", "admin") and a.submitted_at is not None and selected):
-        raise not_found("File")
+    if owner != user.id:
+        if not (user.has_role("ops", "admin") and a.submitted_at is not None and selected):
+            raise not_found("File")
+        resolve.attempt(db, load_scope(db, user), a.id)  # the attempt must count for a project they manage
     return _send(get_storage().get(f.storage_key), f.content_type, f.filename)
 
 
@@ -207,25 +229,23 @@ def _attempt_full(db: Session, a: AssessmentAttempt) -> dict:
 
 
 @router.get("/ops/reviews")
-def review_queue(_: User = Depends(require_ops), db: Session = Depends(get_db)):
-    rows = db.scalars(
-        select(AssessmentAttempt).where(AssessmentAttempt.status.in_(["auto_graded", "awaiting_review", "grading", "grading_failed"]))
-        .order_by(AssessmentAttempt.submitted_at)
-    ).all()
+def review_queue(scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Attempts waiting for a decision that count for a project in view (evergreen ones for the talent-pool owner)."""
+    rows = queues.attempts_to_review(db, scope)
     return [{k: v for k, v in _attempt_full(db, a).items() if k not in ("questions", "answers", "breakdown")} for a in rows]
 
 
 @router.get("/ops/attempts/{attempt_id}")
-def attempt_detail(attempt_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    a = db.get(AssessmentAttempt, attempt_id)
-    if a is None:
-        raise not_found("Attempt")
-    return _attempt_full(db, a)
+def attempt_detail(attempt_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    return _attempt_full(db, resolve.attempt(db, scope, attempt_id))
 
 
 @router.post("/ops/attempts/{attempt_id}/review")
-def review(attempt_id: uuid.UUID, body: ReviewIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    a = service.review_attempt(db, attempt_id, body.outcome, body.final_score, body.reason, user)
+def review(attempt_id: uuid.UUID, body: ReviewIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    t = resolve.attempt(db, scope, attempt_id)
+    resolve.lock_decision_subject(db, t.expert_id)  # held to commit: no requirement can join after the check
+    resolve.check_decide(scope, resolve.decision_projects_of_attempt(db, t), "talent.manage", "Attempt")
+    a = service.review_attempt(db, attempt_id, body.outcome, body.final_score, body.reason, scope.user)
     db.commit()
     return _attempt_full(db, a)
 

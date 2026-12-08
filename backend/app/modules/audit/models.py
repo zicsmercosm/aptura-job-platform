@@ -13,6 +13,8 @@ class AuditEvent(IdMixin, TimestampMixin, Base):
     __tablename__ = "audit_events"
     actor_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
     expert_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
+    # The project the event concerns (None: platform-level). No FK, so history outlives the project row.
+    project_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), index=True)
     entity_type: Mapped[str] = mapped_column(String(64), index=True)
     entity_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
     action: Mapped[str] = mapped_column(String(64))

@@ -191,15 +191,65 @@ def validate_level(level: str, policy_id: str, version: str, rules: dict | None,
     return Decision(findings)
 
 
+# Most project declarations one published version may require. Every submission form accepts far more keys than the
+# platform, project and form declarations together can reach (see proposals/schemas.py SubmitIn), so a composed policy
+# can always be confirmed in full; nothing required is ever dropped to fit.
+MAX_PROJECT_DECLARATIONS = 20
+# One interview can count for several projects, each with up to MAX_PROJECT_DECLARATIONS of its own.
+MAX_INTERVIEW_DECLARATIONS = 200
+
+
+def compose_templates(policy_id: str, version: str, templates: list) -> tuple[dict, list[dict], list[Finding]]:
+    """Combine approved templates into one project rule set. Rules: stricter wins. Declarations: the same id must
+    carry the same wording in every template that uses it; the composed set must stay within
+    MAX_PROJECT_DECLARATIONS. The result is still checked with validate_level before it is saved or published."""
+    rules: dict = {}
+    decls: dict[str, dict] = {}
+    findings: list[Finding] = []
+    for t in templates:
+        for k, v in (t.rules or {}).items():
+            rules[k] = bool(rules.get(k)) or bool(v)
+        for d in t.declarations or []:
+            if d["id"] in decls and decls[d["id"]]["text"] != d["text"]:
+                findings.append(Finding("declaration_conflict", f"template:{t.key}", str(t.version), "blocked",
+                                        f"Two templates use the declaration id '{d['id']}' with different wording",
+                                        "Remove one of the templates", f"declarations.{d['id']}"))
+            decls.setdefault(d["id"], {"id": d["id"], "text": d["text"]})
+    if len(decls) > MAX_PROJECT_DECLARATIONS:
+        findings.append(Finding("too_many_declarations", policy_id, version, "blocked",
+                                f"This policy would ask experts {len(decls)} declarations; the most is {MAX_PROJECT_DECLARATIONS}",
+                                "Remove a template, or combine declarations in a custom request", "declarations"))
+    return rules, list(decls.values()), findings
+
+
 # --- Required declarations -------------------------------------------------------------------------------------------
 
-def current_project_policy(db: Session, project_id: uuid.UUID | None):
+WORKFLOWS = ("proposals", "assessments", "interviews", "onboarding", "staffing")
+
+
+def latest_project_policy(db: Session, project_id: uuid.UUID | None):
+    """The project's latest published version, whatever it applies to: for version bookkeeping and display only.
+    Enforcement uses current_project_policy with the workflow being checked."""
     from app.modules.compliance.models import ProjectPolicy
 
     if project_id is None:
         return None
     return db.scalar(select(ProjectPolicy).where(ProjectPolicy.project_id == project_id)
                      .order_by(ProjectPolicy.version.desc()).limit(1))
+
+
+def applies(pp, workflow: str) -> bool:
+    return pp is not None and (pp.applies_to is None or workflow in pp.applies_to)
+
+
+def current_project_policy(db: Session, project_id: uuid.UUID | None, workflow: str):
+    """The project's current policy version if it applies to this workflow (each version says which of WORKFLOWS it
+    covers). The workflow is required, so no enforcement path can apply a policy to a workflow it doesn't cover.
+    Platform safeguards apply everywhere regardless."""
+    if workflow not in WORKFLOWS:
+        raise ValueError(workflow)
+    pp = latest_project_policy(db, project_id)
+    return pp if applies(pp, workflow) else None
 
 
 def _platform_declarations() -> list[Declaration]:
@@ -210,14 +260,46 @@ def _extra(policy_id: str, version: str, items: list[dict] | None) -> list[Decla
     return [Declaration(str(d["id"]), policy_id, version, str(d["text"])) for d in (items or []) if d.get("id") and d.get("text")]
 
 
-def project_declarations(db: Session, project_id: uuid.UUID) -> list[Declaration]:
-    """What an expert declares when joining a project (onboarding): confidentiality plus the project's own."""
-    pp = current_project_policy(db, project_id)
+def project_declarations(db: Session, project_id: uuid.UUID, workflows: tuple[str, ...] = ("onboarding",)) -> list[Declaration]:
+    """What an expert declares on a project: confidentiality plus the project's own declarations, if the current
+    version applies to any of these workflows. Joining the project (onboarding) is the default; accepting a staffing
+    offer passes ("onboarding", "staffing"), so a staffing-only policy is confirmed before extra hours are accepted."""
+    pp = latest_project_policy(db, project_id)
     conf = PLATFORM_BY_ID["platform.confidentiality"]
     out = [Declaration(conf.rule, conf.id, conf.version, conf.declaration)]
-    if pp:
+    if any(applies(pp, w) for w in workflows):
         out += _extra(f"project:{project_id}", str(pp.version), pp.declarations)
     return out
+
+
+def declaration_in_view(d: Declaration, scope) -> bool:
+    """Whether an ops scope may see a project declaration (platform declarations are visible to everyone; scope None is
+    the expert's own view, which shows all of them)."""
+    if scope is None or not d.policy_id.startswith("project:"):
+        return True
+    try:
+        return scope.in_view(uuid.UUID(d.policy_id.split(":", 1)[1]))
+    except ValueError:
+        return False
+
+
+def interview_declarations(db: Session, project_ids) -> list[Declaration]:
+    """What an expert confirms before starting an interview: the declarations of each project the interview counts for
+    whose current policy version applies to interviews. Interviews outside any project ask for none."""
+    out: list[Declaration] = []
+    for pid in dict.fromkeys(p for p in project_ids if p is not None):
+        pp = current_project_policy(db, pid, "interviews")
+        if pp:
+            out += _extra(f"project:{pid}", str(pp.version), pp.declarations)
+    return out
+
+
+def interview_start_check(db: Session, user_id: uuid.UUID, session, project_ids, given: list[str] | None) -> None:
+    """Before an interview starts: every outstanding interview declaration must be ticked (422 with findings
+    otherwise). Confirmed ones are recorded against the session, at the policy version the expert saw."""
+    outstanding = declared(db, "interview", session.id, interview_declarations(db, project_ids))
+    enforce(Decision(missing_declarations(outstanding, given)))
+    record_declarations(db, user_id, "interview", session.id, outstanding)
 
 
 def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] | None = None) -> list[Declaration]:
@@ -229,7 +311,7 @@ def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] |
     if policy.get("permitted_tools"):
         out.append(Declaration("permitted_tools", pid, pver,
                                "I followed the permitted-tools rules for this assessment: " + str(policy["permitted_tools"])[:300]))
-    pps = [pp for pp in (current_project_policy(db, x) for x in dict.fromkeys(project_ids or [])) if pp]
+    pps = [pp for pp in (current_project_policy(db, x, "assessments") for x in dict.fromkeys(project_ids or [])) if pp]
     if any(effective_rules(pp.rules, policy.get("rules")).get("ai_written_briefs_prohibited") for pp in pps) or \
             effective_rules(None, policy.get("rules")).get("ai_written_briefs_prohibited"):
         out.append(Declaration("no_ai_written_brief", pid, pver, NO_AI_BRIEF))
@@ -240,7 +322,7 @@ def assessment_declarations(db: Session, version, project_ids: list[uuid.UUID] |
 
 
 def proposal_declarations(db: Session, form) -> list[Declaration]:
-    pp = current_project_policy(db, form.project_id)
+    pp = current_project_policy(db, form.project_id, "proposals")
     pid, pver = f"proposal_form:{form.id}", str(form.version)
     out = _platform_declarations()
     if effective_rules(pp.rules if pp else None, (form.policy or {}).get("rules")).get("ai_written_briefs_prohibited"):
@@ -364,7 +446,7 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
         from app.modules.assessments.service import attempt_project_ids
 
         pids = attempt_project_ids(db, a)
-        rules = effective_rules(*[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids],
+        rules = effective_rules(*[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid, "assessments")) for pid in pids],
                                 (a.version.policy or {}).get("rules"))
         items.append({"kind": "assessment", "id": a.id, "project_ids": pids, "rules": rules})
     from app.modules.interviews.service import GRACE_SECONDS
@@ -375,9 +457,9 @@ def independent_work_items(db: Session, expert_id: uuid.UUID) -> list[dict]:
             continue  # time is up: the attempt can't take answers any more (it is finalised on its next read or review)
         pids = _interview_project_ids(db, s)
         items.append({"kind": "interview", "id": s.id, "project_ids": pids, "rules": effective_rules(
-            *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid)) for pid in pids])})
+            *[(lambda pp: pp.rules if pp else None)(current_project_policy(db, pid, "interviews")) for pid in pids])})
     for p in db.scalars(select(Proposal).where(Proposal.expert_id == expert_id, Proposal.status == "draft")).all():
-        pp = current_project_policy(db, p.project_id)
+        pp = current_project_policy(db, p.project_id, "proposals")
         rules = effective_rules(pp.rules if pp else None, (p.form.policy or {}).get("rules"))
         if rules.get("ai_written_briefs_prohibited"):
             items.append({"kind": "proposal", "id": p.id, "project_ids": [p.project_id], "rules": rules})
@@ -635,16 +717,21 @@ def confirmed_violation_ids(db: Session, expert_id) -> list[str]:
 
 
 def membership_findings(db: Session, membership, *, stage: str, reviewed_violation_ids: list[str] | None = None,
-                        confirmed_ids: list[str] | None = None) -> list[Finding]:
+                        confirmed_ids: list[str] | None = None,
+                        workflows: tuple[str, ...] = ("onboarding",), given: list[str] | None = None) -> list[Finding]:
     """Project declarations at the current project policy version, plus confirmed violations (human review).
 
     reviewed_violation_ids: the violations ops reviewed when giving an earlier reason (a staffing offer). A violation
     confirmed after that review is blocked here, because the earlier reason can't stand in for reviewing it.
     confirmed_ids: the violations the caller already read (with the expert row locked), so what it records as reviewed
-    is exactly what this check evaluated."""
+    is exactly what this check evaluated.
+    workflows: whose project declarations are required. Accepting a staffing offer adds "staffing" (the expert confirms
+    those declarations with the acceptance); making the offer checks only what joining required.
+    given: declaration keys ticked in this request. They count as made for this check; the caller records them only
+    if the step succeeds, so a refused step never leaves a confirmation that later steps would rely on."""
     out = []
-    missing = declared(db, "membership", membership.id, project_declarations(db, membership.project_id))
-    for d in missing:
+    missing = declared(db, "membership", membership.id, project_declarations(db, membership.project_id, workflows))
+    for d in (x for x in missing if x.key not in set(given or [])):
         out.append(Finding("project_declaration_missing", d.policy_id, d.policy_version, "blocked",
                            f"The expert hasn't made the project declaration: {d.text}",
                            "The expert confirms it when accepting the invitation (or again after a policy change)",

@@ -201,8 +201,10 @@ def confirm(db: Session, expert: ExpertProfile, week: date, hours: float, actor:
         reasons.append(f"Reduced from {previous / 60:g}h to {minutes / 60:g}h after the week started")
     if reasons:
         row.review_status, row.review_reason, row.review_note, row.reviewed_by = "needs_review", "; ".join(reasons), None, None
-        notify_ops(db, "availability_review", f"Availability review: {expert.full_name}",
-                   f"Week of {week}: {row.review_reason}", "/ops/capacity")
+        # Told to the teams of the projects the expert is committed to that week (platform owners otherwise).
+        for pid in sorted({m.project_id for m, _ in _valid_memberships(db, week, expert.id)}) or [None]:
+            notify_ops(db, "availability_review", f"Availability review: {expert.full_name}",
+                       f"Week of {week}: {row.review_reason}", "/ops/capacity", project_id=pid)
     audit.record(db, actor_id=actor.id, entity_type="weekly_availability", entity_id=row.id, expert_id=expert.id,
                  action="availability_confirmed", to_state=source,
                  meta={"week_start": week.isoformat(), "declared_minutes": minutes, "committed_minutes": committed,
@@ -256,6 +258,14 @@ def release_membership(db: Session, membership: ProjectMembership, reason: str |
     for r in db.scalars(select(AllocationReservation).where(AllocationReservation.membership_id == membership.id,
                                                             AllocationReservation.status == "offered")).all():
         r.status = "released"
+        db.flush()  # the offer row is locked (updated) before its interest is probed: offers first, then interests
+        from app.modules.workforce import interest
+
+        # The opportunity card stops showing an offer that can't be answered. Membership end holds the membership row,
+        # and a withdrawal holds the interest and then waits for the membership: so never wait for the interest here.
+        # If it's held, that withdrawal reconciles the released offer itself (or the expiry sweep's repair does).
+        if not interest.locked_by_another(db, r):
+            interest.offer_answered(db, r)
 
 
 # --- Profile refresh ------------------------------------------------------------------------------------------

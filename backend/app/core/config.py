@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     profile_refresh_reminder_days: int = 7
     profile_stale_after_days: int = 30
     staffing_offer_hours: int = 48
+    # Illustrative weekly target shown (clearly labelled) when an expert's capacity is unknown. Never used in totals.
+    staffing_illustrative_weekly_hours: int = 40
     cookie_secure: bool = False
 
     # Storage: "s3" (MinIO locally, S3 in AWS) or "local" (filesystem, tests only)

@@ -84,7 +84,7 @@ test("expert applies, ops accepts, onboards and staffs them", async ({ browser }
 
   // Ops: invite from ranked matches on Atlas
   await ops.goto("/ops/projects");
-  await ops.getByText("Atlas: AI code evaluation").click();
+  await ops.getByRole("link", { name: "Atlas: AI code evaluation" }).first().click();  // the project switcher also lists the name
   await ops.getByRole("button", { name: "Ranked matches" }).click();
   const row = ops.getByTestId("match-row").filter({ hasText: "Alex Morgan" });
   await expect(row.getByText(/Code review/).first()).toBeVisible();

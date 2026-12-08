@@ -148,7 +148,9 @@ function Captions({ lines }: { lines: { key: string; who: string; text: string; 
   );
 }
 
-export function LiveInterview({ id, onWritten, decided = false }: { id: string; onWritten: () => void; decided?: boolean }) {
+export function LiveInterview({ id, onWritten, decided = false, declarations = [], declarationsReady = true }: {
+  id: string; onWritten: () => void; decided?: boolean; declarations?: string[]; declarationsReady?: boolean;
+}) {
   const qc = useQueryClient();
   const [conn, setConn] = useState<Conn>("idle");
   const live = useQuery({ queryKey: ["interview-live", id], queryFn: () => api<LiveState>(`/me/interviews/${id}/live`),
@@ -226,7 +228,7 @@ export function LiveInterview({ id, onWritten, decided = false }: { id: string; 
   }, [id, qc, teardown]);
 
   const join = useMutation({
-    mutationFn: () => post<Join>(`/me/interviews/${id}/live/join`, { consent: true }),
+    mutationFn: () => post<Join>(`/me/interviews/${id}/live/join`, { consent: true, declarations }),
     onSuccess: async (j) => {
       await qc.invalidateQueries({ queryKey: ["interview", id] });
       await qc.invalidateQueries({ queryKey: ["interview-live", id] });
@@ -318,7 +320,7 @@ export function LiveInterview({ id, onWritten, decided = false }: { id: string; 
           </label>
           {!a.available && <Callout tone="warning">{a.reason ?? "Live interviews are unavailable right now."} You can use the written format instead.</Callout>}
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => join.mutate()} loading={join.isPending} disabled={!consent || !a.available || (!devicesOk && a.transport !== "fixture")}>
+            <Button onClick={() => join.mutate()} loading={join.isPending} disabled={!consent || !declarationsReady || !a.available || (!devicesOk && a.transport !== "fixture")}>
               <Mic className="size-4" aria-hidden />{s.room ? "Rejoin live interview" : "Start live interview"}
             </Button>
             {!s.room && s.mode !== "live" && <Button variant="secondary" onClick={() => written.mutate()} loading={written.isPending}>Use the written format instead</Button>}

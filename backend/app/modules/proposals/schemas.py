@@ -148,7 +148,9 @@ class DraftIn(BaseModel):
 
 class SubmitIn(BaseModel):
     answers: dict[str, Answer] | None = None  # None: submit the saved draft
-    declarations: list[str] = Field(default_factory=list, max_length=20)
+    # Room for every platform, project and form declaration together (policy.MAX_PROJECT_DECLARATIONS and the form's
+    # own limit), so a complete set of required declarations always fits.
+    declarations: list[Annotated[str, Field(max_length=200)]] = Field(default_factory=list, max_length=200)
 
 
 class DecideIn(BaseModel):

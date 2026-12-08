@@ -60,5 +60,34 @@ Tested in `backend/tests/test_live_interview_api.py` and `backend/tests/test_liv
 17. **Off unless configured**: disabled by default, and missing keys disable it without breaking startup
     (`test_live_format_is_off_by_default_and_missing_keys_only_disable_it`).
 
+## Project scope (PR #6)
+
+Tested in `backend/tests/test_project_scope.py`, `test_compliance_workspace.py`, `test_staffing_interest.py` and
+`test_ranking.py` (test names in brackets). See [PROJECT_SCOPE.md](PROJECT_SCOPE.md).
+
+18. **Project access comes only from active assignments**, checked on every request; ops with none see empty lists,
+    and revocation applies to the next request (`test_lists_show_assigned_projects_only_and_admin_sees_all`,
+    `test_revocation_takes_effect_on_the_next_request_and_is_audited`).
+19. **The server resolves each record's project**; ids from other projects are 404, and the scope header never widens
+    access (`test_direct_ids_and_mutations_on_other_projects_are_not_found`,
+    `test_scope_header_is_validated_and_never_widens_access`).
+20. **Platform tasks need a delegated permission**, and payouts stay behind `finance.manage` independently of project
+    access (`test_platform_tasks_need_a_delegated_permission`).
+21. **A multi-project expert's other projects show only as aggregate hours**
+    (`test_multi_project_expert_record_hides_other_projects`).
+22. **The assistant's project comes from the scope, not the message**, and it cannot publish
+    (`test_assistant_uses_the_selected_project_and_cant_be_redirected`, `test_assistant_recommends_but_cannot_publish`).
+23. **Platform safeguards can't be weakened; published policy versions never change**, and approving a template or a
+    custom request needs a second person (`test_ordinary_ops_cant_change_platform_rules_or_use_unapproved_options`,
+    `test_project_ops_publish_from_approved_templates_with_impact_and_history`,
+    `test_template_approval_needs_a_second_person`, `test_custom_requests_including_ai_drafts_need_review_before_use`).
+24. **Spare capacity is never assumed**: confirmed only when the expert confirmed their total, offers never exceed
+    global capacity, and currencies are never added together
+    (`test_member_with_20_committed_confirms_40_and_offers_20`,
+    `test_offers_never_exceed_global_capacity_and_acceptance_reduces_demand`,
+    `test_one_expert_several_requests_one_notification_and_separate_currencies`).
+25. **Ranking weights change order, never eligibility guards**; unknown features lower coverage, not fit
+    (`test_presets_and_custom_weights_change_order_not_guards`, `test_default_ranking_guards_and_unknowns`).
+
 Also keep: an AI-drafted job description cannot be published until a person marks it reviewed, and an AI interview
 draft is only ever a draft (`backend/tests/test_ai_drafts.py`).

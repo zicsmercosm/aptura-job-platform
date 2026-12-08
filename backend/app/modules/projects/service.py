@@ -27,11 +27,28 @@ from app.modules.projects.schemas import BlockerOut, InviteIn, OverrideIn, Membe
 ACTIVE = ("invited", "requirements_pending", "ready", "assigned")
 
 
-def get_project(db: Session, project_id: uuid.UUID, lock: bool = False) -> Project:
-    p = get_locked(db, Project, project_id) if lock else db.get(Project, project_id)
+def get_project(db: Session, project_id: uuid.UUID, lock: bool = False, key_share_ok: bool = False) -> Project:
+    p = get_locked(db, Project, project_id, key_share_ok=key_share_ok) if lock else db.get(Project, project_id)
     if p is None:
         raise not_found("Project")
     return p
+
+
+def set_pay_basis(p: Project, basis: str | None, lo: int | None, hi: int | None) -> None:
+    """Hourly or task-based. A task-based project needs the minimum and maximum minutes one task takes (set by ops),
+    which turn capacity into a range of expected tasks and earnings. Existing engagement terms keep their own unit."""
+    basis = basis or p.pay_basis or "hour"
+    if basis == "task":
+        lo = lo if lo is not None else p.min_minutes_per_task
+        hi = hi if hi is not None else p.max_minutes_per_task
+        if not lo or not hi:
+            raise DomainError("minutes_per_task_required",
+                              "Give the minimum and maximum minutes per task for a task-based project", 422)
+        if lo > hi:
+            raise DomainError("invalid_minutes_per_task", "The minimum minutes per task can't be above the maximum", 422)
+        p.pay_basis, p.min_minutes_per_task, p.max_minutes_per_task = "task", lo, hi
+    else:
+        p.pay_basis, p.min_minutes_per_task, p.max_minutes_per_task = "hour", None, None
 
 
 def _apply(db: Session, p: Project, body: ProjectIn) -> None:
@@ -48,6 +65,7 @@ def _apply(db: Session, p: Project, body: ProjectIn) -> None:
               "min_years_experience", "default_rate", "weekly_hours", "start_date", "end_date"):
         setattr(p, f, getattr(body, f))
     p.currency = body.currency.upper()
+    set_pay_basis(p, body.pay_basis, body.min_minutes_per_task, body.max_minutes_per_task)
     for vid in body.assessment_version_ids:
         v = db.get(AssessmentVersion, vid)
         if v is None:
@@ -80,14 +98,27 @@ def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Pro
     from app.core.db import get_locked
 
     # Same project-row lock as invite() and the interview transition, held to commit, so an update and a first
-    # invitation can't both act on the state from before the other.
-    p = get_locked(db, Project, p.id)
+    # invitation can't both act on the state from before the other. FOR NO KEY UPDATE (still exclusive among writers)
+    # so it can then wait for the commitment lock without deadlocking a staffing acceptance's allocation insert.
+    p = get_locked(db, Project, p.id, key_share_ok=True)
+    from app.modules.workforce.staffing import lock_project_commitments
+
+    # Dates (and status) decide which recurring hours count toward the project's committed total, which a staffing
+    # acceptance checks under this lock: a date change waits for an acceptance in progress, and the next one sees it.
+    lock_project_commitments(db, p.id)
     old = [i.interview_version_id for i in p.interviews]
     has_members = db.scalar(select(func.count()).where(ProjectMembership.project_id == p.id))
     if has_members and body.interview_version_ids is not None and list(dict.fromkeys(body.interview_version_ids)) != old:
         raise DomainError("use_interview_transition", "This project has invitations, so its interviews change only through "
                           "the interview library's 'Use on jobs and projects' step, with a reason.", 409)
+    old_range = p.task_minutes
     _apply(db, p, body)
+    if p.task_minutes != old_range:
+        # Task-based demand is planned at the slowest expected pace: open requests follow the new range, so their
+        # tasks, minute target and remaining tasks stay on one planning range.
+        from app.modules.workforce import staffing
+
+        staffing.retarget_task_requests(db, p, actor)
     enqueue(db, "project.changed", {"project_id": str(p.id)}, f"project:{p.id}:{clock.now().timestamp()}")
     audit.record(db, actor_id=actor.id, entity_type="project", entity_id=p.id, action="project_updated")
     return p
@@ -96,6 +127,13 @@ def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Pro
 def set_project_status(db: Session, p: Project, status: str, actor: User) -> Project:
     if status not in ("open", "closed"):
         raise DomainError("invalid_status", "Status must be open or closed", 422)
+    from app.core.db import get_locked
+    from app.modules.workforce.staffing import lock_project_commitments
+
+    # Reopening brings members' recurring hours back into the committed total a staffing acceptance checks: take the
+    # same locks as a date change (no-key row lock, then the commitment lock).
+    p = get_locked(db, Project, p.id, key_share_ok=True)
+    lock_project_commitments(db, p.id)
     previous, p.status = p.status, status
     audit.record(db, actor_id=actor.id, entity_type="project", entity_id=p.id, action="project_status", from_state=previous, to_state=status)
     return p
@@ -150,7 +188,7 @@ def invite(db: Session, project: Project, body: InviteIn, actor: User, match_sna
     m = ProjectMembership(project_id=project.id, expert_id=expert.id, status="invited", invited_by=actor.id,
                           invited_at=clock.now(), match_snapshot=match_snapshot)
     m.terms = [EngagementTerms(version=1, role=body.role, rate=body.rate, currency=body.currency.upper(),
-                               weekly_hours=body.weekly_hours, rate_unit=body.rate_unit, notes=body.notes)]
+                               weekly_hours=body.weekly_hours, rate_unit=body.rate_unit or project.pay_basis, notes=body.notes)]
     db.add(m)
     try:
         db.flush()
@@ -196,7 +234,7 @@ def respond(db: Session, expert: ExpertProfile, membership_id: uuid.UUID, accept
         reqs = _requirements(db, m)
         _transition(db, m, "ready" if _all_met(db, m, reqs) else "requirements_pending", actor.id)
     m.responded_at = clock.now()
-    notify_ops(db, "invite_response", f"{expert.full_name} {'accepted' if accept else 'declined'} {m.project.name}", "", f"/ops/projects/{m.project_id}")
+    notify_ops(db, "invite_response", f"{expert.full_name} {'accepted' if accept else 'declined'} {m.project.name}", "", f"/ops/projects/{m.project_id}", project_id=m.project_id)
     return m
 
 
@@ -219,7 +257,8 @@ def refresh_membership(db: Session, membership_id: uuid.UUID) -> None:
     reqs = _requirements(db, m)
     if m.status == "requirements_pending" and _all_met(db, m, reqs):
         _transition(db, m, "ready", None)
-        notify_ops(db, "membership_ready", f"Ready to assign: {m.project.name}", "", f"/ops/projects/{m.project_id}")
+        notify_ops(db, "membership_ready", f"Ready to assign: {m.project.name}", "", f"/ops/projects/{m.project_id}",
+                   project_id=m.project_id)
     elif m.status == "ready" and not _all_met(db, m, reqs):
         _transition(db, m, "requirements_pending", None, "Project test result changed")
 
@@ -286,12 +325,18 @@ def assign(db: Session, membership_id: uuid.UUID, actor: User, override: Overrid
     m = db.get(ProjectMembership, membership_id)
     if m is None:
         raise not_found("Membership")
-    # Lock the project row: concurrent assignments serialise here, so capacity can't be exceeded.
-    project = get_project(db, m.project_id, lock=True)
+    # Lock the project row: concurrent assignments serialise here, so capacity can't be exceeded. FOR NO KEY UPDATE: this
+    # transaction later waits for the commitment lock, whose holder (a staffing acceptance) inserts an allocation that
+    # takes FOR KEY SHARE on this row; FOR UPDATE would deadlock with it.
+    project = get_project(db, m.project_id, lock=True, key_share_ok=True)
     # Share-lock the expert row so the eligibility check reads one committed profile revision (a profile save takes
     # this row first). Taken before the membership lock: start_attempt locks expert, then membership, too.
     db.execute(select(ExpertProfile.id).where(ExpertProfile.id == m.expert_id).with_for_update(read=True))
     m = get_locked(db, ProjectMembership, m.id)
+    from app.modules.workforce.staffing import lock_project_commitments
+
+    # Recurring hours add to the project's committed minutes, which a staffing acceptance checks under this lock.
+    lock_project_commitments(db, project.id)
     db.expire(db.get(ExpertProfile, m.expert_id))  # re-read the profile (and its skills) under the share lock
     blockers = assignment_blockers(db, m, project)
     hard = [b for b in blockers if not b.overridable]
@@ -394,7 +439,9 @@ def to_project_out(db: Session, p: Project, with_members: bool = False) -> Proje
         id=p.id, name=p.name, client_name=p.client.name if p.client else None, description=p.description, status=p.status,
         capacity=p.capacity, assigned_count=assigned, mandatory_skills=p.mandatory_skills, preferred_skills=p.preferred_skills,
         domains=p.domains, min_years_experience=p.min_years_experience, default_rate=p.default_rate, currency=p.currency,
-        weekly_hours=p.weekly_hours, payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
+        weekly_hours=p.weekly_hours, pay_basis=p.pay_basis or "hour",
+        min_minutes_per_task=p.min_minutes_per_task, max_minutes_per_task=p.max_minutes_per_task,
+        payment_frequency=p.payment_frequency, monthly_cutoff_day=p.monthly_cutoff_day,
         start_date=p.start_date, end_date=p.end_date, assessments=assessments, memberships=members,
         interviews=steps_out(db, p.interviews, None),
     )

@@ -9,14 +9,29 @@ import { api, post } from "@/lib/api";
 import { date, dateTime, label } from "@/lib/format";
 import type { Membership, Profile } from "@/lib/types";
 
+/** Talent discovery: what an ops user sees about an expert with no link to their projects. */
+type FullAttempt = { id: string; assessment: string; version: number; attempt_no: number; status: string; auto_score: number | null; final_score: number | null; grading_source: string | null; decision_reason: string | null; submitted_at: string | null; valid_until: string | null; evidence_only?: false };
+type EvidenceAttempt = { id: string; assessment: string; version: number; status: string; final_score: number | null; valid_until: string | null; evidence_only: true };
+
+type Summary = {
+  access: "summary";
+  summary: { id: string; full_name: string; headline: string | null; years_experience: number | null; country: string | null;
+    skills: string[]; domains: string[]; profile_confirmed: boolean; scores: { assessment: string | null; score: number | null; status: string }[];
+    projects: { name: string; status: string }[]; other_engagements: number; pools: string[]; readiness: string; readiness_blockers: string[] };
+};
+
 type Rec = {
+  access: "full" | "project";
   profile: Profile;
   readiness: { ready: boolean; offer: string; identity: string; identity_reason: string | null; msa: string; blockers: { code: string; message: string }[] };
   applications: { id: string; job_id: string; job_title: string; job_type: string; status: string; submitted_at: string; decision_reason: string | null; steps: { name: string; status: string; carried_over: boolean }[] }[];
-  attempts: { id: string; assessment: string; version: number; attempt_no: number; status: string; auto_score: number | null; final_score: number | null; grading_source: string | null; decision_reason: string | null; submitted_at: string | null; valid_until: string | null }[];
+  // Project access: an attempt that counts for another project arrives as evidence only (score and validity, no
+  // attempt number, dates or review link, because its review page is outside this operator's projects).
+  attempts: (FullAttempt | EvidenceAttempt)[];
   offers: { id: string; status: string; rate: string | null; currency: string; created_at: string }[];
   identity: { id: string; status: string; document_type: string; document_id: string | null; reason: string | null; created_at: string }[];
-  contracts: { name: string; version: number; signed_at: string; typed_name: string; sha256: string }[];
+  // Project access gets name, version and signing date only.
+  contracts: { name: string; version: number; signed_at: string; typed_name?: string; sha256?: string }[];
   memberships: Membership[];
   documents: { id: string; kind: string; filename: string; status: string; created_at: string }[];
   notes: { id: string; body: string; author: string | null; created_at: string }[];
@@ -28,16 +43,18 @@ type Rec = {
 export default function ExpertRecord({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
   const qc = useQueryClient();
-  const { data: r, isLoading, error } = useQuery({ queryKey: ["expert", id], queryFn: () => api<Rec>(`/ops/experts/${id}`), refetchInterval: 5000 });
+  const { data, isLoading, error } = useQuery({ queryKey: ["expert", id], queryFn: () => api<Rec | Summary>(`/ops/experts/${id}`), refetchInterval: 5000 });
   const [note, setNote] = useState("");
   const refresh = () => qc.invalidateQueries({ queryKey: ["expert", id] });
   const addNote = useMutation({ mutationFn: () => post(`/ops/experts/${id}/notes`, { body: note }), onSuccess: () => { setNote(""); refresh(); }, onError: (e) => toast.error((e as Error).message) });
   const resolve = useMutation({ mutationFn: ({ sid, status }: { sid: string; status: string }) => post(`/ops/integrity/${sid}?status=${status}`), onSuccess: refresh, onError: (e) => toast.error((e as Error).message) });
   const retry = useMutation({ mutationFn: (did: string) => post(`/ops/documents/${did}/retry`), onSuccess: () => { toast.success("CV queued for processing"); refresh(); }, onError: (e) => toast.error((e as Error).message) });
   if (isLoading) return <PageSkeleton label="Loading expert record" rows={3} />;
-  if (error || !r) return <ErrorBox error={error} />;
+  if (error || !data) return <ErrorBox error={error} />;
+  if (data.access === "summary") return <SummaryView s={data.summary} />;
+  const r = data;
   const p = r.profile;
-  const openSignals = r.integrity_signals.filter((s) => s.status === "open");
+  const openSignals = (r.integrity_signals ?? []).filter((s) => s.status === "open");
 
   return (
     <>
@@ -61,7 +78,7 @@ export default function ExpertRecord({ params }: { params: Promise<{ id: string 
           <Card><SectionHeader className="mb-3" title="Onboarding" />
             <div className="flex flex-wrap gap-4 text-sm"><span>Offer <StatusBadge status={r.readiness.offer} /></span><span>Identity <StatusBadge status={r.readiness.identity} /></span><span>MSA <StatusBadge status={r.readiness.msa} /></span></div>
             {r.readiness.blockers.length > 0 && <ul className="mt-2 ml-4 list-disc text-sm text-muted">{r.readiness.blockers.map((b) => <li key={b.code}>{b.message}</li>)}</ul>}
-            {r.contracts.map((c, i) => <p key={i} className="mt-2 text-xs text-muted">Signed {c.name} v{c.version} as “{c.typed_name}” on {dateTime(c.signed_at)} · sha256 {c.sha256.slice(0, 12)}…</p>)}
+            {r.contracts.map((c, i) => <p key={i} className="mt-2 text-xs text-muted" data-testid="contract-line">Signed {c.name} v{c.version}{c.typed_name ? ` as “${c.typed_name}”` : ""} on {dateTime(c.signed_at)}{c.sha256 ? ` · sha256 ${c.sha256.slice(0, 12)}…` : ""}</p>)}
             {r.identity.filter((i) => i.document_id).slice(0, 1).map((i) => <a key={i.id} className="mt-2 inline-block text-sm text-primary hover:underline" href={`/api/v1/documents/${i.document_id}/download`} target="_blank" rel="noreferrer">View latest ID document ({i.status})</a>)}
           </Card>
 
@@ -87,8 +104,12 @@ export default function ExpertRecord({ params }: { params: Promise<{ id: string 
             {r.attempts.length === 0 ? <p className="text-sm text-muted">None.</p> : (
               <table className="w-full text-sm"><tbody>{r.attempts.map((t) => (
                 <tr key={t.id} className="border-t border-border first:border-t-0">
-                  <td className="py-2"><Link href={`/ops/reviews/${t.id}`} className="hover:text-primary">{t.assessment} v{t.version}</Link><p className="text-xs text-muted">Attempt {t.attempt_no} · {dateTime(t.submitted_at)}{t.valid_until && ` · valid until ${date(t.valid_until)}`}</p></td>
-                  <td className="tnum py-2 text-right font-medium">{t.final_score ?? t.auto_score ?? "–"}{(t.final_score ?? t.auto_score) != null && "%"}</td>
+                  {t.evidence_only ? (
+                    <td className="py-2" data-testid="attempt-evidence"><span>{t.assessment} v{t.version}</span><p className="text-xs text-muted">Result from another project{t.valid_until && ` · valid until ${date(t.valid_until)}`}</p></td>
+                  ) : (
+                    <td className="py-2"><Link href={`/ops/reviews/${t.id}`} className="hover:text-primary">{t.assessment} v{t.version}</Link><p className="text-xs text-muted">Attempt {t.attempt_no} · {dateTime(t.submitted_at)}{t.valid_until && ` · valid until ${date(t.valid_until)}`}</p></td>
+                  )}
+                  <td className="tnum py-2 text-right font-medium">{(t.evidence_only ? t.final_score : t.final_score ?? t.auto_score) ?? "–"}{(t.evidence_only ? t.final_score : t.final_score ?? t.auto_score) != null && "%"}</td>
                   <td className="py-2 pl-3 text-right"><StatusBadge status={t.status} /></td>
                 </tr>
               ))}</tbody></table>
@@ -127,6 +148,25 @@ export default function ExpertRecord({ params }: { params: Promise<{ id: string 
           )}
         </div>
       </div>
+    </>
+  );
+}
+
+function SummaryView({ s }: { s: Summary["summary"] }) {
+  return (
+    <>
+      <PageHeader title={s.full_name} subtitle={<span className="flex flex-wrap items-center gap-2">{[s.headline, s.country].filter(Boolean).join(" · ")} <StatusBadge status={s.readiness} />{s.pools.map((x) => <Badge key={x}>{x}</Badge>)}</span>} />
+      <Card className="space-y-4" data-testid="candidate-summary">
+        <p className="text-sm text-muted">Candidate summary for talent discovery. This expert isn't linked to your projects, so contact details, documents, notes and history aren't shown. Invite them from a project's Ranked matches.</p>
+        <div className="grid gap-4 sm:grid-cols-2 text-sm">
+          <div><p className="font-medium">Skills</p><p className="text-muted">{s.skills.join(", ") || "None listed"}</p></div>
+          <div><p className="font-medium">Domains</p><p className="text-muted">{s.domains.join(", ") || "None listed"}</p></div>
+          <div><p className="font-medium">Experience</p><p className="text-muted">{s.years_experience != null ? `${s.years_experience} years` : "Not stated"}{s.profile_confirmed ? "" : " · profile not confirmed"}</p></div>
+          <div><p className="font-medium">Other engagements</p><p className="text-muted">{s.projects.map((x) => `${x.name} (${label(x.status)})`).join(", ") || "None on your projects"}{s.other_engagements ? ` · ${s.other_engagements} elsewhere` : ""}</p></div>
+        </div>
+        {s.scores.length > 0 && <div className="text-sm"><p className="font-medium">Qualification evidence</p><ul className="ml-4 list-disc text-muted">{s.scores.map((x, i) => <li key={i}>{x.assessment ?? "Assessment"}: {x.score ?? "–"}{x.score != null ? "%" : ""} ({label(x.status)})</li>)}</ul></div>}
+        {s.readiness_blockers.length > 0 && <div className="text-sm"><p className="font-medium">Not ready to staff yet</p><ul className="ml-4 list-disc text-muted">{s.readiness_blockers.map((b) => <li key={b}>{b}</li>)}</ul></div>}
+      </Card>
     </>
   );
 }

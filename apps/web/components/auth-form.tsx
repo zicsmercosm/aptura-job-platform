@@ -3,6 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
+import { DemoLogins } from "@/components/demo-logins";
 import { PublicHeader } from "@/components/public-header";
 import { Button, Card, ErrorBox, Field, Input } from "@/components/ui";
 import { api, post } from "@/lib/api";
@@ -16,6 +17,8 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
   const qc = useQueryClient();
   const [error, setError] = useState<unknown>(null);
   const [loading, setLoading] = useState(false);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
   const next = params.get("next");
   const notices = useQuery({
     queryKey: ["notices"], enabled: mode === "register",
@@ -59,9 +62,10 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           <p className="mt-1 text-sm text-muted">{mode === "login" ? "Experts and staff use the same sign-in." : "One profile for every job you apply to."}</p>
           <form onSubmit={submit} className="mt-6 space-y-4">
             {mode === "register" && <Field label="Full name" htmlFor="full_name"><Input id="full_name" name="full_name" required minLength={2} autoComplete="name" /></Field>}
-            <Field label="Email" htmlFor="email"><Input id="email" name="email" type="email" required autoComplete="email" /></Field>
+            <Field label="Email" htmlFor="email"><Input id="email" name="email" type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></Field>
             <Field label="Password" htmlFor="password" hint={mode === "register" ? "At least 8 characters" : undefined}>
-              <Input id="password" name="password" type="password" required minLength={mode === "register" ? 8 : 1} autoComplete={mode === "login" ? "current-password" : "new-password"} />
+              <Input id="password" name="password" type="password" required minLength={mode === "register" ? 8 : 1} autoComplete={mode === "login" ? "current-password" : "new-password"}
+                value={password} onChange={(e) => setPassword(e.target.value)} />
             </Field>
             {mode === "register" && (
               <div className="space-y-2.5 rounded-lg border border-border bg-surface-2/60 p-3 text-sm" data-testid="notices">
@@ -81,7 +85,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
               </div>
             )}
             <ErrorBox error={error} />
-            <Button className="w-full" loading={loading} type="submit" disabled={mode === "register" && (!informed || !notices.data)}>{mode === "login" ? "Sign in" : "Create profile"}</Button>
+            <Button id="auth-submit" className="w-full" loading={loading} type="submit" disabled={mode === "register" && (!informed || !notices.data)}>{mode === "login" ? "Sign in" : "Create profile"}</Button>
           </form>
           <p className="mt-4 text-center text-sm text-muted">
             {mode === "login" ? <>New here? <Link className="text-primary" href={`/register${next ? `?next=${next}` : ""}`}>Create a profile</Link></> :
@@ -89,10 +93,7 @@ export function AuthForm({ mode }: { mode: "login" | "register" }) {
           </p>
         </Card>
         {mode === "login" && (
-          <Card className="mt-4 bg-surface-2/60 text-sm shadow-none">
-            <p className="font-medium">Demo accounts</p>
-            <p className="mt-1 text-muted">Ops: <code>ops@aptura.dev</code> · Expert: <code>maya.chen@example.com</code> · password <code>demo1234</code></p>
-          </Card>
+          <DemoLogins selected={email} onPick={(e, p) => { setEmail(e); setPassword(p); setError(null); document.getElementById("auth-submit")?.focus(); }} />
         )}
       </main>
     </>

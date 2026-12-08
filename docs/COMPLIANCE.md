@@ -95,6 +95,50 @@ the assessment and proposal builders, submissions, onboarding, staffing and the 
 - **AI assists only.** The ops compliance assistant explains policies and the backend's findings and may suggest clearer
   declaration wording; it cannot create, change or waive a policy, and its output is labelled as suggestions.
 
+## Compliance workspace and project scope (PR #6)
+
+Project policies are now built in a workspace with four tiers (details in [PROJECT_SCOPE.md](PROJECT_SCOPE.md)):
+
+1. **Locked platform safeguards**, unchanged and still code-defined in `policy.py`.
+2. **Approved templates** (`compliance/workspace.py`): versioned rule and declaration bundles. A compliance owner
+   (`compliance.manage`) drafts them and someone else approves: the author can never approve their own template, and
+   that holds for admins too. Approving retires older versions. Five defaults are installed on first use (concurrent
+   first callers are safe: the insert is `ON CONFLICT DO NOTHING`).
+3. **Project configuration**: project ops compose approved templates and extra declarations, choose the workflows the
+   policy applies to (proposals, assessments, interviews, onboarding, staffing), preview the expert-facing text and the
+   impact, and publish a new version. Composition (`policy.compose_templates`, the only place that checks templates
+   for conflicting declaration wording) keeps the stricter rule and caps a version at
+   `MAX_PROJECT_DECLARATIONS` (20) declarations, so every submission form can always take the complete set; the
+   composed policy is still validated by `policy.py`, so it can't weaken a platform safeguard.
+   - **Publish what was previewed.** The preview carries a `revision` token for the draft's content; publishing must
+     send it back, and a draft saved by someone else in between is refused with `409 draft_changed`.
+   - **No silent rebase.** A draft's base version is fixed when the draft starts. If any version is published
+     meanwhile (including through the free-form editor), saving the draft again keeps the old base, the preview shows
+     a `stale_draft` finding and publishing is refused; the owner discards the draft and starts again from the current
+     policy.
+   - **Retired templates.** A draft that uses a template retired since (for example by approving its newer version)
+     still opens: the preview shows a blocking `template_not_available` finding and the builder lets the owner fix or
+     discard it.
+   - **Impact per workflow.** The preview compares old and new declarations per workflow, only where each version
+     applies, and lists what is newly asked or no longer asked in each. Because declarations are matched by policy,
+     version and id, members re-confirm onboarding declarations after every new version, even with unchanged wording.
+   Earlier versions and their acknowledgements stay in history and are never silently invalidated.
+4. **Custom requests** for anything templates don't cover, reviewed by a compliance owner who is not the requester. An
+   approved request becomes a project-only template.
+
+`current_project_policy(db, project_id, workflow)` returns a project's policy only for the workflows it applies to; the
+workflow is required, so no enforcement path can apply a policy where it doesn't. `latest_project_policy` is for
+version bookkeeping and display only. Declarations of a policy that covers **staffing** offers are confirmed with the
+acceptance of the offer (the offer lists them; `project_declaration_missing` blocks an acceptance without them), and
+team members can confirm them ahead of time on the project's declarations page. A refused acceptance records none of
+them. Declarations of a policy that covers **interviews** are confirmed before the interview starts
+(`policy.interview_start_check`, recorded against the session; the start and live-join requests carry them, and the
+interview page lists them with checkboxes; rejoining an interview already in progress doesn't ask again). One interview can count for several projects, so the start and join requests accept up to `MAX_INTERVIEW_DECLARATIONS` (200) keys. The expert sees every declaration of the interview; ops see only those of projects in their view. Joining a project still asks only what onboarding covers. The project
+policy editor, the save endpoint and the dry run accept up to `MAX_PROJECT_DECLARATIONS` declarations. A free-form save keeps the current version's workflows (unless the request names others) and its
+template lineage.
+Ops see and change only their own projects' policies; the free-form policy endpoint now needs `compliance.manage`.
+The assistant recommends templates and drafts wording for the selected project only; it can't publish.
+
 ## Independent work and the assistant
 
 The backend decides the assistant's mode from database state (`GET /me/assistant/mode`), so it holds on every page, in

@@ -10,7 +10,7 @@ from app.core.security import hash_password
 from app.modules.auth.models import User, UserRole
 from app.modules.earnings.provider import MockTaskPlatformProvider
 from app.modules.projects.models import EngagementTerms
-from tests.conftest import Api, accept_invitation
+from tests.conftest import Api, accept_invitation, assign_ops
 from tests.test_workforce import ready_expert
 
 API = "/api/v1"
@@ -20,6 +20,9 @@ W1, W2, W3 = "2026-11-14", "2026-11-21", "2026-11-28"
 
 
 def login(email):
+    if email == "ops2@test.dev":
+        # The second approver is assigned to the projects whose records they approve, and authorises payouts.
+        assign_ops(email, permissions=("finance.manage",))
     a = Api()
     a.ok("POST", f"{API}/auth/login", json={"email": email, "password": "password123"})
     return a

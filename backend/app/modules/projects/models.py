@@ -30,6 +30,18 @@ class Project(IdMixin, TimestampMixin, Base):
     default_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
     currency: Mapped[str] = mapped_column(String(3), default="USD")
     weekly_hours: Mapped[int | None] = mapped_column(Integer)
+    # How pay is calculated by default: per hour, or per accepted task (default_rate is then per task).
+    pay_basis: Mapped[str] = mapped_column(String(8), default="hour", server_default="hour")
+    # Task-based projects: the range ops set for one task's length, to turn capacity (minutes) into expected tasks.
+    min_minutes_per_task: Mapped[int | None] = mapped_column(Integer)
+    max_minutes_per_task: Mapped[int | None] = mapped_column(Integer)
+
+    @property
+    def task_minutes(self) -> tuple[int, int] | None:
+        """(min, max) minutes per task on a task-based project, else None."""
+        if self.pay_basis == "task" and self.min_minutes_per_task and self.max_minutes_per_task:
+            return self.min_minutes_per_task, self.max_minutes_per_task
+        return None
     payment_frequency: Mapped[str] = mapped_column(String(16), default="weekly")  # weekly | monthly | on_acceptance
     monthly_cutoff_day: Mapped[int] = mapped_column(Integer, default=25)  # used when monthly
     start_date: Mapped[date | None] = mapped_column(Date)

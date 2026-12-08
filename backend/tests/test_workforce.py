@@ -13,7 +13,7 @@ from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.notifications.models import Notification
 from app.modules.workforce import calendar, scheduler, staffing
-from tests.conftest import make_expert, accept_invitation
+from tests.conftest import accept_invitation, admin_api, make_expert
 from tests.test_journey import profile_body
 
 API = "/api/v1"
@@ -138,10 +138,10 @@ def test_rollover_carries_commitments_only_and_is_idempotent(wed):
     ops.ok("POST", f"{API}/ops/memberships/{m2['id']}/end", json={"action": "remove", "reason": "Scope reduced"})
 
     sat = datetime(2026, 12, 12, 0, 5, tzinfo=UTC)
-    first = ops.ok("POST", f"{API}/ops/scheduler/run", json={"at": sat.isoformat()})
+    first = admin_api().ok("POST", f"{API}/ops/scheduler/run", json={"at": sat.isoformat()})
     roll = next(j for j in first["ran"] if j["job"] == "week_rollover")
     assert roll["result"] == {"week_start": NEXT, "allocations_created": 1, "carried_forward": 1}
-    again = ops.ok("POST", f"{API}/ops/scheduler/run", json={"at": sat.isoformat()})
+    again = admin_api().ok("POST", f"{API}/ops/scheduler/run", json={"at": sat.isoformat()})
     assert not [j for j in again["ran"] if j["job"] == "week_rollover"]
 
     clock.set_now(sat + timedelta(hours=1))
@@ -157,11 +157,11 @@ def test_prompts_dedupe_and_catch_up(wed):
     ops = login_ops()
     e = make_expert("p@test.dev", "Prompt Person")
     e.ok("PUT", f"{API}/me/profile", json=profile_body(name="Prompt Person", phone="+44 7700 900111"))
-    ran = ops.ok("POST", f"{API}/ops/scheduler/run", json={"at": WED.isoformat()})["ran"]
+    ran = admin_api().ok("POST", f"{API}/ops/scheduler/run", json={"at": WED.isoformat()})["ran"]
     assert [j["job"] for j in ran if j["job"].startswith("availability")] == ["availability_prompt"]
-    assert not [j for j in ops.ok("POST", f"{API}/ops/scheduler/run", json={"at": WED.isoformat()})["ran"] if j["job"].startswith("availability")]
+    assert not [j for j in admin_api().ok("POST", f"{API}/ops/scheduler/run", json={"at": WED.isoformat()})["ran"] if j["job"].startswith("availability")]
     # Missing Thursday entirely: Friday's run claims both and sends only the urgent notice.
-    ran = ops.ok("POST", f"{API}/ops/scheduler/run", json={"at": (WED + timedelta(days=2)).isoformat()})["ran"]
+    ran = admin_api().ok("POST", f"{API}/ops/scheduler/run", json={"at": (WED + timedelta(days=2)).isoformat()})["ran"]
     assert [j["job"] for j in ran if j["job"].startswith("availability")] == ["availability_reminder", "availability_urgent"]
     with SessionLocal() as db:
         uid = db.scalar(select(ExpertProfile.user_id).where(ExpertProfile.full_name == "Prompt Person"))

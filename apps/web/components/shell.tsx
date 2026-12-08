@@ -12,7 +12,7 @@ import { useLogout, useRequireRole } from "@/lib/auth";
 import { setDisplayTimeZone } from "@/lib/format";
 import { cn } from "@/lib/cn";
 
-export type NavItem = { href: string; label: string; icon: LucideIcon; exact?: boolean };
+export type NavItem = { href: string; label: string; icon: LucideIcon; exact?: boolean; adminOnly?: boolean };
 export type NavGroup = { label: string; items: NavItem[] };
 
 const COLLAPSE_KEY = "aptura:sidebar-collapsed"; // cosmetic preference: browser-local only, never sent to the API
@@ -125,14 +125,19 @@ function Account({ name, email, role, collapsed }: { name: string; email: string
   );
 }
 
-export function Shell({ role, nav, brand, children, dense }: { role: "expert" | "ops"; nav: NavGroup[] | NavItem[]; brand: string; children: React.ReactNode; dense?: boolean }) {
+export function Shell({ role, nav, brand, children, dense, headerSlot, drawerSlot }: { role: "expert" | "ops"; nav: NavGroup[] | NavItem[]; brand: string; children: React.ReactNode; dense?: boolean; headerSlot?: React.ReactNode; drawerSlot?: React.ReactNode }) {
   const { me, ready } = useRequireRole(role);
   const path = usePathname();
   const logout = useLogout();
   const [collapsed, toggleCollapsed] = useCollapsed();
   const [mobileOpen, setMobileOpen] = React.useState(false);
   const tooltip = useTooltip(collapsed);
-  const groups: NavGroup[] = React.useMemo(() => (nav.length && "items" in nav[0]! ? (nav as NavGroup[]) : [{ label: "Menu", items: nav as NavItem[] }]), [nav]);
+  const isAdmin = !!me?.roles.includes("admin");
+  // Hiding admin items is presentation only: the API refuses admin calls from anyone else.
+  const groups: NavGroup[] = React.useMemo(() => {
+    const all = nav.length && "items" in nav[0]! ? (nav as NavGroup[]) : [{ label: "Menu", items: nav as NavItem[] }];
+    return all.map((g) => ({ ...g, items: g.items.filter((i) => !i.adminOnly || isAdmin) })).filter((g) => g.items.length);
+  }, [nav, isAdmin]);
   React.useEffect(() => setMobileOpen(false), [path]);
 
   if (!ready || !me) return <div className="mx-auto max-w-5xl p-8"><PageSkeleton label="Loading your workspace" /></div>;
@@ -173,7 +178,8 @@ export function Shell({ role, nav, brand, children, dense }: { role: "expert" | 
             <button type="button" onClick={() => setMobileOpen(true)} aria-label="Open navigation" aria-expanded={mobileOpen}
               className="grid size-9 place-items-center rounded-md text-foreground hover:bg-surface-3 md:hidden"><Menu className="size-5" /></button>
             <span className="md:hidden"><Brand home={home} brand={brand} collapsed /></span>
-            <nav aria-label="Breadcrumb" className="hidden min-w-0 md:block">
+            {headerSlot}
+            <nav aria-label="Breadcrumb" className="hidden min-w-0 lg:block">
               <ol className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted">
                 <li className="whitespace-nowrap">{role === "ops" ? "Operations" : "Expert portal"}</li>
                 {where && <>
@@ -206,6 +212,7 @@ export function Shell({ role, nav, brand, children, dense }: { role: "expert" | 
           <Brand home={home} brand={brand} />
           <button type="button" onClick={() => setMobileOpen(false)} aria-label="Close navigation" data-autofocus className="grid size-9 place-items-center rounded-md text-muted hover:bg-surface-3 hover:text-foreground"><X className="size-5" /></button>
         </div>
+        {drawerSlot && <div className="shrink-0 border-b border-border p-3">{drawerSlot}</div>}
         <nav className="scroll-thin min-h-0 flex-1 overflow-y-auto px-3 py-4" aria-label="Main mobile">
           <NavList groups={groups} path={path} collapsed={false} pillId={`nav-${role}-mobile`} onNavigate={() => setMobileOpen(false)} />
         </nav>

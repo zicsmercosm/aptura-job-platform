@@ -39,7 +39,7 @@ def _fields(body: FormIn) -> dict:
 
 
 def policy_decision(db: Session, project_id: uuid.UUID, form_id: str, version: str, policy: dict) -> cp.Decision:
-    pp = cp.current_project_policy(db, project_id)
+    pp = cp.current_project_policy(db, project_id, "proposals")
     parent_ids = {d["id"] for d in (pp.declarations if pp else [])}
     return cp.validate_level("proposal", f"proposal_form:{form_id}", version, policy.get("rules"), policy.get("declarations"),
                              parent=pp.rules if pp else None, parent_declaration_ids=parent_ids)
@@ -161,7 +161,7 @@ def _deadline_passed(f: ProposalForm) -> bool:
 
 def _permitted_tools(db: Session, f: ProposalForm) -> dict:
     """What the expert may use, from the form guidance and the effective policy rules (higher levels win)."""
-    pp = cp.current_project_policy(db, f.project_id)
+    pp = cp.current_project_policy(db, f.project_id, "proposals")
     rules = cp.effective_rules(pp.rules if pp else None, (f.policy or {}).get("rules"))
     return {"text": (f.guidance or {}).get("permitted_tools") or None,
             "ai_writing_prohibited": bool(rules.get("ai_written_briefs_prohibited")),
@@ -443,7 +443,8 @@ def submit(db: Session, expert: ExpertProfile, proposal_id: uuid.UUID, answers: 
     from app.modules.integrity import service as integrity
 
     integrity.check_proposal(db, p)
-    notify_ops(db, "proposal_submitted", f"Proposal submitted: {f.title}", expert.full_name, f"/ops/proposals/{p.id}")
+    notify_ops(db, "proposal_submitted", f"Proposal submitted: {f.title}", expert.full_name, f"/ops/proposals/{p.id}",
+               project_id=p.project_id)
     return p
 
 
@@ -495,9 +496,11 @@ def mine(db: Session, expert: ExpertProfile) -> list[Proposal]:
     return list(db.scalars(select(Proposal).where(Proposal.expert_id == expert.id).order_by(Proposal.created_at.desc())))
 
 
-def ops_list(db: Session, status: str | None, form_id: uuid.UUID | None) -> list[Proposal]:
+def ops_list(db: Session, status: str | None, form_id: uuid.UUID | None, where=None) -> list[Proposal]:
     # Only proposals that were submitted at some point: a draft withdrawn before submission stays private.
     stmt = select(Proposal).where(Proposal.status != "draft", Proposal.submitted_at.is_not(None)).order_by(Proposal.submitted_at.desc()).limit(300)
+    if where is not None:
+        stmt = stmt.where(where)
     if status:
         stmt = stmt.where(Proposal.status == status)
     if form_id:

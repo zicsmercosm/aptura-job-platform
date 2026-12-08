@@ -6,13 +6,15 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { AnimatedProgress, StaggerGroup, StaggerItem } from "@/components/motion";
+import { useProjectScope } from "@/components/project-scope";
 import { Card, LinkButton, LoadError, PageHeader, PageSkeleton, SectionHeader, Stat } from "@/components/ui";
 import { api } from "@/lib/api";
 import { cn } from "@/lib/cn";
 
 type D = {
   talent_pool: number; open_jobs: number; active_projects: number; staffed_experts: number;
-  pipeline: Record<string, number>; attention: Record<string, number>;
+  // A queue is null when it isn't part of the current view (platform queues while one project is selected).
+  pipeline: Record<string, number>; attention: Record<string, number | null>;
   staffing_gaps: { id: string; name: string; assigned: number; capacity: number }[];
   queues?: { availability_reviews: number; support_open: number; integrity_open: number };
 };
@@ -63,19 +65,21 @@ function OtherQueues({ counts, error }: { counts: D["queues"] | undefined; error
 }
 
 export default function Dashboard() {
+  const { selection, projectName, has } = useProjectScope();
   const { data, isLoading, isError, refetch } = useQuery({ queryKey: ["dashboard"], queryFn: () => api<D>("/ops/dashboard"), refetchInterval: 5000 });
   if (isLoading) return <PageSkeleton label="Loading dashboard" />;
   if (isError || !data) return <><PageHeader title="Operations" /><LoadError what="the dashboard" onRetry={() => refetch()} /></>;
 
-  const items = ATTENTION.filter((a) => data.attention[a.key] > 0);
-  const totalAttention = items.reduce((n, a) => n + data.attention[a.key], 0);
+  const items = ATTENTION.filter((a) => (data.attention[a.key] ?? 0) > 0);
+  const totalAttention = items.reduce((n, a) => n + (data.attention[a.key] ?? 0), 0);
+  const viewing = projectName ?? (selection === "platform" ? "Shared platform work" : "All your projects");
   const pipelineTotal = PIPELINE.reduce((n, [, k]) => n + (data.pipeline[k] ?? 0), 0);
   const seatsOpen = data.staffing_gaps.reduce((n, g) => n + (g.capacity - g.assigned), 0);
 
   return (
     <>
-      <PageHeader title="Operations" subtitle="What needs attention right now. Counts update automatically."
-        actions={<><LinkButton href="/ops/jobs/new" variant="secondary"><Plus aria-hidden />New job</LinkButton><LinkButton href="/ops/projects/new"><Plus aria-hidden />New project</LinkButton></>} />
+      <PageHeader title="Operations" eyebrow={viewing} subtitle="What needs attention right now. Counts update automatically."
+        actions={<><LinkButton href="/ops/jobs/new" variant="secondary"><Plus aria-hidden />New job</LinkButton>{has("projects.create") && <LinkButton href="/ops/projects/new"><Plus aria-hidden />New project</LinkButton>}</>} />
 
       <StaggerGroup className="space-y-6">
         <StaggerItem className="grid grid-cols-2 gap-3 lg:grid-cols-4">

@@ -4,8 +4,9 @@ Minutes are stored as integers. A week is identified by its operational start da
 timezone); instants are stored in UTC."""
 import uuid
 from datetime import date, datetime
+from decimal import Decimal
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -58,12 +59,20 @@ class StaffingRequest(IdMixin, TimestampMixin, Base):
     week_start: Mapped[date] = mapped_column(Date)
     mode: Mapped[str] = mapped_column(String(16))  # incremental (extra minutes) | target (project total)
     minutes: Mapped[int] = mapped_column(Integer)
+    tasks: Mapped[int | None] = mapped_column(Integer)  # demand given in tasks (task-based projects); minutes stay the unit
     skills: Mapped[list[str]] = mapped_column(ARRAY(String), default=list)
     urgency: Mapped[str] = mapped_column(String(16), default="normal")  # normal | urgent
     role: Mapped[str | None] = mapped_column(String(64))
     notes: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(24), default="open")  # open | partially_filled | filled | closed | cancelled
     created_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    # Staffing-interest opportunity. Experts outside the project see only the title/summary, never the project.
+    opportunity_title: Mapped[str | None] = mapped_column(String(160))
+    opportunity_summary: Mapped[str | None] = mapped_column(Text)
+    advertised_rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))  # indicative, for experts not yet engaged
+    advertised_currency: Mapped[str | None] = mapped_column(String(3))
+    rate_unit: Mapped[str | None] = mapped_column(String(16))  # hour | task | fixed
+    response_deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     project = relationship("Project", lazy="joined")
 
@@ -81,6 +90,44 @@ class AllocationReservation(IdMixin, TimestampMixin, Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     offered_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+
+    request = relationship(StaffingRequest, lazy="joined")
+
+
+class StaffingInterest(IdMixin, TimestampMixin, Base):
+    """An expert's response to a staffing opportunity: how many extra minutes they'd like to work that week.
+
+    Interest is never capacity: it reserves nothing and allocates nothing. Ops turn it into an offer (an
+    AllocationReservation, through the existing validated offer path) and only the expert's acceptance commits hours.
+    One row per expert, request and week (re-targeting or re-answering updates the same row; earlier states go to
+    history).
+
+    status: awaiting_response | interested | declined | withdrawn | offer_issued | accepted | expired
+    cohort (why the expert was targeted): member | existing_expert | talent_pool | unconfirmed | needs_qualification"""
+
+    __tablename__ = "staffing_interests"
+    __table_args__ = (UniqueConstraint("staffing_request_id", "expert_id", "week_start", name="uq_staffing_interest"),)
+    staffing_request_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("staffing_requests.id"), index=True)
+    expert_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("expert_profiles.id"), index=True)
+    week_start: Mapped[date] = mapped_column(Date)
+    cohort: Mapped[str] = mapped_column(String(24))
+    membership_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("project_memberships.id"))
+    status: Mapped[str] = mapped_column(String(24), default="awaiting_response")
+    interested_minutes: Mapped[int | None] = mapped_column(Integer)
+    confirmed_total_minutes: Mapped[int | None] = mapped_column(Integer)  # set only when the expert confirmed it
+    # Compensation snapshot shown to the expert when they responded (engagement terms or advertised, indicative).
+    rate: Mapped[Decimal | None] = mapped_column(Numeric(10, 2))
+    currency: Mapped[str | None] = mapped_column(String(3))
+    rate_unit: Mapped[str | None] = mapped_column(String(16))
+    min_minutes_per_task: Mapped[int | None] = mapped_column(Integer)  # snapshot, task-based estimates only
+    max_minutes_per_task: Mapped[int | None] = mapped_column(Integer)
+    rate_basis: Mapped[str | None] = mapped_column(String(24))  # engagement_terms | advertised | none
+    targeted_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id"))
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    responded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    status_changed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reservation_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("allocation_reservations.id"))
+    history: Mapped[list] = mapped_column(JSONB, default=list)
 
     request = relationship(StaffingRequest, lazy="joined")
 

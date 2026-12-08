@@ -7,7 +7,10 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.errors import not_found
-from app.core.security import optional_user, require_ops
+from app.core.security import optional_user
+from app.modules.access import resolve
+from app.modules.access.scope import Scope, ops_scope
+from app.modules.jobs.models import Job
 from app.modules.auth.models import User
 from app.modules.experts.models import ExpertProfile
 from app.modules.jobs import service
@@ -59,25 +62,37 @@ def public_job(job_id: uuid.UUID, user: User | None = Depends(optional_user), db
 
 
 @router.get("/ops/jobs", response_model=list[JobOut])
-def ops_jobs(status: str | None = None, q: str | None = None, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    return [service.to_job_out(db, j, with_counts=True) for j in service.list_jobs(db, published_only=False, status=status, q=q)]
+def ops_jobs(status: str | None = None, q: str | None = None, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Jobs of the projects in view; evergreen (platform) jobs too for the talent-pool owner in an All/platform view."""
+    jobs = service.list_jobs(db, published_only=False, status=status, q=q,
+                             where=scope.where_or_platform(Job.project_id, "talent.manage"))
+    return [service.to_job_out(db, j, with_counts=True) for j in jobs]
 
 
 @router.get("/ops/jobs/{job_id}", response_model=JobOut)
-def ops_job(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    return service.to_job_out(db, service.get_job(db, job_id), with_counts=True)
+def ops_job(job_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    return service.to_job_out(db, resolve.job(db, scope, job_id), with_counts=True)
+
+
+def _check_target(scope: Scope, body: JobIn) -> None:
+    """A job may only be created for (or moved to) a project the user manages; an evergreen job (no project) is a
+    platform resource for the talent-pool owner."""
+    scope.check(body.project_id if body.job_type == "project" else None, "talent.manage", "Project")
 
 
 @router.post("/ops/jobs", response_model=JobOut, status_code=201)
-def create(body: JobIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    job = service.create_job(db, body, user)
+def create(body: JobIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    _check_target(scope, body)
+    job = service.create_job(db, body, scope.user)
     db.commit()
     return service.to_job_out(db, job, with_counts=True)
 
 
 @router.put("/ops/jobs/{job_id}", response_model=JobOut)
-def update(job_id: uuid.UUID, body: JobIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    job = service.update_job(db, service.get_job(db, job_id), body, user)
+def update(job_id: uuid.UUID, body: JobIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    job = resolve.job(db, scope, job_id, lock=True)  # source project checked on the locked row
+    _check_target(scope, body)
+    job = service.update_job(db, job, body, scope.user)
     db.commit()
     return service.to_job_out(db, job, with_counts=True)
 
@@ -123,7 +138,8 @@ class DraftIn(BaseModel):
 
 
 @router.post("/ops/jobs/draft-description")
-def draft_description(body: DraftIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def draft_description(body: DraftIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    user = scope.user
     """AI draft of the structured description. Returns a suggestion; nothing is saved."""
     from app.modules.assessments.models import AssessmentVersion
     from app.modules.interviews.models import InterviewVersion
@@ -137,10 +153,10 @@ def draft_description(body: DraftIn, user: User = Depends(require_ops), db: Sess
 
 
 @router.post("/ops/jobs/{job_id}/{action}", response_model=JobOut)
-def change_status(job_id: uuid.UUID, action: str, user: User = Depends(require_ops), db: Session = Depends(get_db)):
+def change_status(job_id: uuid.UUID, action: str, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
     target = {"publish": "published", "close": "closed"}.get(action)
     if target is None:
         raise not_found("Action")
-    job = service.set_status(db, service.get_job(db, job_id), target, user)
+    job = service.set_status(db, resolve.job(db, scope, job_id, lock=True), target, scope.user)
     db.commit()
     return service.to_job_out(db, job, with_counts=True)

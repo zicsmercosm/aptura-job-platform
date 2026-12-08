@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.core.db import get_db
 from app.core.errors import not_found
-from app.core.security import require_expert, require_ops
+from app.core.security import require_expert
+from app.modules.access import resolve
+from app.modules.access.scope import Scope, ops_scope
 from app.modules.applications import service
 from app.modules.applications.models import Application
 from app.modules.assessments.models import AssessmentAttempt
@@ -128,8 +130,9 @@ def withdraw(app_id: uuid.UUID, user: User = Depends(require_expert), db: Sessio
 
 
 @router.get("/ops/jobs/{job_id}/applications")
-def applicants(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = Depends(get_db)):
-    """Applicants with parsed profile, CV analysis, step scores and onboarding readiness."""
+def applicants(job_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    """Applicants with parsed profile, CV analysis, step scores and onboarding readiness (job's project only)."""
+    resolve.job(db, scope, job_id)
     apps = db.scalars(select(Application).where(Application.job_id == job_id).order_by(Application.submitted_at.desc())).all()
     out = []
     for a in apps:
@@ -146,7 +149,8 @@ def applicants(job_id: uuid.UUID, _: User = Depends(require_ops), db: Session = 
 
 
 @router.post("/ops/applications/{app_id}/decision", response_model=ApplicationOut)
-def decide(app_id: uuid.UUID, body: DecisionIn, user: User = Depends(require_ops), db: Session = Depends(get_db)):
-    app = service.decide(db, app_id, body.decision, body.reason, user)
+def decide(app_id: uuid.UUID, body: DecisionIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
+    resolve.application(db, scope, app_id, lock_job=True)
+    app = service.decide(db, app_id, body.decision, body.reason, scope.user)
     db.commit()
     return to_out(db, app, ops_view=True)

@@ -1,5 +1,6 @@
 "use client";
-import { Banknote, BookOpenCheck, Briefcase, CalendarRange, ClipboardCheck, FileSignature, FolderKanban, Gavel, LayoutDashboard, LifeBuoy, Library, Megaphone, MessagesSquare, NotebookPen, Scale, Settings, ShieldCheck, Users } from "lucide-react";
+import { Banknote, BookOpenCheck, Briefcase, CalendarRange, ClipboardCheck, FileSignature, FolderKanban, Gavel, KeyRound, LayoutDashboard, LifeBuoy, Library, Megaphone, MessagesSquare, NotebookPen, Scale, Settings, ShieldCheck, Users } from "lucide-react";
+import { ProjectScopeProvider, ProjectSwitcher, ScopedContent } from "@/components/project-scope";
 import { Shell, type NavGroup } from "@/components/shell";
 
 // Route paths and permissions are unchanged; only the grouping is presentational.
@@ -28,10 +29,19 @@ const nav: NavGroup[] = [
     { href: "/ops/compliance", label: "Compliance", icon: Gavel },
     { href: "/ops/integrity", label: "Integrity review", icon: Scale },
     { href: "/ops/support", label: "Support", icon: LifeBuoy },
+    { href: "/ops/team", label: "Team access", icon: KeyRound, adminOnly: true },
     { href: "/ops/settings", label: "Settings", icon: Settings },
   ] },
 ];
 
 export default function OpsLayout({ children }: { children: React.ReactNode }) {
-  return <Shell role="ops" nav={nav} brand="Operations" dense>{children}</Shell>;
+  return (
+    <ProjectScopeProvider>
+      <Shell role="ops" nav={nav} brand="Operations" dense
+        headerSlot={<ProjectSwitcher className="max-w-[55vw] md:max-w-none" />}
+        drawerSlot={<ProjectSwitcher id="project-switcher-mobile" />}>
+        <ScopedContent>{children}</ScopedContent>
+      </Shell>
+    </ProjectScopeProvider>
+  );
 }
