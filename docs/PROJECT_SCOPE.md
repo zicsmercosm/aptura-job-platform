@@ -175,8 +175,9 @@ selected project.
   answer or the next sweep reconciles it.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
-  Acceptances take a per project and week advisory lock before that check, so two answers on different requests of
-  the same project and week can't both read the old committed total.
+  Acceptances take a per-project advisory lock (`staffing.lock_project_commitments`) before that check, and assigning
+  a member (recurring hours) takes it too, so neither another answer nor a new assignment can change the committed
+  total between the check and the new commitment.
 - An offer an older API issued and accepted (during a rollback) never links the card. Once the upgraded API is back,
   every expiry sweep shows such an acceptance on the card (unless the card shows a live offer issued since), so it
   stops counting as interest after the hours are committed.

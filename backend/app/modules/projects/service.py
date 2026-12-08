@@ -318,6 +318,10 @@ def assign(db: Session, membership_id: uuid.UUID, actor: User, override: Overrid
     # this row first). Taken before the membership lock: start_attempt locks expert, then membership, too.
     db.execute(select(ExpertProfile.id).where(ExpertProfile.id == m.expert_id).with_for_update(read=True))
     m = get_locked(db, ProjectMembership, m.id)
+    from app.modules.workforce.staffing import lock_project_commitments
+
+    # Recurring hours add to the project's committed minutes, which a staffing acceptance checks under this lock.
+    lock_project_commitments(db, project.id)
     db.expire(db.get(ExpertProfile, m.expert_id))  # re-read the profile (and its skills) under the share lock
     blockers = assignment_blockers(db, m, project)
     hard = [b for b in blockers if not b.overridable]

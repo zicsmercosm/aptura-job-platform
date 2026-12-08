@@ -83,10 +83,11 @@ def retarget_task_requests(db: Session, project: Project, actor: User) -> list[S
     return changed
 
 
-def lock_project_week(db: Session, project_id: uuid.UUID, week: date) -> None:
-    """Transaction-scoped advisory lock for one project's week: offer acceptances take it after their row locks and
-    before reading the project's committed minutes, so the demand check and the new commitment are one step."""
-    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"staffing:{project_id}:{week.isoformat()}"})
+def lock_project_commitments(db: Session, project_id: uuid.UUID) -> None:
+    """Transaction-scoped advisory lock on a project's committed minutes. Offer acceptances take it after their row
+    locks and before reading the project's committed total; anything that adds recurring commitments to the project
+    (assigning a member) takes it too, so the demand check and the new commitment are one step."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"staffing:{project_id}"})
 
 
 def project_committed(db: Session, project_id: uuid.UUID, week: date) -> int:
@@ -290,9 +291,9 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         # The request may need less than when this offer was made (a task-based request retargeted after its range
         # changed, or other offers accepted meanwhile): an acceptance never takes it past its target. The offer is
         # released, so the card stops offering it and its hours stop counting as pending.
-        # Acceptances on different requests of one project and week hold disjoint row locks; a target check reads the
-        # project's committed total, so serialise acceptances per project and week before reading it.
-        lock_project_week(db, r.project_id, res.week_start)
+        # Acceptances on different requests (and assignments of other members) hold disjoint row locks; a target check
+        # reads the project's committed total, so serialise with every writer of it before reading.
+        lock_project_commitments(db, r.project_id)
         s = summary(db, r)
         filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
         if filled + res.minutes > r.minutes:

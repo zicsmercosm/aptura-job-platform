@@ -77,7 +77,7 @@ def test_acceptances_on_different_target_requests_serialise_per_project_week(ops
     offer = _offer(ops, request(ops, p, hours=25, mode="target"), b)
     result = {}
     with SessionLocal() as other:  # another expert's acceptance on another target request, mid-transaction
-        staffing.lock_project_week(other, uuid.UUID(p["id"]), NEXT_DATE)
+        staffing.lock_project_commitments(other, uuid.UUID(p["id"]))
         m = other.query(ProjectMembership).filter_by(project_id=uuid.UUID(p["id"]), expert_id=uuid.UUID(a)).one()
         other.add(WeeklyAllocation(membership_id=m.id, expert_id=m.expert_id, project_id=m.project_id, week_start=NEXT_DATE,
                                    minutes=300, kind="one_off", source_ref="reservation:other", state="committed"))
@@ -97,3 +97,25 @@ def test_acceptances_on_different_target_requests_serialise_per_project_week(ops
 from datetime import date  # noqa: E402
 
 NEXT_DATE = date.fromisoformat(NEXT)
+
+
+def test_assigning_a_member_waits_for_an_acceptance_in_progress(ops):  # noqa: F811
+    """Round 34: an assignment adds recurring hours to the project's committed total, so it takes the same lock an
+    acceptance holds while checking that total."""
+    from tests.conftest import accept_invitation
+    from tests.test_workforce import ready_expert
+
+    p, _people = _project(ops, "R34 Atlas", n=1)
+    e, eid = ready_expert(ops, "r34new@test.dev", "R34 Newcomer")
+    m = ops.ok("POST", f"{API}/ops/projects/{p['id']}/invitations", 201,
+               json={"expert_id": eid, "rate": 60, "currency": "USD", "weekly_hours": 10})
+    accept_invitation(e, m["id"])
+    result = {}
+    with SessionLocal() as other:  # an acceptance holds the lock while it checks the committed total
+        staffing.lock_project_commitments(other, uuid.UUID(p["id"]))
+        t = threading.Thread(target=lambda: result.setdefault("r", ops.c.request("POST", f"{API}/ops/memberships/{m['id']}/assign")))
+        t.start()
+        wait_for_lock_waiter()  # unfixed: the assignment never waits and commits its hours mid-check
+        other.commit()
+    t.join(10)
+    assert result["r"].status_code == 200, result["r"].text
