@@ -119,20 +119,20 @@ def _members(ops, p, prefix, n):  # noqa: F811
     return out
 
 
-def test_rollback_preparation_shares_one_budget_across_target_requests_of_a_project_week(ops):  # noqa: F811
-    """Round 29: two target requests for the same project and week (25h each, 20h already committed) share the
-    remaining 5h; only the oldest 5h offer across them is kept, as the upgraded API would accept only one."""
+def test_rollback_preparation_releases_every_target_request_offer(ops):  # noqa: F811
+    """Rounds 29 and 32: a target request's room depends on the project's committed minutes, which the admin kept on
+    the older API can still change (assigning a member with recurring hours), so every target offer is released."""
     p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "R29 Atlas", "capacity": 5})
     a, b = _members(ops, p, "r29t", 2)
     reqs = [request(ops, p, hours=25, mode="target") for _ in range(2)]
     offers = [ops.ok("POST", f"{API}/ops/staffing-requests/{r['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
               for r, eid in zip(reqs, (a, b))]
     with SessionLocal() as db:
-        assert [str(res.id) for res, _ in staffing.unfit_offers(db)] == [offers[1]["id"]]
+        assert {str(res.id): why for res, why in staffing.unfit_offers(db)} == {o["id"]: "target_request" for o in offers}
     assert prepare_rollback.main(["--apply"]) == 0
     with SessionLocal() as db:
         statuses = [db.get(AllocationReservation, uuid.UUID(o["id"])).status for o in offers]
-    assert statuses == ["offered", "released"]
+    assert statuses == ["released", "released"]
 
 
 def test_rollback_preparation_ignores_expired_offers_when_budgeting(ops):  # noqa: F811

@@ -279,13 +279,14 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
      alert (back-office link or platform audience) of every non-admin user: the ops users about to be demoted and
      anyone who lost the `ops` role earlier. The old API shows anyone their own notifications, so they could otherwise
      still read them. Their personal and expert-facing notifications are kept, quarantined or not. It also lists and
-     releases open staffing offers the old API would let be accepted past what the work still needs. The old API
-     accepts any open offer, so the oldest live offers are kept only while they fit in any answer order: an
-     incremental request within its own minutes, and the project's committed minutes that week plus every kept offer
-     there (incremental ones too) within the smallest target request that keeps an offer. Offers already past
-     their deadline are left to the expiry sweep and use no budget. An offer awaiting a staffing declaration is kept:
-     on the old API the member makes it first on the project's declarations page, then accepts. Make fresh offers
-     after step 6. It reads project assignments by the ops role, so it must run before step 4.
+     releases open staffing offers the old API would let be accepted past what the work still needs (it accepts any
+     open offer without rechecking demand): every offer on a target request, whose room depends on the project's
+     committed minutes, which the kept admin can still change; and an incremental request's offers beyond what it
+     still needs (its oldest live offers are kept up to the remaining minutes). Offers that can't commit hours anyway
+     use no budget and are left alone: those past their deadline (the sweep expires them) and those an answer would
+     release for an integrity violation confirmed after ops reviewed the expert. An offer awaiting a staffing
+     declaration is kept: on the old API the member makes it first on the project's declarations page, then accepts.
+     Make fresh offers after step 6. It reads project assignments by the ops role, so it must run before step 4.
   4. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
      permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their
      assignments and permissions stay in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the

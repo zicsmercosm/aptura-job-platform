@@ -417,44 +417,59 @@ def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
              "declarations": outstanding(x)} for x in rows]
 
 
+def _offer_review(db: Session, res: AllocationReservation) -> tuple[str | None, dict]:
+    """The reason and meta ops gave when making this offer (its audit event)."""
+    from app.modules.audit.models import AuditEvent
+
+    row = db.execute(select(AuditEvent.reason, AuditEvent.meta).where(AuditEvent.entity_type == "allocation_reservation",
+                                                                    AuditEvent.entity_id == res.id,
+                                                                    AuditEvent.action == "staffing_offer_made").limit(1)).first()
+    return (row[0], row[1] or {}) if row else (None, {})
+
+
+def _released_on_answer(db: Session, res: AllocationReservation) -> bool:
+    """Whether accepting this offer would release it instead (an integrity violation confirmed after ops reviewed the
+    expert for it); every API version does that, so the offer can never commit hours."""
+    from app.modules.compliance import policy as cp
+
+    m = db.get(ProjectMembership, res.membership_id)
+    if m is None:
+        return False
+    _reason, meta = _offer_review(db, res)
+    return any(f.code == "confirmed_violation_not_reviewed" for f in cp.membership_findings(
+        db, m, stage="staffing", workflows=STAFFING_WORKFLOWS, reviewed_violation_ids=meta.get("reviewed_violation_ids") or []))
+
+
 def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
-    """Open staffing offers an older API (during a rollback) would let be accepted past what the work still needs,
-    with the reason "request_filled". The old API accepts any open offer without rechecking demand, so the kept
-    offers must fit whatever order the experts answer in. Walking the live offers oldest first, one is kept only if,
-    with every offer kept so far accepted too:
-    * incremental request: its own accepted plus kept offers stay within the request;
-    * any offer: the project's committed minutes that week plus every kept offer of that project and week (target or
-      incremental: each acceptance adds a commitment) stay within the smallest target request that keeps an offer
-      there, this one's included. The upgraded API refuses a target acceptance once the project reaches that
-      request's total, so no order of answers may pass it.
-    Offers already past their deadline are left out (no answer can accept them; the sweep expires them) and use no
-    budget. An offer that still needs a project declaration is kept: the older API takes it on the member's
-    declarations endpoint before the expert accepts. The rollback preparation releases the listed offers first, so
-    ops can make fresh offers once the upgraded API is back."""
+    """Open staffing offers an older API (during a rollback) would let be accepted past what the work still needs.
+    The old API accepts any open offer without rechecking demand, and its kept admin can still change a project's
+    commitments meanwhile (assigning a member with recurring hours), so:
+    * "target_request": every offer on a target request. Its room depends on the project's committed minutes, which
+      can change after preparation; it is released so the old API can never overfill the target. Ops make fresh offers
+      once the upgraded API is back.
+    * "request_filled": an incremental request's offers beyond what it still needs. Its room counts only its own
+      accepted offers, which nothing else changes, so its oldest live offers are kept up to the remaining minutes.
+    Offers that can't commit hours anyway are left out and use no budget: those past their deadline (the sweep expires
+    them) and those an answer would release for an integrity violation confirmed after ops reviewed the expert. An
+    offer that still needs a project declaration is kept: the older API takes it on the member's declarations endpoint
+    before the expert accepts."""
     rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered",
                                                           AllocationReservation.expires_at > clock.now())
                       .order_by(AllocationReservation.created_at, AllocationReservation.id)).all()
-    out, own, week_total, cap = [], {}, {}, {}
+    out, own = [], {}
     for row in rows:
         r = db.get(StaffingRequest, row.staffing_request_id)
-        pw = (r.project_id, r.week_start)
-        if pw not in week_total:
-            week_total[pw] = project_committed(db, r.project_id, r.week_start)
-        limit = min(cap.get(pw, r.minutes), r.minutes) if r.mode == "target" else cap.get(pw)
-        if r.mode == "incremental":
-            if r.id not in own:
-                own[r.id] = _sum(db, r.id, "accepted")
-            fits = own[r.id] + row.minutes <= r.minutes
-        else:
-            fits = True
-        if not fits or (limit is not None and week_total[pw] + row.minutes > limit):
+        if _released_on_answer(db, row):
+            continue
+        if r.mode == "target":
+            out.append((row, "target_request"))
+            continue
+        if r.id not in own:
+            own[r.id] = _sum(db, r.id, "accepted")
+        if own[r.id] + row.minutes > r.minutes:
             out.append((row, "request_filled"))
             continue
-        week_total[pw] += row.minutes
-        if r.mode == "incremental":
-            own[r.id] += row.minutes
-        else:
-            cap[pw] = limit
+        own[r.id] += row.minutes
     return out
 
 
@@ -472,7 +487,8 @@ def release_unfit_offers(db: Session) -> int:
         res.status = "released"
         audit.record(db, actor_id=None, entity_type="allocation_reservation", entity_id=res.id, expert_id=res.expert_id,
                      action="staffing_offer_released",
-                     reason="Released before a rollback: the request no longer needs these hours",
+                     reason="Released before a rollback: " + ("the request no longer needs these hours" if why == "request_filled"
+                                                              else "a target request's room can change while the older API runs"),
                      meta={"offer_minutes": res.minutes, "why": why})
         interest.offer_answered(db, res)
         _refresh_status(db, db.get(StaffingRequest, res.staffing_request_id))

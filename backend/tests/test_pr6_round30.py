@@ -1,6 +1,6 @@
-"""PR 6, CodeRabbit round 30: rollback preparation keeps only offers that fit in any answer order (incremental offers
-count toward the project's week total that target requests check, and the smallest kept target binds every later
-offer); acceptances serialise per project and week, so two answers on different target requests can't both pass."""
+"""PR 6, CodeRabbit rounds 30 and 32: rollback preparation releases every target offer (its room can change while the
+older API runs) and budgets incremental offers without offers that can't commit hours; acceptances serialise per
+project and week, so two answers on different target requests can't both pass."""
 import threading
 import uuid
 
@@ -35,27 +35,31 @@ def _unfit(ids):
         return [str(res.id) for res, _ in staffing.unfit_offers(db) if str(res.id) in ids]
 
 
-def test_an_incremental_offer_counts_against_an_earlier_target_offer(ops):  # noqa: F811
+def test_a_target_offer_is_released_even_when_it_fits(ops):  # noqa: F811
+    """Round 32 (supersedes round 30's shared target budget): the room left when preparation runs can shrink while the
+    older API serves traffic, so a target offer is released; an incremental offer that fits its request is kept."""
     p, ((_a, a), (_b, b)) = _project(ops, "R30 Atlas")  # 20h committed
-    target = _offer(ops, request(ops, p, hours=25, mode="target"), a)
-    extra = _offer(ops, request(ops, p, hours=5), b)  # accepted first, it would take the project to the 25h target
-    assert _unfit({target["id"], extra["id"]}) == [extra["id"]]
-
-
-def test_a_target_offer_counts_an_earlier_incremental_offer(ops):  # noqa: F811
-    p, ((_a, a), (_b, b)) = _project(ops, "R30 Borealis")
-    extra = _offer(ops, request(ops, p, hours=5), a)
-    target = _offer(ops, request(ops, p, hours=25, mode="target"), b)
+    target = _offer(ops, request(ops, p, hours=40, mode="target"), a)  # 15h of room, a 5h offer
+    extra = _offer(ops, request(ops, p, hours=5), b)
     assert _unfit({target["id"], extra["id"]}) == [target["id"]]
 
 
-def test_the_smallest_kept_target_binds_a_later_larger_one(ops):  # noqa: F811
-    """Target A (25h) keeps the oldest offer; target B (30h) must not keep one too: if B's expert answers first, the
-    old API would still accept A's offer and commit 30h, which the upgraded API refuses for A."""
-    p, ((_a, a), (_b, b)) = _project(ops, "R30 Cygnus")
-    first = _offer(ops, request(ops, p, hours=25, mode="target"), a)
-    second = _offer(ops, request(ops, p, hours=30, mode="target"), b)
-    assert _unfit({first["id"], second["id"]}) == [second["id"]]
+def test_an_offer_an_answer_would_release_uses_no_budget(ops):  # noqa: F811
+    """Round 32: an older offer whose expert got an integrity violation confirmed after ops reviewed them is released
+    on any answer (every API version), so it must not push a later valid offer out of a reduced request."""
+    from app.modules.integrity.models import SubmissionSignal
+    from sqlalchemy import text
+
+    p, ((_a, a), (_b, b)) = _project(ops, "R32 Borealis")
+    req = request(ops, p, hours=10)
+    doomed = _offer(ops, req, a)
+    live = _offer(ops, req, b)
+    with SessionLocal() as db:
+        db.add(SubmissionSignal(subject_type="attempt", subject_id=uuid.UUID(a), expert_id=uuid.UUID(a), kind="duplicate_file",
+                                source="rule", summary="test", details={}, status="confirmed_violation"))
+        db.execute(text("UPDATE staffing_requests SET minutes = 300 WHERE id = :r"), {"r": uuid.UUID(req["id"])})
+        db.commit()
+    assert _unfit({doomed["id"], live["id"]}) == []
 
 
 def test_acceptances_on_different_target_requests_serialise_per_project_week(ops):  # noqa: F811
