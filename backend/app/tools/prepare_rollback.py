@@ -41,19 +41,23 @@ def hidden_clause():
                            OpsPermission.revoked_at.is_(None))
     assigned = exists().where(OpsProjectAssignment.user_id == n.user_id, OpsProjectAssignment.project_id == n.project_id,
                               OpsProjectAssignment.revoked_at.is_(None))
-    return and_(is_ops, not_(is_admin), or_(
-        and_(n.scope_unresolved.is_(True), n.link.like("/ops/%")),  # personal alerts are kept (notifications._visible)
-        and_(n.required_permission.is_not(None), not_(holds)),
-        and_(n.project_id.is_not(None), not_(assigned)),
-        false()))
+    staff_alert = or_(n.link.like("/ops/%"), n.required_permission.is_not(None))
+    return and_(not_(is_admin), or_(
+        and_(is_ops, or_(
+            and_(n.scope_unresolved.is_(True), n.link.like("/ops/%")),  # personal alerts are kept (notifications._visible)
+            and_(n.required_permission.is_not(None), not_(holds)),
+            and_(n.project_id.is_not(None), not_(assigned)),
+            false())),
+        # A former ops user (role removed before this ran): the scoped inbox hides every staff alert from someone
+        # without a staff role, but the old API would show it to them. Their personal alerts are kept.
+        and_(not_(is_ops), staff_alert)))
 
 
 def staff_alerts_clause():
-    """Every staff alert addressed to a non-admin ops user (what they lose when demoted for a rollback)."""
+    """Every staff alert addressed to a non-admin user, ops or former ops (what they lose when demoted)."""
     n = Notification
-    is_ops = exists().where(UserRole.user_id == n.user_id, UserRole.role == "ops")
     is_admin = exists().where(UserRole.user_id == n.user_id, UserRole.role == "admin")
-    return and_(is_ops, not_(is_admin), or_(n.link.like("/ops/%"), n.required_permission.is_not(None)))
+    return and_(not_(is_admin), or_(n.link.like("/ops/%"), n.required_permission.is_not(None)))
 
 
 def _clause(staff_alerts: bool):

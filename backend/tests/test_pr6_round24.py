@@ -61,3 +61,25 @@ def test_quarantined_personal_alert_stays_with_an_expert_who_is_also_ops(world):
     with SessionLocal() as db:
         left = set(db.scalars(select(Notification.title).where(Notification.title.like("R24 %"))))
     assert left == {"R24 personal invite", "R24 personal no link"}
+
+
+def test_rollback_cleanup_also_drops_staff_alerts_of_a_former_ops_user(world):  # noqa: F811
+    """Round 25: an account that lost the ops role before the rollback keeps no staff alert the old API would show."""
+    from sqlalchemy import delete
+
+    ub = uuid.UUID(user_id("b@ops.dev"))
+    b = uuid.UUID(world["B"]["id"])
+    with SessionLocal() as db:
+        from app.modules.notifications.service import notify
+
+        notify(db, ub, "application_new", "R25 applicant alert", link=f"/ops/jobs/{uuid.uuid4()}", project_id=b)
+        notify(db, ub, "policy_request", "R25 platform alert", link="/ops/compliance", required_permission="compliance.manage")
+        notify(db, ub, "profile_refresh", "R25 personal", link="/expert/profile")
+        db.execute(delete(UserRole).where(UserRole.user_id == ub, UserRole.role == "ops"))  # demoted earlier
+        db.commit()
+    with SessionLocal() as db:
+        assert prepare_rollback.count_hidden(db) >= 2  # hidden by the scoped inbox, so counted without --staff-alerts too
+    assert prepare_rollback.main(["--staff-alerts", "--apply"]) == 0
+    with SessionLocal() as db:
+        left = set(db.scalars(select(Notification.title).where(Notification.title.like("R25 %"))))
+    assert left == {"R25 personal"}

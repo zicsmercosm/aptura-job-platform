@@ -271,10 +271,10 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   2. Stop every PR #6 API and worker (no scoped writer or reader runs from here on).
   3. While the ops roles still exist, run `python -m app.tools.prepare_rollback --staff-alerts` (counts) and then with
      `--apply`. It deletes the ops notifications the scoped inbox already hides from their recipient, and every staff
-     alert (back-office link or platform audience) of the non-admin ops users about to be demoted: the old API shows
-     anyone their own notifications, so a demoted user could otherwise still read them. Their personal and
-     expert-facing notifications are kept, quarantined or not. It finds ops recipients by role, so it must run before
-     step 4.
+     alert (back-office link or platform audience) of every non-admin user: the ops users about to be demoted and
+     anyone who lost the `ops` role earlier. The old API shows anyone their own notifications, so they could otherwise
+     still read them. Their personal and expert-facing notifications are kept, quarantined or not. It reads project
+     assignments by the ops role, so it must run before step 4.
   4. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
      permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their
      assignments and permissions stay in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the
