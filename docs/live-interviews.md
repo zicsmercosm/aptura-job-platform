@@ -109,7 +109,7 @@ suggested score next to the reviewer's own score input.
 | `DAILY_API_KEY` | API, agent | — | Daily REST key (64 hex characters). Not the Pipecat Cloud `pk_` key. |
 | `DEEPGRAM_API_KEY` | agent only | — | STT and TTS. |
 | `OPENROUTER_API_KEY` | agent | — | Existing OpenRouter config; routing restrictions and usage reporting apply. |
-| `LLM_PROVIDER` | agent | — | Must be `openrouter`; otherwise the agent reports itself unavailable. |
+| `LLM_PROVIDER` | agent (Compose also gives it to the API and worker) | — | Must be `openrouter`; otherwise the agent reports itself unavailable. In Compose it switches the whole stack's LLM calls to OpenRouter (see below). |
 | `LIVE_INTERVIEW_MODEL` | agent | Haiku 5.5 | Per-capability model setting (`live_interview`). No silent fallback. |
 | `LIVE_INTERVIEW_STT_MODEL` / `_STT_LANGUAGE` / `_TTS_VOICE` | agent | `nova-3-general` / `en` / `aura-2-helena-en` | |
 | `LIVE_INTERVIEW_MAX_CONCURRENT` | agent | 2 | Calls per agent; the API refuses new calls when no agent has a free slot. |
@@ -117,7 +117,10 @@ suggested score next to the reviewer's own score input.
 
 Missing keys disable the feature (the page explains it and offers the written format); startup never fails.
 
-Run locally with real providers (keys in your local `.env`, never committed):
+Run locally with real providers (keys in your local `.env`, never committed). Compose gives `LLM_PROVIDER` to the API
+and worker as well as the agent, so with `LLM_PROVIDER=openrouter` in `.env` CV extraction, grading and every other
+LLM call of that stack also go to OpenRouter. Do this only on an isolated trial stack with synthetic data, not on a
+stack that may receive real CVs:
 
 ```bash
 LIVE_INTERVIEW_ENABLED=true docker compose --profile live up -d --build

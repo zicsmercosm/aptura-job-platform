@@ -45,5 +45,20 @@ def test_readme_live_setup_names_what_the_agent_and_checks_need():
                     "DAILY_API_KEY", "DEEPGRAM_API_KEY", "OPENROUTER_API_KEY"):
         assert setting in real, f"real-provider setup misses {setting}"
     assert "synthetic" in real, "real-provider setup must warn that LLM_PROVIDER switches the whole stack"
-    checks = [line for line in readme.splitlines() if line.startswith("LIVE_CHECK_DATABASE_URL=")]
+    checks = [line for line in readme.splitlines() if "LIVE_CHECK_DATABASE_URL=postgresql" in line]
     assert checks and all("localhost:5432" not in line for line in checks), "live-check URLs hard-code port 5432"
+
+
+def test_live_checks_do_not_leave_provider_overrides_in_the_shell():
+    """Exported provider settings would override .env for later `docker compose` commands from the same shell, so a
+    provider cutover could recreate the API and worker still on OpenRouter. The checks scope them per command, and
+    the cutover checks for leftovers and confirms the effective providers."""
+    readme = (COMPOSE.parent / "README.md").read_text()
+    exports = [line for line in readme.splitlines() if line.strip().startswith("export ")
+               and any(k in line for k in ("LLM_PROVIDER", "EMBEDDING_PROVIDER", "AI_PROVIDER", "OPENROUTER_API_KEY"))]
+    assert not exports, f"README exports provider settings: {exports}"
+    cutover = readme[readme.index("**Switching away from OpenRouter**"):readme.index("**Running the extraction eval live**")]
+    assert "env | grep" in cutover and "resolved_llm_provider" in cutover
+    guide = (COMPOSE.parent / "docs" / "live-interviews.md").read_text()
+    start = guide.index("LIVE_INTERVIEW_ENABLED=true docker compose --profile live up -d --build")
+    assert "synthetic" in guide[start - 600:start], "live guide's real-provider start lacks the isolation warning"

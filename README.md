@@ -261,15 +261,22 @@ data.
 Live checks against the configured model. Each one drops and rebuilds the schema of a throwaway database whose name
 must end in `_live_check`; it does not create that database, so create it once first (for example
 `docker compose exec db createdb -U app aptura_live_check`). Run them from `backend/`, which reads `backend/.env`, not
-the root `.env`, so export the provider settings (or put them in `backend/.env`):
+the root `.env`. Give the provider settings to each check command only (as below, or in `backend/.env`), not as shell
+exports: an exported `LLM_PROVIDER` or key would also override `.env` for any `docker compose` command run later from
+that shell, including the provider cutover below.
 
 ```bash
 cd backend
-export LLM_PROVIDER=openrouter OPENROUTER_API_KEY=sk-or-...   # without this the run uses fixture mode
 PGPORT=5432   # the Compose database's host port: use POSTGRES_HOST_PORT from the root .env if you set it
-LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:$PGPORT/aptura_live_check .venv/bin/python -m evals.live_capabilities
-LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:$PGPORT/aptura_live_check .venv/bin/python -m evals.restricted_assistant
+read -rs OR_KEY   # paste the OpenRouter key; it stays in this shell variable and is not exported
+LLM_PROVIDER=openrouter OPENROUTER_API_KEY="$OR_KEY" \
+  LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:$PGPORT/aptura_live_check .venv/bin/python -m evals.live_capabilities
+LLM_PROVIDER=openrouter OPENROUTER_API_KEY="$OR_KEY" \
+  LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:$PGPORT/aptura_live_check .venv/bin/python -m evals.restricted_assistant
+unset OR_KEY
 ```
+
+Without `LLM_PROVIDER=openrouter` the run uses fixture mode.
 
 Check the printed `Provider:` line before relying on a result: in fixture mode the harness passes without calling a
 model. `live_capabilities` calls seven capabilities once each (CV parsing, assessment generation, grading, the
@@ -374,7 +381,10 @@ workers first, check that none is left, then start under the new configuration:
 docker compose stop api worker live-agent       # no new intake; no old worker reads the queue or claims live rooms
 docker compose ps --all api worker live-agent   # every one of them must show as exited (or absent) before you continue
 # edit .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY
+env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|OPENROUTER_API_KEY)='   # must print nothing: shell exports override .env
 docker compose up -d --force-recreate api worker
+docker compose exec api python -c "from app.core.config import get_settings as g; s=g(); print(s.resolved_llm_provider, s.resolved_embedding_provider)"
+                                        # confirm the new providers before reopening intake
 ```
 
 `--force-recreate` on its own is not enough: Compose recreates `api` first and only replaces `worker` once the new
