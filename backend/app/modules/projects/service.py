@@ -27,8 +27,8 @@ from app.modules.projects.schemas import BlockerOut, InviteIn, OverrideIn, Membe
 ACTIVE = ("invited", "requirements_pending", "ready", "assigned")
 
 
-def get_project(db: Session, project_id: uuid.UUID, lock: bool = False) -> Project:
-    p = get_locked(db, Project, project_id) if lock else db.get(Project, project_id)
+def get_project(db: Session, project_id: uuid.UUID, lock: bool = False, key_share_ok: bool = False) -> Project:
+    p = get_locked(db, Project, project_id, key_share_ok=key_share_ok) if lock else db.get(Project, project_id)
     if p is None:
         raise not_found("Project")
     return p
@@ -98,8 +98,14 @@ def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Pro
     from app.core.db import get_locked
 
     # Same project-row lock as invite() and the interview transition, held to commit, so an update and a first
-    # invitation can't both act on the state from before the other.
-    p = get_locked(db, Project, p.id)
+    # invitation can't both act on the state from before the other. FOR NO KEY UPDATE (still exclusive among writers)
+    # so it can then wait for the commitment lock without deadlocking a staffing acceptance's allocation insert.
+    p = get_locked(db, Project, p.id, key_share_ok=True)
+    from app.modules.workforce.staffing import lock_project_commitments
+
+    # Dates (and status) decide which recurring hours count toward the project's committed total, which a staffing
+    # acceptance checks under this lock: a date change waits for an acceptance in progress, and the next one sees it.
+    lock_project_commitments(db, p.id)
     old = [i.interview_version_id for i in p.interviews]
     has_members = db.scalar(select(func.count()).where(ProjectMembership.project_id == p.id))
     if has_members and body.interview_version_ids is not None and list(dict.fromkeys(body.interview_version_ids)) != old:
@@ -121,6 +127,13 @@ def update_project(db: Session, p: Project, body: ProjectIn, actor: User) -> Pro
 def set_project_status(db: Session, p: Project, status: str, actor: User) -> Project:
     if status not in ("open", "closed"):
         raise DomainError("invalid_status", "Status must be open or closed", 422)
+    from app.core.db import get_locked
+    from app.modules.workforce.staffing import lock_project_commitments
+
+    # Reopening brings members' recurring hours back into the committed total a staffing acceptance checks: take the
+    # same locks as a date change (no-key row lock, then the commitment lock).
+    p = get_locked(db, Project, p.id, key_share_ok=True)
+    lock_project_commitments(db, p.id)
     previous, p.status = p.status, status
     audit.record(db, actor_id=actor.id, entity_type="project", entity_id=p.id, action="project_status", from_state=previous, to_state=status)
     return p
@@ -312,8 +325,10 @@ def assign(db: Session, membership_id: uuid.UUID, actor: User, override: Overrid
     m = db.get(ProjectMembership, membership_id)
     if m is None:
         raise not_found("Membership")
-    # Lock the project row: concurrent assignments serialise here, so capacity can't be exceeded.
-    project = get_project(db, m.project_id, lock=True)
+    # Lock the project row: concurrent assignments serialise here, so capacity can't be exceeded. FOR NO KEY UPDATE: this
+    # transaction later waits for the commitment lock, whose holder (a staffing acceptance) inserts an allocation that
+    # takes FOR KEY SHARE on this row; FOR UPDATE would deadlock with it.
+    project = get_project(db, m.project_id, lock=True, key_share_ok=True)
     # Share-lock the expert row so the eligibility check reads one committed profile revision (a profile save takes
     # this row first). Taken before the membership lock: start_attempt locks expert, then membership, too.
     db.execute(select(ExpertProfile.id).where(ExpertProfile.id == m.expert_id).with_for_update(read=True))

@@ -175,9 +175,11 @@ selected project.
   answer or the next sweep reconciles it.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
-  Acceptances take a per-project advisory lock (`staffing.lock_project_commitments`) before that check, and assigning
-  a member (recurring hours) takes it too, so neither another answer nor a new assignment can change the committed
-  total between the check and the new commitment.
+  Acceptances take a per-project advisory lock (`staffing.lock_project_commitments`) before that check. Everything
+  that can add to the committed total takes it too: assigning a member (recurring hours), changing the project's
+  dates, and reopening it. Those writers lock the project row `FOR NO KEY UPDATE` first, then the advisory lock; the
+  acceptance holds the advisory lock while its allocation insert takes `FOR KEY SHARE` on the project row, which
+  `FOR NO KEY UPDATE` allows, so the two orders can't deadlock.
 - An offer an older API issued and accepted (during a rollback) never links the card. Once the upgraded API is back,
   every expiry sweep shows such an acceptance on the card (unless the card shows a live offer issued since), so it
   stops counting as interest after the hours are committed.
@@ -307,7 +309,8 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   compliance workspace (policy requests, drafts, templates, published-policy metadata and template references),
   notifications' `project_id`, task-based pay (`projects.pay_basis`, the task-range columns, `staffing_requests.tasks`
   and the staffing interest task-range fields). Do it only from a verified full database backup with a tested
-  restore plan. If it happens anyway, 0015 restores notification projects from `/ops/projects/<id>` and
+  restore plan. The 0013 downgrade refuses to run while any of that data exists unless
+  `APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1` is set (as 0011 does for live transcripts). If it happens anyway, 0015 restores notification projects from `/ops/projects/<id>` and
   `/ops/jobs/<id>` links on re-upgrade and quarantines every other back-office alert without a project (admins only),
   so a lost project scope is never relabelled as a platform alert.
 - The onboarding board shows a `talent.manage` holder every candidate in the All projects view, with or without

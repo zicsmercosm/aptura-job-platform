@@ -183,6 +183,24 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Ops project assignments, delegated permissions (with their history), project ids on audit events and staffing
+    # responses can't be recreated by upgrading again. The supported rollback (docs/PROJECT_SCOPE.md) keeps the schema;
+    # dropping it needs a backup and an explicit opt-in.
+    import os
+
+    checks = {
+        "ops project assignment(s)": "SELECT count(*) FROM ops_project_assignments",
+        "delegated ops permission(s)": "SELECT count(*) FROM ops_permissions",
+        "audit event(s) with a project": "SELECT count(*) FROM audit_events WHERE project_id IS NOT NULL",
+        "staffing response(s)": "SELECT count(*) FROM staffing_interests",
+        "project policy draft(s) or request(s)": "SELECT (SELECT count(*) FROM project_policy_drafts) + (SELECT count(*) FROM policy_requests)",
+    }
+    bind = op.get_bind()
+    found = [f"{n} {label}" for label, q in checks.items() if (n := bind.execute(sa.text(q)).scalar())]
+    if found and os.environ.get("APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE") != "1":
+        raise RuntimeError(f"This downgrade would delete {', '.join(found)}. Use the application rollback in "
+                           "docs/PROJECT_SCOPE.md instead (it keeps the schema); to drop it anyway, back up the database, "
+                           "then rerun with APTURA_ALLOW_DESTRUCTIVE_DOWNGRADE=1.")
     for col in ("published_at", "applies_to", "template_ids"):
         op.drop_column("project_policies", col)
     op.drop_table("policy_requests")

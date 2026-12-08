@@ -37,11 +37,13 @@ def get_db() -> Iterator[Session]:
         db.close()
 
 
-def get_locked(db: Session, model, ident):
-    """SELECT ... FOR UPDATE on the row only (joined eager loads can't be locked), then load it."""
+def get_locked(db: Session, model, ident, key_share_ok: bool = False):
+    """SELECT ... FOR UPDATE on the row only (joined eager loads can't be locked), then load it.
+    key_share_ok: FOR NO KEY UPDATE instead. It still excludes every other writer of the row (and FOR UPDATE), but not
+    the FOR KEY SHARE a foreign-key insert takes on it, so a holder can wait for a lock whose owner inserts child rows."""
     from sqlalchemy import select
 
-    db.execute(select(model.id).where(model.id == ident).with_for_update())
+    db.execute(select(model.id).where(model.id == ident).with_for_update(key_share=key_share_ok))
     # populate_existing: if the row was already in the identity map (e.g. joined-loaded earlier in this request),
     # overwrite it with the committed state read under the lock instead of returning the stale cached copy.
     obj = db.get(model, ident, populate_existing=True)
