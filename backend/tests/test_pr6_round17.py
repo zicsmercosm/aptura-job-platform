@@ -36,7 +36,9 @@ def test_rollback_tool_removes_only_what_the_scoped_inbox_hides(world, capsys): 
         notify(db, ua, "pilot_feedback", "R17 library visible", required_permission="library.manage")
         notify(db, ua, "identity_review", "R17 talent hidden", required_permission="talent.manage")
         notify(db, ua, "assigned", "R17 personal visible")
-        db.add(Notification(user_id=ua, kind="legacy", title="R17 quarantined hidden", body="", scope_unresolved=True))
+        # A legacy staff alert of unknown project (every ops alert carries a back-office link; round 24).
+        db.add(Notification(user_id=ua, kind="legacy", title="R17 quarantined hidden", body="", link="/ops/jobs/legacy",
+                            scope_unresolved=True))
         notify(db, admin, "invite_response", "R17 admin Borealis", project_id=b)
         db.add(Notification(user_id=admin, kind="legacy", title="R17 admin quarantined", body="", scope_unresolved=True))
         notify(db, expert, "offer", "R17 expert own")

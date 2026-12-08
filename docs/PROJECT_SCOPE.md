@@ -263,25 +263,28 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   notification addressed to the caller, ignoring assignments, quarantine (0015/0016) and platform audiences (0017).
   No cleanup can make it enforce scope, so a rollback returns to the pre-PR access model. The control is who can sign
   in to ops while it runs:
-  1. Stop every PR #6 API and worker (no scoped writer or reader runs from here on).
-  2. While the ops roles still exist, run `python -m app.tools.prepare_rollback --staff-alerts` (counts) and then with
+  1. While the PR #6 API still serves traffic, prepare the admin who keeps ops running: confirm at least one admin
+     account can sign in and also holds the `ops` role (the old API sends every ops alert to users with the `ops`
+     role, so an admin without it would receive nothing), and in that admin's account settings unmute every alert
+     group (the old API also skips muted kinds, so a muted group would reach no one once the other ops users are
+     removed). Account settings are saved through the API, so this must happen before step 2.
+  2. Stop every PR #6 API and worker (no scoped writer or reader runs from here on).
+  3. While the ops roles still exist, run `python -m app.tools.prepare_rollback --staff-alerts` (counts) and then with
      `--apply`. It deletes the ops notifications the scoped inbox already hides from their recipient, and every staff
-     alert (back-office link, platform audience, quarantined) of the non-admin ops users about to be demoted: the old
-     API shows anyone their own notifications, so a demoted user could otherwise still read them. Their
-     expert-facing notifications are kept. It finds ops recipients by role, so it must run before step 3.
-  3. Confirm at least one admin account can sign in and also holds the `ops` role: the old API sends every ops
-     alert to users with the `ops` role, so an admin without it would receive nothing. In that admin's account
-     settings, unmute every alert group (the old API also skips muted kinds, so a muted group would reach no one
-     once the other ops users are removed). Save the list of every
-     non-admin user holding the `ops` role (including ops users with no assignment or permission), then put the
-     back-office in admin-only mode: remove the `ops` role from each of them. Their assignments and permissions stay
-     in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the upgraded API a user without a
-     staff role never reads staff alerts addressed to them earlier either.
-  4. Route traffic to the old API. Letting project-scoped ops users work on it is an explicit decision to accept that
+     alert (back-office link or platform audience) of the non-admin ops users about to be demoted: the old API shows
+     anyone their own notifications, so a demoted user could otherwise still read them. Their personal and
+     expert-facing notifications are kept, quarantined or not. It finds ops recipients by role, so it must run before
+     step 4.
+  4. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
+     permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their
+     assignments and permissions stay in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the
+     upgraded API a user without a staff role never reads staff alerts addressed to them earlier either.
+  5. Route traffic to the old API. Letting project-scoped ops users work on it is an explicit decision to accept that
      every ops user sees every project.
-  5. To return: deploy the PR #6 code again (the schema never left head), then restore the `ops` role to the users
-     saved in step 3. Expert alerts the old API wrote meanwhile carry the quarantine default (0016) but stay visible
-     to their expert; any ops alerts it wrote are quarantined (admins only) until an admin acts on them.
+  6. To return: deploy the PR #6 code again (the schema never left head), then restore the `ops` role to the users
+     saved in step 4. Personal alerts the old API wrote meanwhile carry the quarantine default (0016) but stay visible
+     to their recipient, also once an expert who is also an ops user gets the role back; any ops alerts it wrote
+     (back-office links) are quarantined (admins only) until an admin acts on them.
 - **Schema downgrades are not a supported rollback path.** The old API runs on the upgraded schema (every PR #6
   migration is additive), so an app rollback keeps the schema at head. Downgrading through 0013–0017 destroys state
   no export in this runbook restores: project assignments and delegated permissions with their history, the

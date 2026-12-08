@@ -3,9 +3,9 @@ recipient.
 
 A pre-PR 6 API reads every notification addressed to the caller; it knows nothing of project assignments
 (0013), quarantined legacy rows (0015/0016) or platform alert audiences (0017). Serving ops traffic through it again
-would show an ops user alerts they lost access to. This is step 2 of the rollback procedure in docs/PROJECT_SCOPE.md
-("Upgrades and rollbacks"): stop every PR 6 API and worker, run this while the ops roles still exist (it finds ops
-recipients by role), then make ops admin-only (the old API also broadcasts new project events to every ops user,
+would show an ops user alerts they lost access to. This is step 3 of the rollback procedure in docs/PROJECT_SCOPE.md
+("Upgrades and rollbacks"): prepare an unmuted admin with the ops role, stop every PR 6 API and worker, run this
+while the ops roles still exist (it finds ops recipients by role), then make ops admin-only (the old API also broadcasts new project events to every ops user,
 which no cleanup can prevent), then switch traffic:
 
     python -m app.tools.prepare_rollback                              # counts only
@@ -42,7 +42,7 @@ def hidden_clause():
     assigned = exists().where(OpsProjectAssignment.user_id == n.user_id, OpsProjectAssignment.project_id == n.project_id,
                               OpsProjectAssignment.revoked_at.is_(None))
     return and_(is_ops, not_(is_admin), or_(
-        n.scope_unresolved.is_(True),
+        and_(n.scope_unresolved.is_(True), n.link.like("/ops/%")),  # personal alerts are kept (notifications._visible)
         and_(n.required_permission.is_not(None), not_(holds)),
         and_(n.project_id.is_not(None), not_(assigned)),
         false()))
@@ -53,8 +53,7 @@ def staff_alerts_clause():
     n = Notification
     is_ops = exists().where(UserRole.user_id == n.user_id, UserRole.role == "ops")
     is_admin = exists().where(UserRole.user_id == n.user_id, UserRole.role == "admin")
-    return and_(is_ops, not_(is_admin), or_(n.link.like("/ops/%"), n.required_permission.is_not(None),
-                                            n.scope_unresolved.is_(True)))
+    return and_(is_ops, not_(is_admin), or_(n.link.like("/ops/%"), n.required_permission.is_not(None)))
 
 
 def _clause(staff_alerts: bool):

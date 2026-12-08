@@ -48,8 +48,13 @@ def _visible(request: Request, db: Session, user: User):
     from app.modules.access.scope import SCOPE_HEADER, load_scope
 
     scope = load_scope(db, user, request.headers.get(SCOPE_HEADER))
-    if not scope.is_admin:  # legacy rows of unknown project: never treated as platform-level
-        clause = clause & Notification.scope_unresolved.is_(False)
+    if not scope.is_admin:
+        # Staff alerts of unknown project (legacy or written by an older API): never treated as platform-level. Every
+        # staff alert, old or new, carries a back-office link; the flag alone doesn't make a row a staff alert, since an
+        # older writer stores personal alerts (e.g. an expert invitation to an ops user who is also an expert, written
+        # while their ops role was removed for a rollback) with the column's quarantine default.
+        clause = clause & (Notification.scope_unresolved.is_(False) | Notification.link.is_(None)
+                           | ~Notification.link.startswith("/ops/"))
         # A platform alert's audience is rechecked: a permission revoked since it was delivered hides it.
         clause = clause & (Notification.required_permission.is_(None)
                            | Notification.required_permission.in_(sorted(scope.permissions)))

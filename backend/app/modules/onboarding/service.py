@@ -117,7 +117,9 @@ def respond_offer(db: Session, expert: ExpertProfile, offer_id: uuid.UUID, accep
 
 
 def withdraw_offer(db: Session, offer_id: uuid.UUID, reason: str, actor: User) -> Offer:
-    offer = db.get(Offer, offer_id)
+    # The offer lock, re-read under it: the expert may have accepted while the caller waited (e.g. for the job lock),
+    # and the transition is checked against that state, not a copy loaded earlier in the request.
+    offer = get_locked(db, Offer, offer_id)
     if offer is None:
         raise not_found("Offer")
     OFFER.assert_can(offer.status, "withdrawn")
