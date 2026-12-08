@@ -109,6 +109,7 @@ suggested score next to the reviewer's own score input.
 | `DAILY_API_KEY` | API, agent | — | Daily REST key (64 hex characters). Not the Pipecat Cloud `pk_` key. |
 | `DEEPGRAM_API_KEY` | agent only | — | STT and TTS. |
 | `OPENROUTER_API_KEY` | agent | — | Existing OpenRouter config; routing restrictions and usage reporting apply. |
+| `LLM_PROVIDER` | agent | — | Must be `openrouter`; otherwise the agent reports itself unavailable. |
 | `LIVE_INTERVIEW_MODEL` | agent | Haiku 5.5 | Per-capability model setting (`live_interview`). No silent fallback. |
 | `LIVE_INTERVIEW_STT_MODEL` / `_STT_LANGUAGE` / `_TTS_VOICE` | agent | `nova-3-general` / `en` / `aura-2-helena-en` | |
 | `LIVE_INTERVIEW_MAX_CONCURRENT` | agent | 2 | Calls per agent; the API refuses new calls when no agent has a free slot. |

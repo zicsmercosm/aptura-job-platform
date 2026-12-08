@@ -216,8 +216,9 @@ off, its page explains that and offers the written timed format. To try it:
 
 - **Without providers:** set `LIVE_INTERVIEW_ENABLED=true` and `LIVE_INTERVIEW_TRANSPORT=fixture` for the API. The call
   is a scripted, labelled conversation with no Daily room, speech provider or key (this is what the Playwright specs use).
-- **With real providers:** put `LIVE_INTERVIEW_ENABLED=true`, `DAILY_API_KEY`, `DEEPGRAM_API_KEY` and
-  `OPENROUTER_API_KEY` in `.env`, then start the agent with the `live` Compose profile:
+- **With real providers:** put `LIVE_INTERVIEW_ENABLED=true`, `LLM_PROVIDER=openrouter`, `DAILY_API_KEY`,
+  `DEEPGRAM_API_KEY` and `OPENROUTER_API_KEY` in `.env` (the agent reports itself unavailable unless the LLM provider
+  is OpenRouter), then start the agent with the `live` Compose profile:
 
   ```bash
   docker compose --profile live up -d --build
@@ -254,15 +255,23 @@ two live-interview Playwright specs skip unless the API runs with `LIVE_INTERVIE
 `LIVE_INTERVIEW_TRANSPORT=fixture`. Use a fresh database for each full Playwright run: several specs change shared demo
 data.
 
-Live checks against the configured model (each rebuilds a throwaway database whose name must end in `_live_check`):
+Live checks against the configured model. Each one drops and rebuilds the schema of a throwaway database whose name
+must end in `_live_check`; it does not create that database, so create it once first (for example
+`docker compose exec db createdb -U app aptura_live_check`). Run them from `backend/`, which reads `backend/.env`, not
+the root `.env`, so export the provider settings (or put them in `backend/.env`):
 
 ```bash
-LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/aptura_live_check python -m evals.live_capabilities
-LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/aptura_live_check python -m evals.restricted_assistant
+cd backend
+export LLM_PROVIDER=openrouter OPENROUTER_API_KEY=sk-or-...   # without this the run uses fixture mode
+LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/aptura_live_check .venv/bin/python -m evals.live_capabilities
+LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/aptura_live_check .venv/bin/python -m evals.restricted_assistant
 ```
 
-`live_capabilities` calls every LLM capability once; `restricted_assistant` measures false refusals, missed refusals and
-leakage in independent-work mode. Results: [docs/evals](docs/evals/README.md).
+Check the printed `Provider:` line before relying on a result: in fixture mode the harness passes without calling a
+model. `live_capabilities` calls seven capabilities once each (CV parsing, assessment generation, grading, the
+assistant with a prompt-injection probe, interview evaluation, integrity follow-ups and the compliance assistant); it
+does not cover the live interviewer or the restricted assistant. `restricted_assistant` measures false refusals,
+missed refusals and leakage in independent-work mode. Results: [docs/evals](docs/evals/README.md).
 
 - **API tests** cover the full journey, RBAC, CSRF, attempt limits and auto-reject, duplicate applications, version-scoped carry-over,
   capacity, removal keeping history, duplicate-account signals, assignment-time eligibility (mandatory skills, unknown vs
@@ -297,7 +306,7 @@ leakage in independent-work mode. Results: [docs/evals](docs/evals/README.md).
   (`test_ranking.py`), live interviews (`test_live_interviews.py`, `test_live_interview_api.py`: rooms, deadlines,
   transcripts, technical endings) and the per-question interview analysis (`test_interview_analysis.py`).
 
-**Latest results.** Backend `pytest` on main after PR #7 (8 December 2026, cloud sandbox, fixture AI): 440 passed,
+**Latest results.** Backend `pytest` on main after PR #7 plus this README update (8 December 2026, cloud sandbox, fixture AI): 441 passed,
 1 skipped (the live-agent pipeline tests, which need `requirements-live.txt`). Playwright was last run in full for
 PR #6 (20 of 20 on a freshly seeded database, including the two live-interview specs with the fixture transport); PR #7
 reran `live-interview.spec.ts` (2 of 2). The PR #4 QA findings, their root causes and the retests are in
