@@ -76,9 +76,10 @@ def test_upgrade_labels_platform_alerts_but_not_experts_or_quarantined_rows():
                 (uid, "staffing_interest_declined", "Interest: Old", False),
                 (uid, "identity_review", "Quarantined: Old", True),
                 (eid, "application_review", "Your application: Old", False)]:
-                conn.execute(text("INSERT INTO notifications (id, user_id, kind, title, body, created_at, updated_at, "
-                                  "scope_unresolved) VALUES (:id, :u, :k, :t, '', now(), now(), :q)"),
-                             {"id": uuid.uuid4(), "u": u, "k": kind, "t": title, "q": quarantined})
+                link = "/expert/applications/1" if u == eid else "/ops/onboarding"
+                conn.execute(text("INSERT INTO notifications (id, user_id, kind, title, body, link, created_at, "
+                                  "updated_at, scope_unresolved) VALUES (:id, :u, :k, :t, '', :l, now(), now(), :q)"),
+                             {"id": uuid.uuid4(), "u": u, "k": kind, "t": title, "l": link, "q": quarantined})
     finally:
         command.upgrade(cfg, "head")
     ops = _labels(uid)

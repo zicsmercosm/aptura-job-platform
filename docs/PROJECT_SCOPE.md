@@ -261,13 +261,17 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   notification addressed to the caller, ignoring assignments, quarantine (0015/0016) and platform audiences (0017).
   No cleanup can make it enforce scope, so a rollback returns to the pre-PR access model. The control is who can sign
   in to ops while it runs:
-  1. Before the switch, put the ops back-office in admin-only mode for the rollback: remove the `ops` role from every
-     non-admin ops user (their assignments and permissions are kept in `ops_project_assignments`/`ops_permissions`
-     and apply again when the role is restored after a re-upgrade). Experts are unaffected.
-  2. Stop every PR #6 API and worker, then run `python -m app.tools.prepare_rollback` (counts) and `--apply`, which
-     deletes the ops notifications the scoped inbox already hides from their recipient.
-  3. Only then route traffic to the old API. Restore project-scoped ops users only after re-upgrading; if they must
-     work on the old API meanwhile, that is an explicit decision to accept that every ops user sees every project.
+  1. Stop every PR #6 API and worker (no scoped writer or reader runs from here on).
+  2. While the ops roles still exist, run `python -m app.tools.prepare_rollback` (counts) and `--apply`: it deletes the
+     ops notifications the scoped inbox already hides from their recipient (it identifies ops recipients by role, so
+     it must run before step 3).
+  3. Put the back-office in admin-only mode: remove the `ops` role from every non-admin ops user. Their assignments
+     and permissions are kept in `ops_project_assignments`/`ops_permissions`. Experts are unaffected.
+  4. Route traffic to the old API. Letting project-scoped ops users work on it is an explicit decision to accept that
+     every ops user sees every project.
+  5. To return: re-upgrade, then restore the `ops` roles. Migration 0017 relabels platform alerts by kind and
+     back-office link, not by the recipient's current roles, so alerts of users demoted in step 3 get their audience
+     back before access returns.
 - **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
   assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
   re-upgrade.

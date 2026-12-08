@@ -4,8 +4,9 @@ recipient.
 A pre-PR 6 API reads every notification addressed to the caller; it knows nothing of project assignments
 (0013), quarantined legacy rows (0015/0016) or platform alert audiences (0017). Serving ops traffic through it again
 would show an ops user alerts they lost access to. This is step 2 of the rollback procedure in docs/PROJECT_SCOPE.md
-("Upgrades and rollbacks"): first make ops admin-only (the old API also broadcasts new project events to every ops
-user, which no cleanup can prevent), stop every PR 6 API and worker, run this, then switch traffic:
+("Upgrades and rollbacks"): stop every PR 6 API and worker, run this while the ops roles still exist (it finds ops
+recipients by role), then make ops admin-only (the old API also broadcasts new project events to every ops user,
+which no cleanup can prevent), then switch traffic:
 
     python -m app.tools.prepare_rollback            # counts only
     python -m app.tools.prepare_rollback --apply    # deletes them

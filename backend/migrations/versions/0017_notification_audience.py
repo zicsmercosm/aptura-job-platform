@@ -5,10 +5,13 @@ requests). The permission is now stored with each such notification and rechecke
 holder who is still an ops user stops seeing alerts already delivered (they name projects or experts).
 
 The upgrade backfills every platform-level ops alert from its kind (round 15): each notify_ops kind is sent with one
-fixed permission (PLATFORM_AUDIENCE below; tests/test_pr6_round15.py keeps it in step with the code). Only rows that
-went to an ops or admin user and are not quarantined (0015/0016) are touched, so experts' own notifications that share
-a kind name (application_review) keep no audience. Because the audience is a function of the kind, a downgrade followed
-by a re-upgrade restores every label the downgrade dropped. Pre-0013 rows are quarantined admins-only by 0015 already.
+fixed permission (PLATFORM_AUDIENCE below; tests/test_pr6_round15.py keeps it in step with the code). Only ops alerts
+are touched: every notify_ops alert links into the back-office (`/ops/...`, checked by tests/test_pr6_round18.py), so
+experts' own notifications that share a kind name (application_review, linking to /expert/...) keep no audience.
+Quarantined rows (0015/0016) are left alone. The condition doesn't depend on the recipient's current roles (round 18),
+so a re-upgrade while ops roles are temporarily removed (the rollback procedure) still labels their alerts. Because
+the audience is a function of the kind, a downgrade followed by a re-upgrade restores every label the downgrade
+dropped. Pre-0013 rows are quarantined admins-only by 0015 already.
 
 Additive and reversible: the downgrade drops the column.
 
@@ -42,7 +45,7 @@ PREFIX_AUDIENCE: dict[str, str] = {"staffing_interest_": "talent.manage"}
 
 def _backfill() -> None:
     staff = ("n.project_id IS NULL AND n.required_permission IS NULL AND n.scope_unresolved = false "
-             "AND EXISTS (SELECT 1 FROM user_roles r WHERE r.user_id = n.user_id AND r.role IN ('ops', 'admin'))")
+             "AND n.link LIKE '/ops/%'")
     for kind, perm in PLATFORM_AUDIENCE.items():
         op.execute(sa.text(f"UPDATE notifications n SET required_permission = :p WHERE n.kind = :k AND {staff}")
                    .bindparams(p=perm, k=kind))
