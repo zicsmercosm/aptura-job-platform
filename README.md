@@ -369,8 +369,9 @@ now passes them to the containers. Before recreating the containers, check those
 configured provider (blank in fixture mode, a `vendor/model` id for OpenRouter, a Bedrock id for Bedrock), the same
 check as in the provider cutover below; a value the provider rejects now stops the API and worker from starting.
 Check the values Compose will actually use, not only `.env`, even when the provider stays the same: a shell export
-overrides `.env`. `env | grep -E '^[A-Z_]*_MODEL='` must print nothing, and
-`docker compose config api worker | grep _MODEL` shows the effective values. If a replacement fails to start, correct
+overrides `.env`. `env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|[A-Z_]*_MODEL)='` must print
+nothing, and `docker compose config api worker | grep -E 'PROVIDER|_MODEL'` shows the effective provider and model
+values together, from the same inputs the recreation will use. If a replacement fails to start, correct
 the inputs and recreate the services; restarting with the same environment does not help.
 
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
