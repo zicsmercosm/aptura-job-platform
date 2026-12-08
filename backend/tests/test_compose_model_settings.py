@@ -18,3 +18,32 @@ def test_every_model_setting_is_passed_to_compose_services():
     missing_backend = sorted(m for m in models if m not in backend_env and not m.startswith("LIVE_INTERVIEW_STT"))
     assert not missing_backend, f"api/worker never receive: {missing_backend}"
     assert not sorted(m for m in models if m not in agent_env), "live-agent misses a model setting"
+
+
+def test_provider_cutover_stops_every_service_holding_the_openrouter_key():
+    """The README's provider cutover must stop every Compose service that receives OPENROUTER_API_KEY, the live
+    agent included, or an old process keeps calling OpenRouter after the switch."""
+    compose = yaml.safe_load(COMPOSE.read_text())
+    holders = {name for name, svc in compose["services"].items()
+               if "OPENROUTER_API_KEY" in (svc.get("environment") or {})}
+    assert {"api", "worker", "live-agent"} <= holders
+    readme = (COMPOSE.parent / "README.md").read_text()
+    cutover = readme[readme.index("**Switching away from OpenRouter**"):]
+    stop = next(line for line in cutover.splitlines() if line.startswith("docker compose stop "))
+    ps = next(line for line in cutover.splitlines() if line.startswith("docker compose ps --all "))
+    for service in holders:
+        assert service in stop.split("#")[0].split(), f"cutover does not stop {service}"
+        assert service in ps.split("#")[0].split(), f"cutover does not check {service}"
+
+
+def test_readme_live_setup_names_what_the_agent_and_checks_need():
+    """The real-provider live interview setup must name the transport and LLM provider the agent's readiness check
+    requires, and the live-check URLs must follow the Compose database's configurable host port."""
+    readme = (COMPOSE.parent / "README.md").read_text()
+    real = readme[readme.index("- **With real providers:**"):readme.index("docker compose --profile live up -d --build")]
+    for setting in ("LIVE_INTERVIEW_ENABLED=true", "LIVE_INTERVIEW_TRANSPORT=daily", "LLM_PROVIDER=openrouter",
+                    "DAILY_API_KEY", "DEEPGRAM_API_KEY", "OPENROUTER_API_KEY"):
+        assert setting in real, f"real-provider setup misses {setting}"
+    assert "synthetic" in real, "real-provider setup must warn that LLM_PROVIDER switches the whole stack"
+    checks = [line for line in readme.splitlines() if line.startswith("LIVE_CHECK_DATABASE_URL=")]
+    assert checks and all("localhost:5432" not in line for line in checks), "live-check URLs hard-code port 5432"

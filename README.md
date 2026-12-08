@@ -216,9 +216,12 @@ off, its page explains that and offers the written timed format. To try it:
 
 - **Without providers:** set `LIVE_INTERVIEW_ENABLED=true` and `LIVE_INTERVIEW_TRANSPORT=fixture` for the API. The call
   is a scripted, labelled conversation with no Daily room, speech provider or key (this is what the Playwright specs use).
-- **With real providers:** put `LIVE_INTERVIEW_ENABLED=true`, `LLM_PROVIDER=openrouter`, `DAILY_API_KEY`,
-  `DEEPGRAM_API_KEY` and `OPENROUTER_API_KEY` in `.env` (the agent reports itself unavailable unless the LLM provider
-  is OpenRouter), then start the agent with the `live` Compose profile:
+- **With real providers:** put `LIVE_INTERVIEW_ENABLED=true`, `LIVE_INTERVIEW_TRANSPORT=daily` (the default; replace
+  a `fixture` value left from the step above), `LLM_PROVIDER=openrouter`, `DAILY_API_KEY`, `DEEPGRAM_API_KEY` and
+  `OPENROUTER_API_KEY` in `.env` (the agent reports itself unavailable unless the LLM provider is OpenRouter), then
+  start the agent with the `live` Compose profile. `LLM_PROVIDER` in the root `.env` applies to the whole stack: the
+  API and worker then send CV extraction, grading and every other LLM call to OpenRouter too, so do this only on an
+  isolated trial stack with synthetic data (see [Live AI](#live-ai)):
 
   ```bash
   docker compose --profile live up -d --build
@@ -263,8 +266,9 @@ the root `.env`, so export the provider settings (or put them in `backend/.env`)
 ```bash
 cd backend
 export LLM_PROVIDER=openrouter OPENROUTER_API_KEY=sk-or-...   # without this the run uses fixture mode
-LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/aptura_live_check .venv/bin/python -m evals.live_capabilities
-LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:5432/aptura_live_check .venv/bin/python -m evals.restricted_assistant
+PGPORT=5432   # the Compose database's host port: use POSTGRES_HOST_PORT from the root .env if you set it
+LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:$PGPORT/aptura_live_check .venv/bin/python -m evals.live_capabilities
+LIVE_CHECK_DATABASE_URL=postgresql+psycopg://app:app@localhost:$PGPORT/aptura_live_check .venv/bin/python -m evals.restricted_assistant
 ```
 
 Check the printed `Provider:` line before relying on a result: in fixture mode the harness passes without calling a
@@ -367,15 +371,16 @@ start, so editing `.env` (or removing `OPENROUTER_API_KEY`) does not change a ru
 workers first, check that none is left, then start under the new configuration:
 
 ```bash
-docker compose stop api worker          # no new work is accepted and no old worker consumes the queue
-docker compose ps --all api worker      # every api and worker container must show as exited before you continue
+docker compose stop api worker live-agent       # no new intake; no old worker reads the queue or claims live rooms
+docker compose ps --all api worker live-agent   # every one of them must show as exited (or absent) before you continue
 # edit .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY
 docker compose up -d --force-recreate api worker
 ```
 
 `--force-recreate` on its own is not enough: Compose recreates `api` first and only replaces `worker` once the new
 `api` is healthy, so the old worker would overlap with the new intake. If a cutover is interrupted, repeat it from the
-`stop` step. On a multi-replica deployment, scale old workers to zero and confirm none is running before the new API
+`stop` step. Live interviews run only through OpenRouter, so leave the `live` profile stopped after moving to
+Bedrock (set `LIVE_INTERVIEW_ENABLED=false`). On a multi-replica deployment, scale old workers to zero and confirm none is running before the new API
 takes traffic. Revoking the key in the OpenRouter dashboard is the definitive stop for any consumer you cannot verify.
 
 **Running the extraction eval live** (first check that OpenRouter can route the request as configured):
