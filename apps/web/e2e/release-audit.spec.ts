@@ -41,3 +41,13 @@ test("the public job page links staff to ops only for jobs they manage", async (
     await expect(staff.getByTestId("staff-job-note").getByRole("link", { name: "Manage this job" })).toBeVisible();
   }
 });
+
+test("the new-job AI draft takes its commitment from the hours entered on the form", async ({ browser }) => {
+  // CodeRabbit on the audit PR: the new-job page sent weekly_hours: null to the draft, so the commitment was always empty.
+  const page = await login(browser, "ops@aptura.dev");
+  await page.goto("/ops/jobs/new");
+  await page.getByLabel("Title").fill("Release audit reviewer");
+  await page.getByLabel("Hours").fill("10-20 h/week");
+  await page.getByRole("button", { name: "Draft with AI" }).click();
+  await expect(page.getByLabel("Commitment")).toHaveValue("10-20 h/week");
+});

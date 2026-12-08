@@ -230,5 +230,6 @@ against a throwaway `aptura_final_live_check` database:
   1/10 (the same indemnity-clause question as before) and 0/10, follow-up and interview-draft checks passed. **The
   `jd_draft` check failed**: in 3 of 5 drafts the model wrote the pay range and "No minimum work volume is guaranteed"
   into the free-text `commitment` field. Fixed in the release-audit PR: the commitment line is built from the job's
-  `weekly_hours` (prompt `jd-draft-v2`), with a regression test. The re-run on the fixed code is reported in the PR and
-  in [FINAL_HANDOVER.md](../FINAL_HANDOVER.md#test-results).
+  `weekly_hours` (prompt `jd-draft-v2`); its offline regression test passes. **The live re-run on the fixed code is
+  still pending**, so the fix is not yet validated against the live model; the result will be added here and in
+  [FINAL_HANDOVER.md](../FINAL_HANDOVER.md#test-results).

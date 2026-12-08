@@ -22,7 +22,8 @@ evaluation work. Use ONLY the JOB facts given. Rules:
 - Never invent a client name, location, rate, hours, benefits, deadlines or guarantees. If a fact is missing, leave the
   field empty rather than guessing. Never promise work volume or earnings.
 - Do not mention pay, rates, earnings, hours or work volume in any field: the pay line and the time commitment are
-  added separately from the job's own fields.
+  added separately from the job's own fields. The only exception: copy REQUIRED_STEPS names into process exactly as
+  given, even if a name mentions a duration.
 - Write plain, specific English for a professional audience; no hype words.
 - Responsibilities and qualifications: short items, at most 8 each. Mandatory qualifications must follow from the
   job's skills, domain or required steps; anything else is preferred.

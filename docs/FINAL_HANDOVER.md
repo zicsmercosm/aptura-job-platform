@@ -40,7 +40,7 @@ adapter and documented contract), **Not built**.
 | Async interviews and interview library | Versioned interviews, catalogue, written and recorded answers, AI score suggestions on text only, human decision | Done | `interviews` | `test_interviews.py`, `test_interview_library.py`, `connected.spec.ts` |
 | Live AI voice interviews | Setup check, Daily call with an AI interviewer (Deepgram STT/TTS, Haiku 5.5 via OpenRouter), captions, server timer, transcript, per-question evaluation, ops review; camera local only, never recorded or analysed | Experimental, off by default | `interviews`, `backend/live_agent`, `components/live-interview.tsx` | `test_live_interview_api.py`, `test_live_interviews.py`, `test_live_pipeline.py`, `test_interview_analysis.py`, `live-interview.spec.ts`, `live-mic.spec.ts` |
 | Notifications | In-app bell, scoped to projects and platform permissions, mutable per kind | Done (no email) | `notifications` | `test_project_scope.py`, `test_pr6_round15.py` |
-| AI usage log | Every model call logged with capability, model, prompt version, tokens, cost and latency; per-capability model settings | Done | `ai_usage` | `test_ai_providers.py`, `test_compose_model_settings.py` |
+| AI usage log | Model calls logged with capability, model, prompt version, tokens, cost and latency; per-capability model settings. Gaps: a CV extraction with invalid output can fail before it is logged, and live interviews log one aggregate per call without cost or latency | Done (not a complete billing record) | `ai_usage` | `test_ai_providers.py`, `test_compose_model_settings.py` |
 | Ashby, Deel, Pangram | Adapters and contracts | Boundary only | `integrations` | n/a |
 | Email (SES), retention and subject-access export, PM/reviewer workspaces, IaC | n/a | Not built | n/a | n/a |
 
@@ -55,12 +55,12 @@ The PR #6 implementation matrix (project scope, permissions, ranking, compliance
 | --- | --- | --- |
 | Backend suite (`pytest -q`) on `f009474` | Cloud container, Postgres 16 + pgvector | **445 passed, 1 skipped** (6 min 14 s). The skipped file is `test_live_pipeline.py`, which needs `requirements-live.txt` |
 | `tests/test_live_pipeline.py` with `requirements-live.txt` installed | Cloud container, separate venv | **11 passed** |
-| New audit regression tests (`tests/test_release_audit.py`) | Cloud container | **3 passed**; each fails without its fix |
+| New audit regression tests (`tests/test_release_audit.py`) | Cloud container | **4 passed**; each fails without its fix |
 | Backend suite again on this PR's code | Cloud container | **448 passed, 1 skipped** (5 min 55 s) |
 | Web TypeScript check (`npm run lint` = `next typegen && tsc --noEmit`) | Cloud container | **Pass** (no ESLint is configured, see limitations) |
 | Production web build (`next build`) | Cloud container | **Pass**, before and after the fixes |
 | Full Playwright suite on a freshly seeded database (fixture AI, `LIVE_INTERVIEW_TRANSPORT=fixture`) on `f009474` | Cloud container, Chromium | **52 passed, 0 skipped, 0 flaky** (1.5 min), including both live-interview specs |
-| New Playwright regression (`e2e/release-audit.spec.ts`) | Cloud container | **1 passed** |
+| New Playwright regressions (`e2e/release-audit.spec.ts`) | Cloud container | **2 passed**; each fails without its fix |
 | Full Playwright suite again on this PR's code, new fresh database | Cloud container, Chromium | **53 passed** (1.5 min) |
 | Migrations from an empty database to head (`0017`), full downgrade to base, upgrade to head again | Cloud container | **Pass**; only `alembic_version` remains after the downgrade |
 | Upgrade from the previous release (PR #5 merge `c54506f`, schema `0012`, seeded with that release's demo data) with `seed --scoped --migrate`, run twice | Cloud container | **Pass** (idempotent); then every parameterless GET route as 9 demo users (6 ops roles, 3 experts): **0 server errors** |
@@ -91,6 +91,7 @@ The PR #6 implementation matrix (project scope, permissions, ranking, compliance
 | --- | --- | --- | --- |
 | A project-scoped ops user opening a public job page saw *Manage this job* for jobs outside their projects (for example evergreen jobs without `talent.manage`); the link led to "Job not found" | Page sweep (Atlas-only ops, every variant) | The public job response carries `can_manage`, computed with the same rule as `GET /ops/jobs/{id}`; the page shows the link only then, otherwise says the job belongs to a project they don't manage | `test_public_job_says_whether_staff_can_open_it_in_ops`, `e2e/release-audit.spec.ts` |
 | The AI job-description draft wrote the pay range and "no minimum work volume is guaranteed" into the free-text commitment field (3 of 5 live drafts), against the rule that pay text comes only from the pay fields | Live restricted-assistant eval on the PC | The commitment line is built from `weekly_hours` only (empty when no hours are given), like the pay line; the prompt (now `jd-draft-v2`) forbids pay and hours wording | `test_jd_draft_commitment_comes_from_the_hours_field_not_the_model` |
+| The new-job page sent `weekly_hours: null` to the AI draft, so the drafted commitment was always empty there | CodeRabbit on this PR | The page sends the hours entered on the form; the draft prompt lets required step names that mention a duration through unchanged | `e2e/release-audit.spec.ts` (new-job draft), `test_jd_draft_prompt_keeps_required_step_names_that_mention_a_duration` |
 | The expert search GIN index existed in migration `0001` but not on the model, so an autogenerated migration would have dropped it | `alembic check` | Index declared on `ExpertProfile` | `test_models_match_the_migrated_schema` |
 
 ## Demonstration
@@ -118,7 +119,9 @@ A 15-minute path through both roles:
 4. **Expert Daniel:** weekly availability and the extra-hours offer; *Projects → Atlas* hub; *Help* assistant.
 5. **Expert Maya:** *Additional work opportunities* (Atlas hourly, Vela per task).
 6. **Ops scope:** sign in as `ops.atlas` (Atlas only) and `ops.multi` (switcher).
-7. **Interviews:** Tom's async interview; ops suggest scores and decide.
+7. **Interviews:** Tom answers and submits his async interview; then ops open it. In the default fixture mode there
+   are no AI-suggested scores, so ops score it by hand and decide; with a configured provider, *Evaluate* fills
+   suggestions for a person to accept or change.
 8. **Earnings:** Daniel's simulated earnings; four-eyes approval as `finance@aptura.dev`.
 
 The full scripts are in the README: [Demo script](../README.md#demo-script-two-browser-windows-one-normal-one-private),
@@ -133,7 +136,7 @@ live interviews need provider keys and an isolated stack: [README Live AI](../RE
 - **Next.js is presentation only:** no server actions, route handlers or database access; `/api/*` is a same-origin
   proxy. [ADR 0001](adr/0001-keep-nextjs-as-presentation-layer.md)
 - **AI providers are configurable per capability:** fixture by default and labelled, OpenRouter for the trial, Bedrock
-  for AWS; separate embedding spaces; every call logged. [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md)
+  for AWS; separate embedding spaces; calls logged in `ai_calls` (with the gaps listed in the feature table). [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md)
 - **Deterministic ranking:** fit over known features with coverage shown; mandatory requirements are guards, not points.
 - **Operational week and capacity ledger:** Saturday to Friday in Europe/London; totals, commitments, allocations,
   reservations and spare kept separate. [ADR 0003](adr/0003-operational-week-and-capacity-ledger.md)

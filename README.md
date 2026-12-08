@@ -118,7 +118,7 @@ entered them to approve.
    approve a record she entered; sign in as `finance@aptura.dev` to approve. Weeks with no task-platform data show as
    unavailable, not zero.
 6. **Interviews.** *Ops → Interviews*: Tom Becker has an async interview waiting. Sign in as `tom.becker@example.com`,
-   answer in writing or record audio, submit. Back in ops, *Suggest scores* (written answers only, four separate
+   answer in writing or record audio, submit. Back in ops, *Evaluate* (AI suggestions; written answers only, four separate
    dimensions; fixture mode gives none), then record the decision with a reason.
 
 7. **Assessment declarations and drafts.** Start any published assessment as an expert: answers save to the server as

@@ -66,3 +66,12 @@ def test_models_match_the_migrated_schema():
     with engine.connect() as conn:
         diff = compare_metadata(MigrationContext.configure(conn), Base.metadata)
     assert diff == []
+
+
+def test_jd_draft_prompt_keeps_required_step_names_that_mention_a_duration():
+    """CodeRabbit on the audit PR: the no-hours rule must not stop the model copying a step such as
+    "Interview: One-hour safety interview" into the process list."""
+    from app.modules.jobs.drafting import SYSTEM
+
+    rule = " ".join(SYSTEM.split("Do not mention pay")[1].split())
+    assert "REQUIRED_STEPS names" in rule and "exactly as given" in rule
