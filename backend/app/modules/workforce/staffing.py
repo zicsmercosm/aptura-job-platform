@@ -29,6 +29,9 @@ OPEN = ("open", "partially_filled")
 def create(db: Session, project: Project, week: date, mode: str, hours: float | None, skills: list[str], urgency: str,
            role: str | None, notes: str, actor: User, tasks: int | None = None) -> StaffingRequest:
     service.week_or_error(week)
+    # The project-row lock that project edits take, held to commit, and the range re-read under it: a range change
+    # either retargets this request (it commits first) or is already visible here, never neither.
+    project = get_locked(db, Project, project.id)
     if (hours is None) == (tasks is None):
         raise DomainError("hours_or_tasks", "Give the demand in hours or in tasks, not both", 422)
     if tasks is not None:
