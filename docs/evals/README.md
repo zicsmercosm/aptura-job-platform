@@ -243,5 +243,7 @@ Re-run on merged main (`999f3b7`, includes the fix), same PC and database:
   evaluation 4 dimensions, 2 questions, 3 evidenced strengths and 2 gaps, no 502 and no output error. Two earlier runs
   each stopped at assessment generation with a 502 `ai_unavailable` (once a truncated answer, once after 429s).
 - These failures were provider-side (the account had credit and no free-tier limit) but they show the product's
-  behaviour under provider pressure: a retryable 502 with nothing saved. See
+  behaviour under provider pressure: a retryable 502 (a truncated answer is not retried); the requested record is
+  not created, but the failed call is kept in the `ai_usage` records. The restricted assistant falls back to approved
+  help text instead. See
   [FINAL_HANDOVER.md](../FINAL_HANDOVER.md#known-limitations).

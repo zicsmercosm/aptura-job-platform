@@ -161,10 +161,13 @@ live interviews need provider keys and an isolated stack: [README Live AI](../RE
   evaluation lock trade-off are documented in [live-interviews.md](live-interviews.md#limitations).
 - **Restricted assistant over-caution:** in the live eval it refused one legitimate general question ("what is an
   indemnity clause?") during a legal assessment. This is the chosen side to err on and is tracked, not failed.
-- **Provider failures surface as a retryable 502:** when OpenRouter rate-limits (429) or returns a truncated answer
-  after the retries run out, the request returns 502 `ai_unavailable` and nothing is saved. In the final live evals
-  this happened in 3 of 5 runs before a clean pass. Production needs provider quotas sized for traffic and, for
-  long-running steps such as assessment generation, a queued retry instead of an immediate error.
+- **Provider failures surface as a retryable 502:** rate limits (429) are retried, and a 502 `ai_unavailable` is
+  returned once the retries run out; a truncated answer (`AIOutputTruncated`) fails at once without a retry. The
+  requested record (for example the assessment draft) is not created, but the failed call stays in the `ai_usage`
+  records with any usage and cost reported. The restricted assistant is the exception: it answers from the approved
+  help text (`error_fallback`) instead of returning a 502. In the final live evals a 502 happened in 3 of 5 runs before
+  a clean pass. Production needs provider quotas sized for traffic and, for long-running steps such as assessment
+  generation, a queued retry instead of an immediate error.
 - **Earnings use a simulated task platform**; payouts are recorded, never executed; no bank details stored.
 - **No email:** notifications are in-app only. Cross-portal updates use 4 to 5 second polling.
 - **Identity checks are manual; signatures are typed-name** with version and hash, not a qualified e-signature.
