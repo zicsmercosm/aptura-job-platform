@@ -93,6 +93,30 @@ test.describe("live call microphone (controlled transport)", () => {
     }
   });
 
+  test("an unrelated rejection during a switch still reaches the global handler (nothing suppresses it)", async () => {
+    // Swap out the runner's own handler for this test so the unrelated rejection can be observed, then restore it.
+    const runner = process.listeners("unhandledRejection");
+    process.removeAllListeners("unhandledRejection");
+    const seen: unknown[] = [];
+    process.on("unhandledRejection", (e) => { seen.push(e); });
+    try {
+      for (const outcome of ["fail", "ok"] as const) {
+        const { t, settle } = controlled();
+        const p = switchMic(t, "usb-mic", { isCurrent: () => true, onActive: () => {}, onFail: () => {} });
+        const unrelated = new Error(`unrelated-${outcome}`);
+        void Promise.reject(unrelated); // someone else's rejection while the switch is pending
+        if (outcome === "fail") settle().fail(new Error("NotReadableError")); else settle().ok({ mic: { deviceId: "usb-mic" } });
+        await p;
+        await new Promise((r) => setTimeout(r, 50));
+        expect(seen).toContain(unrelated);
+      }
+      expect(seen.map((e) => (e as Error).message)).not.toContain("NotReadableError"); // the switch's own failure is handled
+    } finally {
+      process.removeAllListeners("unhandledRejection");
+      for (const l of runner) process.on("unhandledRejection", l as (...a: unknown[]) => void);
+    }
+  });
+
   test("a chosen microphone that can't join falls back to the default once", async () => {
     const joins: (string | null)[] = [];
     let fallbacks = 0;
