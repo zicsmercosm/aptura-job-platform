@@ -69,7 +69,11 @@ Checks on the model output: a quote counts only if it is verbatim in the candida
 (interviewer lines never count); unsupported points and entries for unknown questions are dropped and counted; text
 about the person rather than the answer (accent, voice, fluency, filler words, emotion, nervousness, personality,
 appearance, eye contact, facial expression, body language, confidence as a trait) is removed and counted. The same
-four dimensions are scored as before, separately, with no composite. The candidate never receives any of it; a
+four dimensions are scored as before, separately, with no composite. Technical terms that contain those words (voice
+activity detection, passive voice, emotion recognition, accented characters, confidence intervals) are kept. The
+word list backs up the prompt; it can't catch every paraphrase, so the reviewer still reads the advice against the
+transcript. Over-long or extra advisory items are cut to size rather than failing the whole evaluation, and the
+per-question list covers every main and follow-up question. The candidate never receives any of it; a
 person decides.
 
 The ops page shows a transcript-quality card (how the call ended, joins, unclear segments, response time; never

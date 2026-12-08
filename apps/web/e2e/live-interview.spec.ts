@@ -109,7 +109,9 @@ test("live interview: consent, scripted conversation, review transcript", async 
   const v2 = { ...real.evaluation, source: "ai", model: "anthropic/claude-haiku-5.5", prompt_version: "interview-eval-v2",
     dimensions: real.evaluation.dimensions.map((d: { dimension: string }, i: number) => ({ ...d, score: i === 0 ? 4 : null, evidence: i === 0 ? [quote] : [], rationale: i === 0 ? "Accurate." : "" })),
     per_question: [{ question_id: q1, answered: true, key_points: ["Explains the variance drivers"], evidence: [quote], not_covered: ["Mix effect"] }],
-    strengths: [{ question_id: q1, point: "Ties the variance to a driver", evidence: [quote] }],
+    strengths: [{ question_id: q1, point: "Ties the variance to a driver", evidence: [quote] },
+      // The same words appear in every scripted answer: a question-linked quote must point at its own question.
+      { question_id: real.questions[1].id, point: "Structured second answer", evidence: ["describing the approach step by step"] }],
     knowledge_gaps: [{ question_id: q1, point: "Price and volume not separated", kind: "not_demonstrated", evidence: [] }],
     follow_up_questions: [{ question: "How would you split price from volume?", question_id: q1, probes: "Price/volume split" }],
     removed_non_job_text: 1 };
@@ -128,6 +130,18 @@ test("live interview: consent, scripted conversation, review transcript", async 
   // A quote shows where it was said in the transcript.
   await points.getByRole("button", { name: `“${quote}”` }).first().click();
   await expect(t.locator("li.ring-2")).toContainText(quote);
+  await points.getByRole("button", { name: "“describing the approach step by step”" }).click();
+  await expect(t.locator("li.ring-2")).toContainText("question 2");
+  // Written interviews have no transcript: a dimension quote shows the question whose answer contains it.
+  await ops.unroute(`**/api/v1/ops/interviews/${id}`);
+  const q2 = real.questions[1].id as string;
+  const written = { ...real, live: null, status: "evaluated",
+    answers: Object.fromEntries(Object.entries(real.answers as Record<string, { text: string }>).map(([k, v]) => [k, { text: v.text }])),
+    evaluation: { ...v2, dimensions: v2.dimensions.map((d: object, i: number) => (i === 0 ? { ...d, evidence: ["answer to question 2"] } : d)) } };
+  await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: written }));
+  await ops.reload();
+  await ops.getByTestId("dimension-card").first().getByRole("button", { name: "“answer to question 2”" }).click();
+  await expect(ops.locator(`#q-${q2}`)).toHaveClass(/ring-2/);
   // Evaluations from before this change (follow-ups as plain text, no per-question analysis) still render.
   await ops.unroute(`**/api/v1/ops/interviews/${id}`);
   await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated",
@@ -142,6 +156,12 @@ test("live interview: ending early shows the outcome and the transcript in the o
   test.setTimeout(120_000);
   // Microphone allowed, camera not: the camera is optional, so refusing it must never block the interview.
   const ctx = await browser.newContext({ permissions: ["microphone"] });
+  // A second microphone whose permission request never completes, to check that choosing it un-checks the microphone.
+  await ctx.addInitScript(() => {
+    const md = navigator.mediaDevices, enumerate = md.enumerateDevices.bind(md), gum = md.getUserMedia.bind(md);
+    md.enumerateDevices = async () => [...(await enumerate()), { deviceId: "pending-mic", kind: "audioinput", label: "Pending microphone", groupId: "stub", toJSON: () => ({}) } as MediaDeviceInfo];
+    md.getUserMedia = (c?: MediaStreamConstraints) => (JSON.stringify(c ?? {}).includes("pending-mic") ? new Promise<MediaStream>(() => undefined) : gum(c));
+  });
   const expert = await ctx.newPage();
   await login(expert, "maya.chen@example.com", /\/expert/);
   const avail = await (await expert.request.get("/api/v1/interviews/live/availability")).json();
@@ -149,6 +169,12 @@ test("live interview: ending early shows the outcome and the transcript in the o
   await expert.goto("/expert/interviews");
   await expert.getByTestId("catalogue-item").filter({ hasText: NAME }).getByRole("button", { name: /Start interview|Continue/ }).click();
   const setup = expert.getByTestId("live-setup");
+  await expect(setup.getByText("Microphone allowed")).toBeVisible();
+  const micPicker = setup.getByRole("combobox", { name: "Microphone" });
+  await micPicker.selectOption("pending-mic");
+  await expect(setup.getByText("Checking microphone…")).toBeVisible();
+  await expect(setup.getByText("Microphone allowed")).toHaveCount(0);
+  await micPicker.selectOption("");
   await expect(setup.getByText("Microphone allowed")).toBeVisible();
   await setup.getByRole("button", { name: "Turn camera on (optional)" }).click();
   await expect(setup.getByText(/couldn't use a camera/)).toBeVisible();

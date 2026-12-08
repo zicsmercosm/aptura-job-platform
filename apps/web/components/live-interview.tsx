@@ -159,6 +159,7 @@ function DeviceCheck({ onChange }: { onChange: (c: DeviceChoice) => void }) {
   // Microphone: level meter only, never recorded.
   useEffect(() => {
     if (!supported) { setMicOk(false); return; }
+    setMicOk(null); // a newly chosen microphone is unchecked until it opens, even if the sound check was skipped
     let stream: MediaStream | null = null, ctx: AudioContext | null = null, raf = 0, gone = false;
     (async () => {
       try {
@@ -228,7 +229,7 @@ function DeviceCheck({ onChange }: { onChange: (c: DeviceChoice) => void }) {
         </div>
         <div className="space-y-4 text-sm">
           <ul className="space-y-2" aria-label="Setup checks">
-            <CheckRow ok={micOk} label={micOk === false ? "Microphone not available" : "Microphone allowed"}
+            <CheckRow ok={micOk} label={micOk === false ? "Microphone not available" : micOk ? "Microphone allowed" : "Checking microphone…"}
               detail={micOk === false ? "Allow microphone access in your browser's address bar, then reload. Or use the written format." : undefined} />
             <CheckRow ok={micOk ? heard || null : null} label={heard ? "We can hear you" : "Say something to test your microphone"} />
             <CheckRow ok={toneplayed || null} label="Speakers or headphones" detail="Optional: play a short sound to check you can hear the interviewer." />
@@ -240,7 +241,7 @@ function DeviceCheck({ onChange }: { onChange: (c: DeviceChoice) => void }) {
             </div>
           </div>}
           <div className="flex flex-wrap items-center gap-2">
-            {mics.length > 1 && <Select aria-label="Microphone" className="max-w-xs" value={micId ?? ""} onChange={(e) => { setMicId(e.target.value || null); setHeard(false); }}>
+            {mics.length > 1 && <Select aria-label="Microphone" className="max-w-xs" value={micId ?? ""} onChange={(e) => { setMicOk(null); setMicId(e.target.value || null); setHeard(false); }}>
               <option value="">Default microphone</option>{mics.map((d, i) => <option key={d.deviceId} value={d.deviceId}>{d.label || `Microphone ${i + 1}`}</option>)}</Select>}
             <Button size="sm" variant="ghost" onClick={() => { playTestTone(); setTonePlayed(true); }}><Volume2 className="size-4" aria-hidden />Play test sound</Button>
             {micOk && !heard && !skipSound && <Button size="sm" variant="ghost" onClick={() => setSkipSound(true)}>Skip the sound check</Button>}
@@ -254,10 +255,14 @@ function DeviceCheck({ onChange }: { onChange: (c: DeviceChoice) => void }) {
 
 type Line = { key: string; who: string; text: string; uncertain?: boolean; live?: boolean };
 function Captions({ lines, className }: { lines: Line[]; className?: string }) {
-  const end = useRef<HTMLDivElement>(null);
-  useEffect(() => { end.current?.scrollIntoView({ block: "nearest" }); }, [lines.length]);
+  const box = useRef<HTMLDivElement>(null);
+  const follow = useRef(true); // false while the reader has scrolled up to re-read; back at the bottom, it follows again
+  const last = lines.at(-1);
+  // Follow new lines and a live line that grows in place (same key, longer text).
+  useEffect(() => { if (follow.current && box.current) box.current.scrollTop = box.current.scrollHeight; }, [lines.length, last?.key, last?.text]);
   return (
-    <div className={cn("max-h-72 space-y-2 overflow-y-auto rounded-lg bg-surface-2 p-3 text-sm", className)} aria-label="Live captions" role="log" aria-live="polite" data-testid="live-captions">
+    <div ref={box} onScroll={(e) => { const el = e.currentTarget; follow.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}
+      className={cn("max-h-72 space-y-2 overflow-y-auto rounded-lg bg-surface-2 p-3 text-sm", className)} aria-label="Live captions" role="log" aria-live="polite" data-testid="live-captions">
       {lines.length === 0 && <p className="text-muted">Captions appear here.</p>}
       <AnimatePresence initial={false}>
         {lines.map((l) => (
@@ -269,7 +274,6 @@ function Captions({ lines, className }: { lines: Line[]; className?: string }) {
           </motion.p>
         ))}
       </AnimatePresence>
-      <div ref={end} />
     </div>
   );
 }
@@ -372,7 +376,9 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     client.current = c;
     setConn("connecting");
     await c.connect({ url: j.room_url, token: j.token });
-    if (devices.micId && current()) { try { c.updateMic(devices.micId); } catch { /* the default microphone stays in use */ } }
+    if (devices.micId && current()) {
+      try { c.updateMic(devices.micId); } catch { toast.warning("Couldn't switch to the microphone you chose, so your default microphone is in use. Check the level on your tile."); }
+    }
     if (!current()) await c.disconnect().catch(() => undefined); // torn down while connecting
   }, [id, qc, teardown, devices.micId]);
   useEffect(() => () => { if (thinkingTimer.current) clearTimeout(thinkingTimer.current); }, []);

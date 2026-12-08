@@ -93,6 +93,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
   const [reason, setReason] = useState("");
   const [scores, setScores] = useState<Record<string, string>>({});
   const [highlight, setHighlight] = useState<number | null>(null);
+  const [highlightQ, setHighlightQ] = useState<string | null>(null);
   const set = (v: S) => qc.setQueryData(["ops-interview", id], v);
   const evaluate = useMutation({ mutationFn: () => post<S>(`/ops/interviews/${id}/evaluate`), onSuccess: set, onError: (e) => toast.error((e as Error).message) });
   const decide = useMutation({
@@ -116,11 +117,21 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
   const perQ = new Map((ev?.per_question ?? []).map((x) => [x.question_id, x]));
   const aiScore = new Map((ev?.dimensions ?? []).map((d) => [d.dimension, d.score]));
   // Show where a quote was said: the transcript line in a live interview, otherwise the question's answer.
+  // A quote tied to a question is only looked for in that question's part of the conversation, so repeated wording
+  // never points at another answer.
   const jump = (quote: string, qid?: string) => {
-    const seg = s.live?.transcript.find((x) => x.speaker === "candidate" && x.text.includes(quote));
-    const target = seg ? document.getElementById(`seg-${seg.seq}`) : qid ? document.getElementById(`q-${qid}`) : null;
-    if (seg) { setHighlight(seg.seq); setTimeout(() => setHighlight((h) => (h === seg.seq ? null : h)), 2500); }
-    target?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const seg = s.live?.transcript.find((x) => x.speaker === "candidate" && (!qid || x.question_id === qid) && x.text.includes(quote));
+    if (seg) {
+      setHighlight(seg.seq);
+      setTimeout(() => setHighlight((h) => (h === seg.seq ? null : h)), 2500);
+      document.getElementById(`seg-${seg.seq}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+      return;
+    }
+    const q = qid ?? s.questions.find((x) => (s.answers[x.id]?.text ?? "").includes(quote))?.id;
+    if (!q) return;
+    setHighlightQ(q);
+    setTimeout(() => setHighlightQ((h) => (h === q ? null : h)), 2500);
+    document.getElementById(`q-${q}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
   };
   return (
     <>
@@ -134,7 +145,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
           {s.questions.map((qq, i) => {
             const a = s.answers[qq.id] ?? {};
             return (
-              <Card key={qq.id} id={`q-${qq.id}`} className="space-y-2" data-testid="question-card">
+              <Card key={qq.id} id={`q-${qq.id}`} className={cn("space-y-2", highlightQ === qq.id && "ring-2 ring-info")} data-testid="question-card">
                 <p className="font-medium"><span className="tnum text-muted">Q{i + 1}.</span> {qq.prompt}</p>
                 <p className="flex flex-wrap gap-1.5">{qq.competency && <Badge>{qq.competency}</Badge>}{qq.source === "adaptive" && <Badge tone="info">AI follow-up</Badge>}{qq.required === false && <Badge>Optional</Badge>}</p>
                 {(qq.reviewer_guidance || qq.guidance) && <p className="text-xs text-muted">Reviewer guidance: {qq.reviewer_guidance || qq.guidance}</p>}

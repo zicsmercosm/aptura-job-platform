@@ -142,3 +142,32 @@ def test_prompt_keeps_the_no_person_scoring_rules():
     for term in ("accent", "eye contact", "facial expression", "personality", "emotion", "nervousness"):
         assert term in service.SYSTEM
     assert "not the same as not knowing it" in service.SYSTEM
+
+
+def test_round1_over_long_advice_is_cut_not_rejected_and_covers_follow_up_questions():
+    # 20 main questions plus 5 adaptive follow-ups must all fit; extra items and over-long text are cut, so one
+    # verbose strength can't throw away the dimension scores (the request schema carries no length bounds).
+    from app.integrations.ai.structured import strict_schema
+
+    raw = {"dimensions": [{"dimension": "relevance", "score": 4, "evidence": [], "rationale": ""}], "summary": "",
+           "per_question": [{"question_id": f"q{i}", "answered": True, "key_points": ["k"] * 9, "evidence": [],
+                             "not_covered": []} for i in range(25)],
+           "strengths": [{"question_id": "q1", "point": "p" * 900, "evidence": ["e"] * 5}] * 8,
+           "knowledge_gaps": [], "follow_up_questions": [{"question": "f", "question_id": None, "probes": ""}] * 6}
+    out = InterviewEvaluation.model_validate(raw)
+    assert len(out.per_question) == 25 and len(out.per_question[0].key_points) == 4
+    assert len(out.strengths) == 5 and len(out.strengths[0].point) == 300 and len(out.strengths[0].evidence) == 2
+    assert len(out.follow_up_questions) == 3
+    assert "maxItems" not in json.dumps(strict_schema(InterviewEvaluation))
+
+
+def test_round1_technical_terms_are_not_mistaken_for_remarks_about_the_person():
+    keep = ["Correctly explains voice activity detection before the turn ends.", "Uses passive voice in the spec review.",
+            "Knows emotion recognition models need consent.", "Mentions accented characters in the tokenizer.",
+            "Designs a fluent API for the forecast builder.", "Correct use of confidence intervals."]
+    drop = ["Has a strong accent.", "Her voice was shaky.", "Seemed nervous at first.", "Answered confidently.",
+            "Pleasant personality.", "Kept good eye contact.", "Spoke fluently."]
+    for t in keep:
+        assert service._clean(t) == (t, False), t
+    for t in drop:
+        assert service._clean(t) == (REMOVED, True), t

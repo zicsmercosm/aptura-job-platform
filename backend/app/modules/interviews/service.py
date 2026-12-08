@@ -22,6 +22,7 @@ from app.core import clock
 from app.core.db import get_locked
 from app.core.errors import DomainError, conflict, not_found
 from app.integrations.storage import get_storage
+from app.integrations.ai.structured import Clip
 from app.modules.ai_usage import service as ai_usage
 from app.modules.assessments.files import safe_filename
 from app.modules.audit import service as audit
@@ -78,57 +79,74 @@ class DimensionScore(BaseModel):
     rationale: str = Field("", max_length=600)
 
 
+# The advisory fields below are cut to size rather than rejected: the request schema can't carry length bounds
+# (integrations/ai/structured.py), and one over-long strength must not throw away the whole evaluation. A quote cut
+# short simply fails the verbatim check and is dropped.
 class QuestionAnalysis(BaseModel):
     model_config = {"extra": "forbid"}
-    question_id: str = Field(max_length=80)
+    question_id: Clip(str, 80)
     answered: bool
-    key_points: list[str] = Field(default_factory=list, max_length=4)
-    evidence: list[str] = Field(default_factory=list, max_length=3)
-    not_covered: list[str] = Field(default_factory=list, max_length=3)
+    key_points: Clip(list[Clip(str, 300)], 4) = Field(default_factory=list)
+    evidence: Clip(list[Clip(str, 400)], 3) = Field(default_factory=list)
+    not_covered: Clip(list[Clip(str, 300)], 3) = Field(default_factory=list)
 
 
 class Strength(BaseModel):
     model_config = {"extra": "forbid"}
-    question_id: str = Field(max_length=80)
-    point: str = Field(max_length=300)
-    evidence: list[str] = Field(default_factory=list, max_length=2)
+    question_id: Clip(str, 80)
+    point: Clip(str, 300)
+    evidence: Clip(list[Clip(str, 400)], 2) = Field(default_factory=list)
 
 
 class KnowledgeGap(BaseModel):
     model_config = {"extra": "forbid"}
-    question_id: str = Field(max_length=80)
-    point: str = Field(max_length=300)
+    question_id: Clip(str, 80)
+    point: Clip(str, 300)
     kind: Literal["not_demonstrated", "incorrect"] = "not_demonstrated"
-    evidence: list[str] = Field(default_factory=list, max_length=2)
+    evidence: Clip(list[Clip(str, 400)], 2) = Field(default_factory=list)
 
 
 class FollowUp(BaseModel):
     model_config = {"extra": "forbid"}
-    question: str = Field(max_length=300)
-    question_id: str | None = Field(None, max_length=80)
-    probes: str = Field("", max_length=300)
+    question: Clip(str, 300)
+    question_id: Clip(str, 80) | None = None
+    probes: Clip(str, 300) = ""
+
+
+# A session has at most 20 main questions plus adaptive follow-ups (library.py); the list is cut, never rejected, and
+# only entries for questions that were sent are kept.
+MAX_ANALYSED_QUESTIONS = 30
 
 
 class InterviewEvaluation(BaseModel):
     model_config = {"extra": "forbid"}
     dimensions: list[DimensionScore] = Field(min_length=1, max_length=4)
     summary: str = Field("", max_length=1200)
-    per_question: list[QuestionAnalysis] = Field(default_factory=list, max_length=20)
-    strengths: list[Strength] = Field(default_factory=list, max_length=5)
-    knowledge_gaps: list[KnowledgeGap] = Field(default_factory=list, max_length=5)
-    follow_up_questions: list[FollowUp] = Field(default_factory=list, max_length=3)
+    per_question: Clip(list[QuestionAnalysis], MAX_ANALYSED_QUESTIONS) = Field(default_factory=list)
+    strengths: Clip(list[Strength], 5) = Field(default_factory=list)
+    knowledge_gaps: Clip(list[KnowledgeGap], 5) = Field(default_factory=list)
+    follow_up_questions: Clip(list[FollowUp], 3) = Field(default_factory=list)
 
 
 # Free text that refers to these is dropped from the advisory output: the evaluation judges answer content only, never
 # the person (see LIVE_NOTE and SYSTEM). A word list can't catch everything; it backs up the prompt, it doesn't replace it.
 _NON_JOB = re.compile(r"\b(emotion\w*|nervous\w*|anxi(?:ous|ety)|accents?|eye[- ]contact|facial|personality|"
-                      r"body language|tone of voice|voice|filler(?: words?)?|stutter\w*|fluen(?:t|cy)|appearance|"
+                      r"body language|tone of voice|voice|filler(?: words?)?|stutter\w*|fluen(?:t|tly|cy)|appearance|"
                       r"self-confiden\w*|confident(?:ly)?)\b", re.I)
+# Technical terms that contain those words and are about the subject matter, not the person.
+_TECHNICAL = re.compile(r"\b(voice (?:activity|assistant|recognition|interface|channel|traffic|over ip|of the customer)\w*|"
+                        r"(?:active|passive|brand) voice|voip|accent (?:colou?r|mark)s?|accented characters?|"
+                        r"emotion (?:recognition|detection|classification|analysis)|facial recognition|"
+                        r"fluent (?:api|interface|builder)s?|confidently (?:reject|accept)\w*)\b", re.I)
 REMOVED = "[removed: referred to something other than the answer content]"
 
 
+def _about_person(text: str) -> bool:
+    return bool(text) and bool(_NON_JOB.search(_TECHNICAL.sub(" ", text)))
+
+
 def _clean(text: str) -> tuple[str, bool]:
-    return (REMOVED, True) if text and _NON_JOB.search(text) else (text, False)
+    return (REMOVED, True) if _about_person(text) else (text, False)
 
 
 def _verified(quotes: list[str], corpus: str) -> list[str]:
@@ -149,7 +167,7 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
         return ok
 
     def texts(items: list[str]) -> list[str]:
-        kept = [t for t in items if t.strip() and not _NON_JOB.search(t)]
+        kept = [t for t in items if t.strip() and not _about_person(t)]
         dropped["non_job_text"] += len([t for t in items if t.strip()]) - len(kept)
         return kept
 
@@ -164,13 +182,13 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
     strengths = []
     for x in out.strengths:
         ev = quotes(x.question_id, x.evidence) if x.question_id in corpus else []
-        if not ev or _NON_JOB.search(x.point):
+        if not ev or _about_person(x.point):
             dropped["unsupported_items" if not ev else "non_job_text"] += 1
             continue
         strengths.append({"question_id": x.question_id, "point": x.point, "evidence": ev})
     gaps = []
     for x in out.knowledge_gaps:
-        if x.question_id not in corpus or _NON_JOB.search(x.point):
+        if x.question_id not in corpus or _about_person(x.point):
             dropped["unsupported_items" if x.question_id not in corpus else "non_job_text"] += 1
             continue
         ev = quotes(x.question_id, x.evidence)
@@ -180,7 +198,7 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
         gaps.append({"question_id": x.question_id, "point": x.point, "kind": x.kind, "evidence": ev})
     follow = []
     for f in out.follow_up_questions:
-        if _NON_JOB.search(f"{f.question} {f.probes}"):
+        if _about_person(f"{f.question} {f.probes}"):
             dropped["non_job_text"] += 1
             continue
         follow.append({"question": f.question, "question_id": f.question_id if f.question_id in corpus else None, "probes": f.probes})
