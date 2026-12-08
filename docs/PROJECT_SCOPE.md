@@ -256,6 +256,12 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   writes project notifications without a project id. The flag's database default is now `true`, so those rows are
   admins-only (never platform-level for every ops user); current code always sets it explicitly. Stop old producers
   as well as old readers, then admins can clear or act on anything quarantined meanwhile.
+- **Rolling back to a pre-PR #6 API.** The old API reads every notification addressed to the caller, so it can't
+  enforce project assignments, quarantine (0015/0016) or platform alert audiences (0017). Right before routing ops
+  traffic to it, run `python -m app.tools.prepare_rollback` (counts) and then `--apply`: it deletes exactly the ops
+  notifications the scoped inbox already hides from their own recipient (admins' and experts' rows, and anything an
+  ops user can still read, are kept). Run it again after the switch to catch rows written meanwhile. Deleted alerts
+  don't return if access is re-granted later; the records they pointed to are untouched.
 - **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
   assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
   re-upgrade.

@@ -22,9 +22,11 @@ function UserCard({ u, projects, labels }: { u: OpsUser; projects: { id: string;
   const refresh = () => qc.invalidateQueries({ queryKey: ["ops-team"] });
   const onError = (e: unknown) => toast.error((e as Error).message);
   const assign = useMutation({ mutationFn: () => post(`/admin/ops-users/${u.id}/assignments`, { project_id: project }),
-    onSuccess: () => { setProject(""); refresh(); toast.success("Access granted"); }, onError });
+    onSuccess: () => { setProject(""); refresh(); toast.success("Access granted"); }, onError: (e: unknown) => { refresh(); onError(e); } });
   const revoke = useMutation({ mutationFn: ({ id, reason }: { id: string; reason: string }) => post(`/admin/ops-assignments/${id}/revoke`, { reason }),
-    onSuccess: () => { setRevoking(null); refresh(); toast.success("Access revoked"); }, onError });
+    // A refusal (already revoked by another admin) or a lost response reloads the page, so it shows current access.
+    onSuccess: () => { setRevoking(null); refresh(); toast.success("Access revoked"); },
+    onError: (e: unknown) => { setRevoking(null); refresh(); onError(e); } });
   const grant = useMutation({ mutationFn: (permission: string) => post(`/admin/ops-users/${u.id}/permissions`, { permission }),
     onSuccess: refresh, onError: (e: unknown) => { refresh(); onError(e); } });
   // Revokes the grant this page shows; if it was revoked and re-granted meanwhile the server refuses (grant_changed)
