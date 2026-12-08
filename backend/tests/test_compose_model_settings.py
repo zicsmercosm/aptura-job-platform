@@ -96,3 +96,5 @@ def test_readme_upgrade_note_names_every_newly_forwarded_model_setting():
     assert "docker compose config api worker" in note and "env | grep" in note
     # ...checked together with the effective provider (CodeRabbit round 4).
     assert "LLM_PROVIDER" in note and "grep -E 'PROVIDER|_MODEL'" in note
+    # Startup validation is not a routing check: a model call is needed before traffic (CodeRabbit round 5).
+    assert "live capability check" in note

@@ -372,7 +372,10 @@ Check the values Compose will actually use, not only `.env`, even when the provi
 overrides `.env`. `env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|[A-Z_]*_MODEL)='` must print
 nothing, and `docker compose config api worker | grep -E 'PROVIDER|_MODEL'` shows the effective provider and model
 values together, from the same inputs the recreation will use. If a replacement fails to start, correct
-the inputs and recreate the services; restarting with the same environment does not help.
+the inputs and recreate the services; restarting with the same environment does not help. Startup only checks that
+an id fits the provider, not that the provider can serve it, and the health check makes no model call: before
+serving traffic, run the live capability check below (or use each changed capability once) after setting one of
+these five for the first time.
 
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
 the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.
