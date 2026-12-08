@@ -11,6 +11,10 @@ default ([docs/live-interviews.md](docs/live-interviews.md)). Built for the work
 [docs/architecture.md](docs/architecture.md) and the as-built summary is in
 [docs/ARCHITECTURE_NOTE.md](docs/ARCHITECTURE_NOTE.md). Decisions are recorded in [docs/adr](docs/adr).
 
+**Handover:** [docs/FINAL_HANDOVER.md](docs/FINAL_HANDOVER.md) has the feature matrix, the release-audit test results
+(what was run and what was not), demo instructions, known limitations and what production would still need. This is a
+trial build tested with synthetic data; it is not production-ready.
+
 ## Quick start (Docker, no AWS account needed)
 
 ```bash
@@ -248,7 +252,9 @@ resetting that database. For a new expert, register any `@example.com` address a
 
 ```bash
 (cd backend && .venv/bin/python -m pytest -q)     # API journey + rules against real Postgres (uses expert_sourcing_test DB)
-(cd apps/web && npm run lint)                     # typegen + tsc
+(cd backend && .venv/bin/alembic check)           # models match the migrations (against a migrated database)
+(cd apps/web && npm run lint)                     # typegen + tsc (no ESLint rules are configured)
+(cd apps/web && npm run build)                    # production build
 (cd apps/web && npx playwright install chromium && npx playwright test)   # browser journeys; needs a freshly seeded running stack
 (cd backend && .venv/bin/python -m evals.cv_extraction)   # CV extraction eval (see below); add --holdout for unseen CVs
 ```
@@ -300,7 +306,10 @@ missed refusals and leakage in independent-work mode. Results: [docs/evals](docs
   project-scoped ops, switching, Team access and the expert opportunity card (`project-scope.spec.ts`), per-task
   projects (`task-based.spec.ts`), the live interview call layout, captions and ops review with the fixture transport
   (`live-interview.spec.ts`, `live-mic.spec.ts`), and regressions from review rounds (`regressions.spec.ts`,
-  `review-round*.spec.ts`).
+  `review-round*.spec.ts`) and from the final release audit (`release-audit.spec.ts`).
+- **Last full run** (release audit, 8 December 2026, fresh seed): backend 445 passed and 1 skipped (the live pipeline
+  file, which passes with `requirements-live.txt` installed), Playwright 52 of 52. Details and what was not run:
+  [docs/FINAL_HANDOVER.md](docs/FINAL_HANDOVER.md#test-results).
 - **Final-product API tests** cover the operational week and DST, carry-forward of commitments only, reductions to review,
   double-allocation under concurrent offers, scheduler idempotency, visibility and invite-only access, links that never
   grant access, attribution, Project Hub audiences, assistant restricted mode and prompt-injection handling, four-eyes
