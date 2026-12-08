@@ -6,6 +6,9 @@ import { expect, test, type Page } from "@playwright/test";
 // ops reviewer's transcript. A real audio call is checked by hand on a machine with provider keys (docs/live-interviews.md).
 
 const NAME = "FP&A live conversation (experimental)";
+// Chromium's fake microphone and camera (a tone and a test pattern), so the device check has real devices to find.
+// The full Chromium build (not the headless shell, which has no media devices).
+test.use({ channel: "chromium", launchOptions: { args: ["--use-fake-device-for-media-stream"] } });
 
 async function login(page: Page, user: string, landing: RegExp) {
   await page.goto("/login");
@@ -33,6 +36,16 @@ test("live interview: consent, scripted conversation, review transcript", async 
   const setup = expert.getByTestId("live-setup");
   await expect(setup.getByText(/This is an AI interview/)).toBeVisible();
   await expect(setup.getByRole("button", { name: "Use the written format instead" })).toBeVisible();
+  // Device check: the camera is optional and off until the candidate turns it on; it is only ever a local preview.
+  const check = setup.getByTestId("device-check");
+  await expect(check.getByText("Camera off (optional)")).toBeVisible();
+  await expect(check.getByTestId("camera-preview")).toHaveCount(0);
+  await expect(check.getByText("Microphone allowed")).toBeVisible();
+  await expect(check.getByRole("button", { name: "Play test sound" })).toBeVisible();
+  await check.getByRole("button", { name: "Turn camera on (optional)" }).click();
+  await expect(check.getByTestId("camera-preview")).toBeVisible();
+  await check.getByRole("button", { name: "Turn camera off" }).click();
+  await expect(check.getByTestId("camera-preview")).toHaveCount(0);
   const startBtn = setup.getByRole("button", { name: "Start live interview" });
   await expect(startBtn).toBeDisabled();
   await setup.getByRole("checkbox").check();
@@ -43,6 +56,19 @@ test("live interview: consent, scripted conversation, review transcript", async 
   const call = expert.getByTestId("live-call");
   await expect(call.getByTestId("interview-countdown")).toContainText(/\d+:\d\d/);
   await expect(call.getByTestId("live-captions")).toContainText("AI interviewer, not a person", { timeout: 15_000 });
+  // Video-call layout: interviewer panel, own tile (camera off as chosen), call controls; captions can be hidden.
+  await expect(call.getByTestId("ai-tile")).toContainText("AI interviewer");
+  await expect(call.getByTestId("self-tile")).toContainText("You");
+  await expect(call.getByTestId("self-tile").locator("video")).toHaveCount(0);
+  const controls = call.getByRole("toolbar", { name: "Call controls" });
+  await expect(controls.getByRole("button", { name: "Mute" })).toBeVisible();
+  await controls.getByRole("button", { name: "Camera on" }).click();
+  await expect(call.getByTestId("self-tile").locator("video")).toBeVisible();
+  await controls.getByRole("button", { name: "Camera off" }).click();
+  await controls.getByRole("button", { name: "Hide captions" }).click();
+  await expect(call.getByTestId("live-captions")).toHaveCount(0);
+  await controls.getByRole("button", { name: "Show captions" }).click();
+  await expect(call.getByTestId("live-captions")).toBeVisible();
 
   // A refresh keeps the attempt and the deadline: the page offers to rejoin, it never restarts the timer.
   await expert.reload();
@@ -65,12 +91,57 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await expect(t).toBeVisible();
   await expect(t).toContainText("Candidate");
   await expect(t).toContainText("Test transport (scripted)");
+  // Transcript quality is its own card; each question shows its own part of the conversation.
+  await expect(ops.getByTestId("transcript-quality")).toContainText("How it ended");
+  await expect(ops.getByTestId("question-exchange").first()).toContainText("Candidate:");
+
+  // Fixture mode: four dimension cards with no invented scores.
+  await ops.getByRole("button", { name: "Evaluate" }).click();
+  await expect(ops.getByTestId("dimension-card")).toHaveCount(4);
+  await expect(ops.getByTestId("dimension-card").first()).toContainText("No basis to score");
+
+  // With a real provider the evaluation also carries a per-question analysis, evidenced strengths and gaps and
+  // follow-ups tied to a question. Shape it from this interview's own transcript and check how a reviewer sees it.
+  const real = await (await ops.request.get(`/api/v1/ops/interviews/${id}`)).json();
+  const q1 = real.questions[0].id as string;
+  const said = (real.answers[q1].text as string).split("\n")[0];
+  const quote = said.split(" ").slice(0, 4).join(" ");
+  const v2 = { ...real.evaluation, source: "ai", model: "anthropic/claude-haiku-5.5", prompt_version: "interview-eval-v2",
+    dimensions: real.evaluation.dimensions.map((d: { dimension: string }, i: number) => ({ ...d, score: i === 0 ? 4 : null, evidence: i === 0 ? [quote] : [], rationale: i === 0 ? "Accurate." : "" })),
+    per_question: [{ question_id: q1, answered: true, key_points: ["Explains the variance drivers"], evidence: [quote], not_covered: ["Mix effect"] }],
+    strengths: [{ question_id: q1, point: "Ties the variance to a driver", evidence: [quote] }],
+    knowledge_gaps: [{ question_id: q1, point: "Price and volume not separated", kind: "not_demonstrated", evidence: [] }],
+    follow_up_questions: [{ question: "How would you split price from volume?", question_id: q1, probes: "Price/volume split" }],
+    removed_non_job_text: 1 };
+  await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated", evaluation: v2 } }));
+  await ops.reload();
+  const analysis = ops.getByTestId("question-analysis");
+  await expect(analysis).toContainText("Explains the variance drivers");
+  await expect(analysis).toContainText("Mix effect");
+  const points = ops.getByTestId("analysis-points");
+  await expect(points).toContainText("Ties the variance to a driver");
+  await expect(points).toContainText("Not demonstrated");
+  await expect(points).toContainText("How would you split price from volume?");
+  await expect(points).toContainText("Q1: Price/volume split");
+  await expect(ops.getByText("1 remark(s) removed")).toBeVisible();
+  await expect(ops.getByText("AI suggested 4/5")).toBeVisible();
+  // A quote shows where it was said in the transcript.
+  await points.getByRole("button", { name: `“${quote}”` }).first().click();
+  await expect(t.locator("li.ring-2")).toContainText(quote);
+  // Evaluations from before this change (follow-ups as plain text, no per-question analysis) still render.
+  await ops.unroute(`**/api/v1/ops/interviews/${id}`);
+  await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated",
+    evaluation: { ...real.evaluation, source: "ai", prompt_version: "interview-eval-v1", follow_up_questions: ["Walk me through the bridge."] } } }));
+  await ops.reload();
+  await expect(ops.getByTestId("analysis-points")).toContainText("Walk me through the bridge.");
+  await expect(ops.getByTestId("question-analysis")).toHaveCount(0);
   await ctx.close();
 });
 
 test("live interview: ending early shows the outcome and the transcript in the order it was said", async ({ browser }) => {
   test.setTimeout(120_000);
-  const ctx = await browser.newContext({ permissions: ["microphone", "camera"] });
+  // Microphone allowed, camera not: the camera is optional, so refusing it must never block the interview.
+  const ctx = await browser.newContext({ permissions: ["microphone"] });
   const expert = await ctx.newPage();
   await login(expert, "maya.chen@example.com", /\/expert/);
   const avail = await (await expert.request.get("/api/v1/interviews/live/availability")).json();
@@ -78,6 +149,10 @@ test("live interview: ending early shows the outcome and the transcript in the o
   await expert.goto("/expert/interviews");
   await expert.getByTestId("catalogue-item").filter({ hasText: NAME }).getByRole("button", { name: /Start interview|Continue/ }).click();
   const setup = expert.getByTestId("live-setup");
+  await expect(setup.getByText("Microphone allowed")).toBeVisible();
+  await setup.getByRole("button", { name: "Turn camera on (optional)" }).click();
+  await expect(setup.getByText(/couldn't use a camera/)).toBeVisible();
+  await expect(setup.getByText("Microphone allowed")).toBeVisible();
   await setup.getByRole("checkbox").check();
   await setup.getByRole("button", { name: "Start live interview" }).click();
   const call = expert.getByTestId("live-call");

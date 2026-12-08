@@ -169,6 +169,11 @@ def main() -> None:
     checks["interview_source"] = ev["source"]
     checks["interview_dimensions_scored"] = sum(1 for d in ev["dimensions"] if d.get("score") is not None)
     checks["interview_dropped_unverified_evidence"] = ev.get("dropped_unverified_evidence")
+    checks["interview_questions_analysed"] = len(ev.get("per_question") or [])
+    checks["interview_evidenced_strengths"] = sum(1 for x in ev.get("strengths") or [] if x["evidence"])
+    checks["interview_knowledge_gaps"] = len(ev.get("knowledge_gaps") or [])
+    checks["interview_follow_ups_tied_to_question"] = sum(1 for f in ev.get("follow_up_questions") or [] if f.get("question_id"))
+    checks["interview_removed_non_job_text"] = ev.get("removed_non_job_text")
 
     with SessionLocal() as db:
         calls = [{"capability": c.capability, "provider": c.provider, "model": c.model, "prompt_version": c.prompt_version,

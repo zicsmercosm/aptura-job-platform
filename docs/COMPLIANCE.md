@@ -43,7 +43,7 @@ and response bodies are not logged.
 | `grading` | Question, rubric, the expert's written answer | Uploaded files, URLs' contents, identity, notes |
 | `assessment_generation` | Ops brief (role, skills, difficulty) | Any expert data |
 | `assistant` | The question, plus a small snapshot from allowlisted read-only functions over **the signed-in expert's own** records (profile summary, applications, assessments, availability, projects, Project Hub text, support requests, earnings totals) | Contact details, ID documents, banking data, internal ops notes, AI analyses of the expert, answer keys, other experts' records |
-| `interview_evaluation` | Interview questions and the expert's typed answers | Audio, simulated transcripts, identity, notes |
+| `interview_evaluation` | Interview questions and the expert's typed answers or live speech-to-text transcript | Audio, simulated transcripts, identity, notes |
 | `integrity_followups` | Up to three question prompts and the expert's own written answers they relate to, plus signal labels | Identity, profile, files, links, reviewer notes, other experts' answers |
 | `assistant_restricted` | The question, recent turns, the active work's candidate instructions and field names, guidance and permitted generic examples, policy text, and allowlisted admin snapshots of the expert's own records | Answer keys, rubrics, reviewer or interviewer guidance, other experts' data, draft answers |
 | `assistant_guard` | The active work's candidate instructions and field names, the question, the draft reply | Everything else |

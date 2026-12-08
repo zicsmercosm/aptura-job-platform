@@ -38,6 +38,45 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
 - **Technical failures** (`provider_failure`, `agent_lost`, `agent_error`, `room_error`, `agent_shutdown`,
   `hard_stop`) are flagged for ops and never count as a fail; ops can void the attempt with a reason.
 
+## Candidate experience
+
+- **Setup check** before joining: microphone permission and a live level meter ("We can hear you"), a microphone
+  picker, an optional speaker test tone generated in the browser, and an optional camera preview. Microphone and
+  camera are requested separately, so refusing or lacking a camera never blocks the microphone. Start needs the
+  microphone and some sound heard; "Skip the sound check" covers a quiet room. Unsupported browsers are told so and
+  pointed at the written format.
+- **Call layout**: an AI interviewer panel (a neutral mark with audio-driven bars and a Speaking / Considering your
+  answer / Listening state; never a face or avatar) next to the candidate's own tile (local camera or a placeholder,
+  with a mic level and a muted marker). A control bar has Mute, Camera, Captions and End. A header shows the question
+  stepper, the server-anchored countdown with a time-used bar (red in the last minute) and the connection state.
+- **Captions**: the saved transcript, plus the interviewer's and the candidate's latest words straight from the call
+  (marked as not yet saved) until the saved transcript has them. Captions can be hidden.
+- **Camera**: off by default, optional, and only a local preview. The self-view is a separate browser stream that
+  is never given to the call client (`enableCam: false`); the agent has video input disabled. No frame is sent,
+  analysed or recorded.
+
+## Reviewer analysis (evaluation `interview-eval-v2`)
+
+The existing evaluation service (written and live interviews) now also returns, for the reviewer only:
+
+- `per_question`: answered or not, key points made, verbatim evidence from that question's candidate words, and what
+  the question asked for that the answer did not show.
+- `strengths` (each needs a verified quote) and `knowledge_gaps` (`not_demonstrated`, which needs no quote because it
+  describes an absence, or `incorrect`, which must quote the wrong statement).
+- `follow_up_questions` tied to a question and to what they probe (v1 plain-text follow-ups still render).
+
+Checks on the model output: a quote counts only if it is verbatim in the candidate's own words for that question
+(interviewer lines never count); unsupported points and entries for unknown questions are dropped and counted; text
+about the person rather than the answer (accent, voice, fluency, filler words, emotion, nervousness, personality,
+appearance, eye contact, facial expression, body language, confidence as a trait) is removed and counted. The same
+four dimensions are scored as before, separately, with no composite. The candidate never receives any of it; a
+person decides.
+
+The ops page shows a transcript-quality card (how the call ended, joins, unclear segments, response time; never
+scored), the conversation under each question with the AI's notes, dimension cards with their definitions and a
+clear "No basis to score", strengths / gaps / follow-ups whose quotes jump to the transcript line, and the AI's
+suggested score next to the reviewer's own score input.
+
 ## Configuration
 
 | Variable | Where | Default | Notes |
@@ -130,12 +169,13 @@ Synthetic FP&A interview (three questions), 5-minute limit, one candidate on a l
 Latency (run 1, p50): Haiku first token 0.36–0.53 s, Deepgram TTS first audio ~0.20 s, STT ~0.38 s; end of candidate
 speech to interviewer speech ~1.3–2.3 s (most of it is the deliberate hold that stops the interviewer cutting in).
 
-Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`); the interviewer's
+Automated: backend unit and API tests (`test_live_interviews.py`, `test_live_interview_api.py`, `test_interview_analysis.py`); the interviewer's
 turn-taking with scripted turns (`test_live_pipeline.py`: repeat requests, late transcripts, the deadline, failed
 saves), which needs the agent's dependencies and is skipped without them
 (`pip install -r requirements-live.txt -r requirements-dev.txt && pytest tests/test_live_pipeline.py`); and Playwright tests
 with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, ending early, countdown, refresh and rejoin,
-captions, finalisation and the ops transcript.
+captions, finalisation and the ops transcript, plus the setup check (camera off by default, a refused camera never
+blocking the microphone), the call layout and controls, and the reviewer's analysis view.
 
 ## Limitations
 
