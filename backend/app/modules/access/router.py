@@ -77,8 +77,9 @@ def grant_permission(user_id: uuid.UUID, body: PermissionIn, scope: Scope = Depe
 
 
 @router.delete("/admin/ops-users/{user_id}/permissions/{permission}")
-def revoke_permission(user_id: uuid.UUID, permission: str, scope: Scope = Depends(require_admin_scope),
-                      db: Session = Depends(get_db)):
-    service.revoke_permission(db, user_id, permission, scope.user)
+def revoke_permission(user_id: uuid.UUID, permission: str, grant_id: uuid.UUID,
+                      scope: Scope = Depends(require_admin_scope), db: Session = Depends(get_db)):
+    """grant_id (query) is the grant shown on the admin's page; a different current grant is refused."""
+    service.revoke_permission(db, user_id, permission, scope.user, grant_id)
     db.commit()
     return {"user_id": str(user_id), "permission": permission, "active": False}

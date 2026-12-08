@@ -84,11 +84,16 @@ def grant_permission(db: Session, user_id: uuid.UUID, permission: str, actor: Us
     return p
 
 
-def revoke_permission(db: Session, user_id: uuid.UUID, permission: str, actor: User) -> OpsPermission:
-    p = db.scalar(select(OpsPermission).where(OpsPermission.user_id == user_id, OpsPermission.permission == permission,
-                                              OpsPermission.revoked_at.is_(None)).with_for_update())
-    if p is None:
+def revoke_permission(db: Session, user_id: uuid.UUID, permission: str, actor: User,
+                      grant_id: uuid.UUID) -> OpsPermission:
+    """Revoke the grant the admin saw (grant_id), never a newer one: if another admin revoked and re-granted the
+    permission since the page loaded, the stale toggle is refused (409 grant_changed) instead of revoking the
+    replacement grant."""
+    p = db.get(OpsPermission, grant_id, with_for_update=True)
+    if p is None or p.user_id != user_id or p.permission != permission:
         raise not_found("Permission")
+    if p.revoked_at is not None:
+        raise conflict("grant_changed", "This permission changed since the page loaded. Reload and try again")
     p.revoked_at, p.revoked_by = clock.now(), actor.id
     audit.record(db, actor_id=actor.id, entity_type="ops_permission", entity_id=p.id, action="ops_permission_revoked",
                  meta={"user_id": str(user_id), "permission": permission})
@@ -121,7 +126,7 @@ def ops_users(db: Session) -> list[dict]:
         out.append({"id": str(u.id), "full_name": u.full_name, "email": u.email, "roles": u.role_names,
                     "is_admin": u.has_role("admin"),
                     "assignments": [assignment_out(db, a, names) for a in rows],
-                    "permissions": [{"permission": p.permission, "granted_at": p.granted_at.isoformat(),
+                    "permissions": [{"id": str(p.id), "permission": p.permission, "granted_at": p.granted_at.isoformat(),
                                      "granted_by": names.get(p.granted_by),
                                      "revoked_at": p.revoked_at.isoformat() if p.revoked_at else None,
                                      "active": p.revoked_at is None} for p in perms]})

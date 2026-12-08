@@ -12,7 +12,7 @@ import { dateTime } from "@/lib/format";
 type Assignment = { id: string; project_id: string; project_name: string | null; note: string; granted_at: string; granted_by: string | null;
   revoked_at: string | null; revoked_by: string | null; revoke_reason: string | null; active: boolean };
 type OpsUser = { id: string; full_name: string; email: string; roles: string[]; is_admin: boolean; assignments: Assignment[];
-  permissions: { permission: string; granted_at: string; granted_by: string | null; revoked_at: string | null; active: boolean }[] };
+  permissions: { id: string; permission: string; granted_at: string; granted_by: string | null; revoked_at: string | null; active: boolean }[] };
 
 function UserCard({ u, projects, labels }: { u: OpsUser; projects: { id: string; name: string }[]; labels: Record<string, string> }) {
   const qc = useQueryClient();
@@ -26,11 +26,15 @@ function UserCard({ u, projects, labels }: { u: OpsUser; projects: { id: string;
   const revoke = useMutation({ mutationFn: ({ id, reason }: { id: string; reason: string }) => post(`/admin/ops-assignments/${id}/revoke`, { reason }),
     onSuccess: () => { setRevoking(null); refresh(); toast.success("Access revoked"); }, onError });
   const grant = useMutation({ mutationFn: (permission: string) => post(`/admin/ops-users/${u.id}/permissions`, { permission }),
-    onSuccess: refresh, onError });
-  const drop = useMutation({ mutationFn: (permission: string) => api(`/admin/ops-users/${u.id}/permissions/${permission}`, { method: "DELETE" }),
-    onSuccess: refresh, onError });
+    onSuccess: refresh, onError: (e: unknown) => { refresh(); onError(e); } });
+  // Revokes the grant this page shows; if it was revoked and re-granted meanwhile the server refuses (grant_changed)
+  // and the page reloads the current grants instead of revoking a grant the admin never saw.
+  const drop = useMutation({ mutationFn: ({ permission, grantId }: { permission: string; grantId: string }) =>
+      api(`/admin/ops-users/${u.id}/permissions/${permission}?grant_id=${encodeURIComponent(grantId)}`, { method: "DELETE" }),
+    onSuccess: refresh, onError: (e: unknown) => { refresh(); onError(e); } });
   const active = u.assignments.filter((a) => a.active);
-  const held = new Set(u.permissions.filter((p) => p.active).map((p) => p.permission));
+  const grants = new Map(u.permissions.filter((p) => p.active).map((p) => [p.permission, p.id]));
+  const held = new Set(grants.keys());
   const available = projects.filter((p) => !active.some((a) => a.project_id === p.id));
   return (
     <Card data-testid={`ops-user-${u.email}`}>
@@ -62,7 +66,7 @@ function UserCard({ u, projects, labels }: { u: OpsUser; projects: { id: string;
             <li key={perm} className="flex items-start gap-2 text-sm">
               <input id={`${u.id}-${perm}`} type="checkbox" className="mt-0.5" checked={held.has(perm)}
                 disabled={grant.isPending || drop.isPending}
-                onChange={(e) => (e.target.checked ? grant.mutate(perm) : drop.mutate(perm))} />
+                onChange={(e) => (e.target.checked ? grant.mutate(perm) : drop.mutate({ permission: perm, grantId: grants.get(perm)! }))} />
               <label htmlFor={`${u.id}-${perm}`}><span className="font-mono text-xs">{perm}</span> <span className="text-muted">{label}</span></label>
             </li>
           ))}

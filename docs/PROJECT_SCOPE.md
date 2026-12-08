@@ -23,6 +23,10 @@ Delegated permissions (`access/scope.py`):
 | `compliance.manage` | Compliance owner: approve policy templates and review custom project policy requests. |
 | `finance.manage` | Prepare and advance payouts. A payout combines an expert's approved work across projects, so it is independent of project access. |
 
+Revoking a permission names the grant the admin's page showed (`DELETE /admin/ops-users/{id}/permissions/{perm}?grant_id=`).
+If another admin revoked and re-granted it since the page loaded, the stale toggle is refused with 409 `grant_changed`
+and the page reloads, so it never revokes (or audits as revoked) a replacement grant the admin didn't see.
+
 ### How a request is scoped
 
 1. `ops_scope` (a FastAPI dependency) loads the user's active assignments and permissions on **every request**, so a
