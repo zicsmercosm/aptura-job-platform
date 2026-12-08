@@ -162,10 +162,11 @@ def test_round1_over_long_advice_is_cut_not_rejected_and_covers_follow_up_questi
 
 
 def test_round1_technical_terms_are_not_mistaken_for_remarks_about_the_person():
-    keep = ["Correctly explains voice activity detection before the turn ends.", "Uses passive voice in the spec review.",
+    keep = ["Correctly explains voice activity detection before the turn ends.", "Correctly explains voice synthesis.",
+            "Compares voice cloning safeguards.", "Uses passive voice in the spec review.",
             "Knows emotion recognition models need consent.", "Mentions accented characters in the tokenizer.",
             "Designs a fluent API for the forecast builder.", "Correct use of confidence intervals."]
-    drop = ["Has a strong accent.", "Her voice was shaky.", "Seemed nervous at first.", "Answered confidently.",
+    drop = ["Has a strong accent.", "Her voice was shaky.", "The voice sounded tense.", "Speaks in a calm voice.", "Seemed nervous at first.", "Answered confidently.",
             "Pleasant personality.", "Kept good eye contact.", "Spoke fluently."]
     for t in keep:
         assert service._clean(t) == (t, False), t
@@ -174,7 +175,7 @@ def test_round1_technical_terms_are_not_mistaken_for_remarks_about_the_person():
 
 
 def test_round2_an_analysis_too_long_for_one_response_keeps_the_scores(ops, monkeypatch):
-    from app.integrations.ai.base import AIOutputError, AITransientError
+    from app.integrations.ai.base import AIOutputError, AIOutputTruncated, AITransientError
     from app.modules.interviews.service import ScoresOnly
 
     _, s = submitted_written(ops)
@@ -186,7 +187,7 @@ def test_round2_an_analysis_too_long_for_one_response_keeps_the_scores(ops, monk
         def structured(self, capability, system, user, tool, schema):
             calls.append(schema)
             if schema is InterviewEvaluation:
-                raise AIOutputError("Output truncated at 4096 tokens", {"completion_tokens": 4096})
+                raise AIOutputTruncated("Output truncated at 4096 tokens", {"completion_tokens": 4096})
             assert "return only the dimensions and the summary" in system
             return StructuredResult(output=ScoresOnly(dimensions=[DimensionScore(dimension="relevance", score=4, evidence=["EXPLAIN ANALYZE"])],
                                                       summary="Relevant answers."), source="ai", model_id="m", usage={})
@@ -196,6 +197,20 @@ def test_round2_an_analysis_too_long_for_one_response_keeps_the_scores(ops, monk
     assert calls == [InterviewEvaluation, ScoresOnly]
     assert ev["source"] == "ai" and ev["dimensions"][0]["score"] == 4 and ev["dimensions"][0]["evidence"] == ["EXPLAIN ANALYZE"]
     assert ev["per_question"] == [] and ev["strengths"] == [] and "only the scores were kept" in ev["analysis_omitted"]
+
+    # Any other output error (invalid JSON, wrong shape) says nothing about size: no second request, the usual 502.
+    calls.clear()
+
+    class Garbled:
+        name = "openrouter"
+
+        def structured(self, capability, system, user, tool, schema):
+            calls.append(schema)
+            raise AIOutputError("invalid JSON")
+
+    monkeypatch.setattr("app.modules.ai_usage.service.get_llm", lambda: Garbled())
+    assert ops.post(f"{API}/ops/interviews/{s['id']}/evaluate").status_code == 502
+    assert calls == [InterviewEvaluation]
 
     # Any other provider failure is still the usual 502, and nothing is saved.
     class Down:
@@ -208,3 +223,15 @@ def test_round2_an_analysis_too_long_for_one_response_keeps_the_scores(ops, monk
     r = ops.post(f"{API}/ops/interviews/{s['id']}/evaluate")
     assert r.status_code == 502 and r.json()["error"]["code"] == "ai_unavailable"
     assert ops.ok("GET", f"{API}/ops/interviews/{s['id']}")["evaluation"]["dimensions"][0]["score"] == 4
+
+
+def test_round2_stray_entries_never_push_a_real_question_out_of_the_analysis():
+    # Six unknown entries before 25 real ones: the filter runs before the cap, so all 25 real questions stay.
+    from app.modules.interviews.service import _analysis
+
+    junk = [QuestionAnalysis(question_id=f"x{i}", answered=True) for i in range(6)]
+    real = [QuestionAnalysis(question_id=f"q{i}", answered=True, key_points=["k"]) for i in range(25)]
+    out = InterviewEvaluation(dimensions=[DimensionScore(dimension="relevance", score=3)], per_question=junk + real + real[:2])
+    res = _analysis(out, [{"question_id": f"q{i}", "answer": "a", "candidate_text": "a"} for i in range(25)])
+    assert [x["question_id"] for x in res["per_question"]] == [f"q{i}" for i in range(25)]
+    assert res["dropped"]["unsupported_items"] == 8

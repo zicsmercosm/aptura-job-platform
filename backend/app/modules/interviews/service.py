@@ -22,7 +22,7 @@ from app.core import clock
 from app.core.db import get_locked
 from app.core.errors import DomainError, conflict, not_found
 from app.integrations.storage import get_storage
-from app.integrations.ai.base import AIError, AIOutputError
+from app.integrations.ai.base import AIError, AIOutputTruncated
 from app.integrations.ai.structured import Clip
 from app.modules.ai_usage import service as ai_usage
 from app.modules.assessments.files import safe_filename
@@ -124,7 +124,9 @@ class InterviewEvaluation(BaseModel):
     model_config = {"extra": "forbid"}
     dimensions: list[DimensionScore] = Field(min_length=1, max_length=4)
     summary: str = Field("", max_length=1200)
-    per_question: Clip(list[QuestionAnalysis], MAX_ANALYSED_QUESTIONS) = Field(default_factory=list)
+    # Not cut here: unknown and duplicate entries are dropped first, then the list is capped (_analysis), so stray
+    # entries can never push out a real question.
+    per_question: list[QuestionAnalysis] = Field(default_factory=list)
     strengths: Clip(list[Strength], 5) = Field(default_factory=list)
     knowledge_gaps: Clip(list[KnowledgeGap], 5) = Field(default_factory=list)
     follow_up_questions: Clip(list[FollowUp], 3) = Field(default_factory=list)
@@ -143,7 +145,8 @@ SCORES_ONLY_NOTE = ("\nFor this request return only the dimensions and the summa
 # Free text that refers to these is dropped from the advisory output: the evaluation judges answer content only, never
 # the person (see LIVE_NOTE and SYSTEM). A word list can't catch everything; it backs up the prompt, it doesn't replace it.
 _NON_JOB = re.compile(r"\b(emotion\w*|nervous\w*|anxi(?:ous|ety)|accents?|eye[- ]contact|facial|personality|"
-                      r"body language|tone of voice|voice|filler(?: words?)?|stutter\w*|fluen(?:t|tly|cy)|appearance|"
+                      r"body language|tone of voice|(?:his|her|their|candidate'?s|speaking|pleasant|clear|shaky|soft|loud|calm) voice|"
+                      r"voice (?:was|sounded|is|shook|trembled|cracked)|filler(?: words?)?|stutter\w*|fluen(?:t|tly|cy)|appearance|"
                       r"self-confiden\w*|confident(?:ly)?)\b", re.I)
 # Technical terms that contain those words and are about the subject matter, not the person.
 _TECHNICAL = re.compile(r"\b(voice (?:activity|assistant|recognition|interface|channel|traffic|over ip|of the customer)\w*|"
@@ -185,7 +188,7 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
 
     per_q, seen = [], set()
     for a in out.per_question:
-        if a.question_id not in corpus or a.question_id in seen:
+        if a.question_id not in corpus or a.question_id in seen or len(per_q) >= MAX_ANALYSED_QUESTIONS:
             dropped["unsupported_items"] += 1
             continue
         seen.add(a.question_id)
@@ -528,8 +531,8 @@ def evaluate(db: Session, session_id: uuid.UUID, actor: User) -> InterviewSessio
         try:
             res = ai_usage.run(db, "interview_evaluation", PROMPT_VERSION, SYSTEM, payload, "evaluate", InterviewEvaluation,
                                subject_type="interview", subject_id=s.id, raise_domain=False)
-        except AIOutputError:
-            # Usually the detailed analysis ran past the output limit. The scores matter more than the advice: ask
+        except AIOutputTruncated:
+            # The detailed analysis ran past the output limit (and only then: other output errors end the request). The scores matter more than the advice: ask
             # again for scores only, so an oversized analysis never costs the reviewer the dimension scores.
             res = ai_usage.run(db, "interview_evaluation", f"{PROMPT_VERSION}-scores", SYSTEM + SCORES_ONLY_NOTE, payload,
                                "evaluate", ScoresOnly, subject_type="interview", subject_id=s.id)

@@ -19,7 +19,7 @@ import httpx
 from pydantic import BaseModel, ValidationError
 
 from app.core.config import get_settings
-from app.integrations.ai.base import (AIConfigError, AIOutputError, AITransientError, ExtractionResult, StructuredResult, GradeResult,
+from app.integrations.ai.base import (AIConfigError, AIOutputError, AIOutputTruncated, AITransientError, ExtractionResult, StructuredResult, GradeResult,
                                       embedding_space)
 from app.integrations.ai.prompts import CV_PROMPT_VERSION, CV_SYSTEM, GRADE_SYSTEM, cv_user_message, grade_user_message
 from app.integrations.ai.schemas import CvExtractionOutput, GradeOutput
@@ -206,7 +206,7 @@ class OpenRouterLLM:
             raise AIOutputError("OpenRouter returned no choices", usage)
         choice = choices[0]
         if choice.get("finish_reason") == "length":
-            raise AIOutputError(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
+            raise AIOutputTruncated(f"Output truncated at {self.s.ai_max_output_tokens} tokens", usage)
         content = (choice.get("message") or {}).get("content")
         if not isinstance(content, str) or not content.strip():
             raise AIOutputError(f"Empty response (finish_reason={_safe_finish_reason(choice.get('finish_reason'))})", usage)
