@@ -409,33 +409,33 @@ def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
 
 
 def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
-    """Open staffing offers an older API (during a rollback) would handle wrongly, with the reason:
-    * "request_filled": together with the other open offers on the request, more than it still needs (retargeted
-      below what is filled plus its offers, or other offers accepted meanwhile). Each request keeps its oldest
-      offers up to the remaining minutes; the upgraded API releases the rest when the expert answers, the old API
-      would let all of them be accepted.
-    * "declaration_needed": the project asks a staffing declaration the expert hasn't made yet. The old API still
-      requires it but can't take it with the answer, so the offer could only expire there.
-    The rollback preparation releases them first, so ops can make fresh offers once the upgraded API is back."""
-    from app.modules.compliance import policy as cp
-
-    rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered")
-                      .order_by(AllocationReservation.staffing_request_id, AllocationReservation.created_at,
-                                AllocationReservation.id)).all()
-    out, budget = [], {}
+    """Open staffing offers an older API (during a rollback) would let be accepted past what the work still needs,
+    with the reason "request_filled". The old API accepts an offer on a filled request without rechecking demand, so
+    together with the other live offers they would overfill it (retargeted below what is filled plus its offers, or
+    other offers accepted meanwhile). The oldest live offers are kept up to the remaining minutes and the rest are
+    listed; the upgraded API releases those when the expert answers. Remaining minutes are counted as the upgraded API
+    counts them on acceptance: an incremental request by its own accepted offers; target requests by the project's
+    committed minutes that week, which every target request of that project and week shares, so their kept offers
+    share one budget too. Offers already past their deadline are left out (no answer can accept them; the sweep
+    expires them) and don't use up budget.
+    An offer that still needs a project declaration is kept: the older API takes it on the member's declarations
+    endpoint before the expert accepts. The rollback preparation releases the listed offers first, so ops can make
+    fresh offers once the upgraded API is back."""
+    rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered",
+                                                          AllocationReservation.expires_at > clock.now())
+                      .order_by(AllocationReservation.created_at, AllocationReservation.id)).all()
+    out, kept = [], {}
     for row in rows:
         r = db.get(StaffingRequest, row.staffing_request_id)
-        if r.id not in budget:
+        key = r.id if r.mode == "incremental" else ("target", r.project_id, r.week_start)
+        if key not in kept:
             s = summary(db, r)
-            filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
-            budget[r.id] = r.minutes - filled
-        if row.minutes > budget[r.id]:
+            # minutes already counted against the key: the request's accepted offers, or the project's commitments
+            kept[key] = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
+        if kept[key] + row.minutes > r.minutes:
             out.append((row, "request_filled"))
             continue
-        budget[r.id] -= row.minutes
-        m = db.get(ProjectMembership, row.membership_id)
-        if m is not None and cp.declared(db, "membership", m.id, cp.project_declarations(db, m.project_id, STAFFING_WORKFLOWS)):
-            out.append((row, "declaration_needed"))
+        kept[key] += row.minutes
     return out
 
 
@@ -453,8 +453,7 @@ def release_unfit_offers(db: Session) -> int:
         res.status = "released"
         audit.record(db, actor_id=None, entity_type="allocation_reservation", entity_id=res.id, expert_id=res.expert_id,
                      action="staffing_offer_released",
-                     reason="Released before a rollback: " + ("the request no longer needs these hours" if why == "request_filled"
-                                                              else "the expert must make a project declaration first"),
+                     reason="Released before a rollback: the request no longer needs these hours",
                      meta={"offer_minutes": res.minutes, "why": why})
         interest.offer_answered(db, res)
         _refresh_status(db, db.get(StaffingRequest, res.staffing_request_id))

@@ -274,10 +274,12 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
      alert (back-office link or platform audience) of every non-admin user: the ops users about to be demoted and
      anyone who lost the `ops` role earlier. The old API shows anyone their own notifications, so they could otherwise
      still read them. Their personal and expert-facing notifications are kept, quarantined or not. It also lists and
-     releases open staffing offers the old API can't settle correctly: offers beyond what their request still needs
-     (each request keeps its oldest offers up to the remaining minutes) and offers awaiting a staffing declaration
-     the expert hasn't made (the old API can't take it with the answer). Make fresh offers after step 6. It
-     reads project assignments by the ops role, so it must run before step 4.
+     releases open staffing offers the old API would let be accepted past what the work still needs. The oldest live
+     offers are kept up to the remaining minutes: per request for incremental requests, and shared by every target
+     request of the same project and week (they all count the project's committed minutes). Offers already past
+     their deadline are left to the expiry sweep and use no budget. An offer awaiting a staffing declaration is kept:
+     on the old API the member makes it first on the project's declarations page, then accepts. Make fresh offers
+     after step 6. It reads project assignments by the ops role, so it must run before step 4.
   4. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
      permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their
      assignments and permissions stay in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the
