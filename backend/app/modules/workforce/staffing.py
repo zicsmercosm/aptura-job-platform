@@ -8,7 +8,7 @@ is for additional hours from an assigned member."""
 import uuid
 from datetime import date, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from app.core import clock
@@ -81,6 +81,12 @@ def retarget_task_requests(db: Session, project: Project, actor: User) -> list[S
                      action="staffing_request_retargeted",
                      meta={"tasks": r.tasks, "minutes_before": before, "minutes": minutes, "task_minutes": list(tm)})
     return changed
+
+
+def lock_project_week(db: Session, project_id: uuid.UUID, week: date) -> None:
+    """Transaction-scoped advisory lock for one project's week: offer acceptances take it after their row locks and
+    before reading the project's committed minutes, so the demand check and the new commitment are one step."""
+    db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 0))"), {"k": f"staffing:{project_id}:{week.isoformat()}"})
 
 
 def project_committed(db: Session, project_id: uuid.UUID, week: date) -> int:
@@ -284,6 +290,9 @@ def respond(db: Session, expert: ExpertProfile, reservation_id: uuid.UUID, accep
         # The request may need less than when this offer was made (a task-based request retargeted after its range
         # changed, or other offers accepted meanwhile): an acceptance never takes it past its target. The offer is
         # released, so the card stops offering it and its hours stop counting as pending.
+        # Acceptances on different requests of one project and week hold disjoint row locks; a target check reads the
+        # project's committed total, so serialise acceptances per project and week before reading it.
+        lock_project_week(db, r.project_id, res.week_start)
         s = summary(db, r)
         filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
         if filled + res.minutes > r.minutes:
@@ -410,32 +419,42 @@ def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
 
 def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
     """Open staffing offers an older API (during a rollback) would let be accepted past what the work still needs,
-    with the reason "request_filled". The old API accepts an offer on a filled request without rechecking demand, so
-    together with the other live offers they would overfill it (retargeted below what is filled plus its offers, or
-    other offers accepted meanwhile). The oldest live offers are kept up to the remaining minutes and the rest are
-    listed; the upgraded API releases those when the expert answers. Remaining minutes are counted as the upgraded API
-    counts them on acceptance: an incremental request by its own accepted offers; target requests by the project's
-    committed minutes that week, which every target request of that project and week shares, so their kept offers
-    share one budget too. Offers already past their deadline are left out (no answer can accept them; the sweep
-    expires them) and don't use up budget.
-    An offer that still needs a project declaration is kept: the older API takes it on the member's declarations
-    endpoint before the expert accepts. The rollback preparation releases the listed offers first, so ops can make
-    fresh offers once the upgraded API is back."""
+    with the reason "request_filled". The old API accepts any open offer without rechecking demand, so the kept
+    offers must fit whatever order the experts answer in. Walking the live offers oldest first, one is kept only if,
+    with every offer kept so far accepted too:
+    * incremental request: its own accepted plus kept offers stay within the request;
+    * any offer: the project's committed minutes that week plus every kept offer of that project and week (target or
+      incremental: each acceptance adds a commitment) stay within the smallest target request that keeps an offer
+      there, this one's included. The upgraded API refuses a target acceptance once the project reaches that
+      request's total, so no order of answers may pass it.
+    Offers already past their deadline are left out (no answer can accept them; the sweep expires them) and use no
+    budget. An offer that still needs a project declaration is kept: the older API takes it on the member's
+    declarations endpoint before the expert accepts. The rollback preparation releases the listed offers first, so
+    ops can make fresh offers once the upgraded API is back."""
     rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered",
                                                           AllocationReservation.expires_at > clock.now())
                       .order_by(AllocationReservation.created_at, AllocationReservation.id)).all()
-    out, kept = [], {}
+    out, own, week_total, cap = [], {}, {}, {}
     for row in rows:
         r = db.get(StaffingRequest, row.staffing_request_id)
-        key = r.id if r.mode == "incremental" else ("target", r.project_id, r.week_start)
-        if key not in kept:
-            s = summary(db, r)
-            # minutes already counted against the key: the request's accepted offers, or the project's commitments
-            kept[key] = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
-        if kept[key] + row.minutes > r.minutes:
+        pw = (r.project_id, r.week_start)
+        if pw not in week_total:
+            week_total[pw] = project_committed(db, r.project_id, r.week_start)
+        limit = min(cap.get(pw, r.minutes), r.minutes) if r.mode == "target" else cap.get(pw)
+        if r.mode == "incremental":
+            if r.id not in own:
+                own[r.id] = _sum(db, r.id, "accepted")
+            fits = own[r.id] + row.minutes <= r.minutes
+        else:
+            fits = True
+        if not fits or (limit is not None and week_total[pw] + row.minutes > limit):
             out.append((row, "request_filled"))
             continue
-        kept[key] += row.minutes
+        week_total[pw] += row.minutes
+        if r.mode == "incremental":
+            own[r.id] += row.minutes
+        else:
+            cap[pw] = limit
     return out
 
 

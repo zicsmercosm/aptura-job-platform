@@ -175,6 +175,8 @@ selected project.
   answer or the next sweep reconciles it.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
+  Acceptances take a per project and week advisory lock before that check, so two answers on different requests of
+  the same project and week can't both read the old committed total.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
   accepting it, declining it or withdrawing acts on the live offer.
 - One response per expert, request and week (unique constraint). Statuses: awaiting response, interested, declined,
@@ -274,9 +276,10 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
      alert (back-office link or platform audience) of every non-admin user: the ops users about to be demoted and
      anyone who lost the `ops` role earlier. The old API shows anyone their own notifications, so they could otherwise
      still read them. Their personal and expert-facing notifications are kept, quarantined or not. It also lists and
-     releases open staffing offers the old API would let be accepted past what the work still needs. The oldest live
-     offers are kept up to the remaining minutes: per request for incremental requests, and shared by every target
-     request of the same project and week (they all count the project's committed minutes). Offers already past
+     releases open staffing offers the old API would let be accepted past what the work still needs. The old API
+     accepts any open offer, so the oldest live offers are kept only while they fit in any answer order: an
+     incremental request within its own minutes, and the project's committed minutes that week plus every kept offer
+     there (incremental ones too) within the smallest target request that keeps an offer. Offers already past
      their deadline are left to the expiry sweep and use no budget. An offer awaiting a staffing declaration is kept:
      on the old API the member makes it first on the project's declarations page, then accepts. Make fresh offers
      after step 6. It reads project assignments by the ops role, so it must run before step 4.
