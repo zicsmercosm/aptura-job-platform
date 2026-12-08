@@ -224,6 +224,10 @@ PR 7 commit (ef180b9).
   call deletes the Daily room before Aptura commits, so if that commit fails the attempt still shows as open and a
   rejoin points at a room Daily has already removed. The candidate sees the call fail to connect, and the attempt is
   finalised at its deadline or by the next End. Recording the close intent first would fix this too.
+- Evaluation lock: the evaluation holds the interview row lock through its provider call, as before; when the
+  detailed analysis is truncated, the scores-only retry runs under the same lock, so a manual decision on that
+  interview can wait for one extra provider call (bounded by the client timeout). Accepted for now: splitting the
+  evaluation into a lock-free provider call and a short locked save would remove it.
 - Admission: new joins take one database lock that is held through Daily room creation, token issue and the
   commit, so slots can't be oversubscribed. A slow Daily call (at most 15 s, the client timeout) delays other
   candidates' joins in that window, never running calls or rejoins to an existing room. That is acceptable for an

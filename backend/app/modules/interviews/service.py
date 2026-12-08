@@ -143,7 +143,7 @@ class InterviewEvaluation(BaseModel):
             for key, item_type in _ADVICE_ITEMS.items():
                 items = data.get(key)
                 if not isinstance(items, list):
-                    if key in data and items is not None:
+                    if key in data:  # supplied but not a list (null included): dropped and counted; absent keeps the default
                         data.pop(key)
                         bad += 1
                     continue
