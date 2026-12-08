@@ -48,7 +48,7 @@ def test_rollback_tool_removes_only_what_the_scoped_inbox_hides(world, capsys): 
         hidden = prepare_rollback.count_hidden(db)
     assert hidden >= 3
     assert prepare_rollback.main([]) == 0  # counts only, deletes nothing
-    assert f"{hidden} ops notifications are hidden" in capsys.readouterr().out
+    assert f"{hidden} ops notifications hidden from their recipient" in capsys.readouterr().out
     assert "R17 Borealis hidden" in _titles(ua)
 
     assert prepare_rollback.main(["--apply"]) == 0

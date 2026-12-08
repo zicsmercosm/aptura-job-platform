@@ -262,26 +262,30 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   No cleanup can make it enforce scope, so a rollback returns to the pre-PR access model. The control is who can sign
   in to ops while it runs:
   1. Stop every PR #6 API and worker (no scoped writer or reader runs from here on).
-  2. While the ops roles still exist, run `python -m app.tools.prepare_rollback` (counts) and `--apply`: it deletes the
-     ops notifications the scoped inbox already hides from their recipient (it identifies ops recipients by role, so
-     it must run before step 3).
-  3. Save the list of every non-admin user holding the `ops` role (including ops users with no assignment or
-     permission), then put the back-office in admin-only mode: remove the `ops` role from each of them. Their
-     assignments and permissions stay in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. A user
-     without a staff role never reads staff alerts addressed to them earlier (back-office links, platform audiences,
-     quarantined rows), so the upgraded API doesn't leak them either.
+  2. While the ops roles still exist, run `python -m app.tools.prepare_rollback --staff-alerts` (counts) and then with
+     `--apply`. It deletes the ops notifications the scoped inbox already hides from their recipient, and every staff
+     alert (back-office link, platform audience, quarantined) of the non-admin ops users about to be demoted: the old
+     API shows anyone their own notifications, so a demoted user could otherwise still read them. Their
+     expert-facing notifications are kept. It finds ops recipients by role, so it must run before step 3.
+  3. Confirm at least one admin account can sign in (admins keep their access throughout). Save the list of every
+     non-admin user holding the `ops` role (including ops users with no assignment or permission), then put the
+     back-office in admin-only mode: remove the `ops` role from each of them. Their assignments and permissions stay
+     in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the upgraded API a user without a
+     staff role never reads staff alerts addressed to them earlier either.
   4. Route traffic to the old API. Letting project-scoped ops users work on it is an explicit decision to accept that
      every ops user sees every project.
-  5. To return: re-upgrade, then restore the `ops` role to the users saved in step 3. Migrations 0015 and 0017 classify
-     alerts by their back-office link and kind, not by the recipient's current roles, so alerts of demoted users get
-     their audience (0017) or quarantine (0015) back before access returns.
-  The old API runs on the upgraded schema (every PR #6 migration is additive), so keep the schema for an app rollback.
-  A schema downgrade through 0013 also drops notifications' `project_id`: after a re-upgrade, 0015 restores it from
-  `/ops/projects/<id>` and `/ops/jobs/<id>` links and quarantines every other back-office alert without a project
-  (admins only), so a lost project scope is never relabelled as a platform alert.
-- **Downgrading 0013** drops `ops_project_assignments`, `ops_permissions` and the `project_id` columns, so every
-  assignment, delegated permission and their history is lost. Export them first if a rollback might be followed by a
-  re-upgrade.
+  5. To return: deploy the PR #6 code again (the schema never left head), then restore the `ops` role to the users
+     saved in step 3. Expert alerts the old API wrote meanwhile carry the quarantine default (0016) but stay visible
+     to their expert; any ops alerts it wrote are quarantined (admins only) until an admin acts on them.
+- **Schema downgrades are not a supported rollback path.** The old API runs on the upgraded schema (every PR #6
+  migration is additive), so an app rollback keeps the schema at head. Downgrading through 0013–0017 destroys state
+  no export in this runbook restores: project assignments and delegated permissions with their history, the
+  compliance workspace (policy requests, drafts, templates, published-policy metadata and template references),
+  notifications' `project_id`, task-based pay (`projects.pay_basis`, the task-range columns, `staffing_requests.tasks`
+  and the staffing interest task-range fields). Do it only from a verified full database backup with a tested
+  restore plan. If it happens anyway, 0015 restores notification projects from `/ops/projects/<id>` and
+  `/ops/jobs/<id>` links on re-upgrade and quarantines every other back-office alert without a project (admins only),
+  so a lost project scope is never relabelled as a platform alert.
 - The onboarding board shows a `talent.manage` holder every candidate in the All projects view, with or without
   project assignments (they run platform onboarding and can review any identity); selecting a project narrows it.
   Readiness blockers shown outside the talent-pool owner's view never include an identity review's reason.

@@ -24,10 +24,15 @@ def _get(db: Session, model, ident, what: str):
 
 # --- Single-project records -----------------------------------------------------------------------------------
 
-def job(db: Session, scope: Scope, job_id: uuid.UUID, permission: str = "talent.manage"):
+def job(db: Session, scope: Scope, job_id: uuid.UUID, permission: str = "talent.manage", lock: bool = False):
+    """lock=True takes the job-row lock first and checks the project read under it, so a concurrent move to a project
+    this user doesn't manage can't slip in between the check and the write (edits and status changes)."""
+    from app.core.db import get_locked
     from app.modules.jobs.models import Job
 
-    j = _get(db, Job, job_id, "Job")
+    j = get_locked(db, Job, job_id) if lock else db.get(Job, job_id)
+    if j is None:
+        raise not_found("Job")
     scope.check(j.project_id, permission, "Job")
     return j
 

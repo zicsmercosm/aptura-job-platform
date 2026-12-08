@@ -38,10 +38,13 @@ def _visible(request: Request, db: Session, user: User):
     clause = Notification.user_id == user.id
     if not user.has_role("ops", "admin"):
         # Someone without a staff role now (an expert, or an ops user whose role was removed) never reads staff alerts
-        # addressed to them earlier: those carry the back-office link, a platform audience or the legacy quarantine,
-        # and are only for current ops/admin users with the matching access.
-        return clause & Notification.scope_unresolved.is_(False) & Notification.required_permission.is_(None) & (
+        # addressed to them earlier: those carry the back-office link or a platform audience. The quarantine flag is
+        # not used for experts: an older writer (e.g. during a rollback) stores their personal alerts with the
+        # column's quarantine default, and an expert never received staff alerts to quarantine. A former ops user who
+        # isn't an expert doesn't see quarantined rows either.
+        clause = clause & Notification.required_permission.is_(None) & (
             Notification.link.is_(None) | ~Notification.link.startswith("/ops/"))
+        return clause if user.has_role("expert") else clause & Notification.scope_unresolved.is_(False)
     from app.modules.access.scope import SCOPE_HEADER, load_scope
 
     scope = load_scope(db, user, request.headers.get(SCOPE_HEADER))

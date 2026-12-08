@@ -90,7 +90,7 @@ def create(body: JobIn, scope: Scope = Depends(ops_scope), db: Session = Depends
 
 @router.put("/ops/jobs/{job_id}", response_model=JobOut)
 def update(job_id: uuid.UUID, body: JobIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
-    job = resolve.job(db, scope, job_id)
+    job = resolve.job(db, scope, job_id, lock=True)  # source project checked on the locked row
     _check_target(scope, body)
     job = service.update_job(db, job, body, scope.user)
     db.commit()
@@ -157,6 +157,6 @@ def change_status(job_id: uuid.UUID, action: str, scope: Scope = Depends(ops_sco
     target = {"publish": "published", "close": "closed"}.get(action)
     if target is None:
         raise not_found("Action")
-    job = service.set_status(db, resolve.job(db, scope, job_id), target, scope.user)
+    job = service.set_status(db, resolve.job(db, scope, job_id, lock=True), target, scope.user)
     db.commit()
     return service.to_job_out(db, job, with_counts=True)
