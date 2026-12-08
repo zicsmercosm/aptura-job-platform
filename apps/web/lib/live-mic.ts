@@ -1,0 +1,55 @@
+// Microphone handling for the live interview call, kept free of React so it can be tested with a controlled transport.
+
+export type MicInfo = { deviceId?: string; label?: string };
+/** The parts of @pipecat-ai/daily-transport 1.7.4 used to switch microphones with error handling (internal fields). */
+export type DailyLike = {
+  _daily?: { setInputDevicesAsync?: (o: { audioDeviceId: string }) => Promise<{ mic?: MicInfo } | undefined> };
+  _selectedMic?: MicInfo;
+};
+
+/**
+ * Join with the chosen microphone pinned. If Daily can't join with it (unplugged, in use), join once more with the
+ * default input and report it, so a missing device can't lock the candidate out of an attempt whose clock is running.
+ * A failure with no chosen microphone, or of the default retry, is passed on unchanged.
+ */
+export async function joinWithFallback(
+  chosen: string | null,
+  join: (mic: string | null) => Promise<void>,
+  onFallback: () => void,
+): Promise<void> {
+  try {
+    await join(chosen);
+  } catch (e) {
+    if (!chosen) throw e;
+    onFallback();
+    await join(null);
+  }
+}
+
+/**
+ * Switch the call to the chosen microphone on the transport's Daily call object and report the outcome.
+ * DailyTransport.updateMic drops this promise (a failed switch becomes an unhandled rejection that nothing reports),
+ * so the promise is handled here: only this switch's own outcome is touched, and a slow switch can't fail early.
+ * Resolves to "switched", "different" (Daily reports another device), "failed", or "stale" (the call was replaced).
+ */
+export async function switchMic(
+  t: DailyLike | null,
+  want: string,
+  h: { isCurrent: () => boolean; onActive: (m: MicInfo) => void; onFail: () => void },
+): Promise<"switched" | "different" | "failed" | "stale"> {
+  const daily = t?._daily;
+  if (!t || !daily?.setInputDevicesAsync) { h.onFail(); return "failed"; }
+  let infos: { mic?: MicInfo } | undefined;
+  try {
+    infos = await daily.setInputDevicesAsync({ audioDeviceId: want });
+  } catch {
+    if (!h.isCurrent()) return "stale";
+    h.onFail();
+    return "failed";
+  }
+  if (!h.isCurrent()) return "stale";
+  t._selectedMic = infos?.mic ?? t._selectedMic; // what the transport's own updateMic would record
+  if (infos?.mic?.deviceId) h.onActive(infos.mic);
+  if (infos?.mic?.deviceId !== want) { h.onFail(); return "different"; }
+  return "switched";
+}

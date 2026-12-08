@@ -16,6 +16,7 @@ import { toast } from "sonner";
 import { Badge, Button, Callout, Card, Modal, SectionHeader, Select } from "@/components/ui";
 import { ApiError, api, post } from "@/lib/api";
 import { cn } from "@/lib/cn";
+import { type DailyLike, type MicInfo, joinWithFallback, switchMic } from "@/lib/live-mic";
 
 type Segment = { seq: number; speaker: "interviewer" | "candidate" | "system"; kind: string; question_id: string | null; text: string;
   uncertain: boolean; interrupted: boolean; at: string | null };
@@ -30,9 +31,6 @@ type Conn = "idle" | "connecting" | "connected" | "reconnecting" | "disconnected
 // Minimal surface of the Pipecat client this page uses (the library is loaded on demand, only for a live call).
 type Client = { connect: (p: { url: string; token: string }) => Promise<unknown>; disconnect: () => Promise<void>; enableMic: (on: boolean) => void;
   updateMic: (id: string) => void; selectedMic?: { deviceId?: string; label?: string } };
-type MicInfo = { deviceId?: string; label?: string };
-/** The parts of @pipecat-ai/daily-transport 1.7.4 used to switch microphones with error handling (internal fields). */
-type DailyLike = { _daily?: { setInputDevicesAsync?: (o: { audioDeviceId: string }) => Promise<{ mic?: MicInfo }> }; _selectedMic?: MicInfo };
 
 const END_TEXT: Record<string, string> = {
   completed: "The interview is complete.", deadline: "Time ran out.", candidate_ended: "You ended the interview.",
@@ -341,14 +339,10 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     // more with the default input, and keep using the default on later reconnects, so a missing device can't lock the
     // candidate out of an attempt whose clock is already running.
     const chosen = defaultMic.current ? null : devices.micId;
-    try {
-      await joinWith(j, chosen);
-    } catch (e) {
-      if (!chosen) throw e;
+    await joinWithFallback(chosen, (mic) => joinWith(j, mic), () => {
       defaultMic.current = true;
       toast.warning("The microphone you chose isn't available, so your default microphone is used. Check the level on your tile.");
-      await joinWith(j, null);
-    }
+    });
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devices.micId]);
   const joinWith = async (j: Join, mic: string | null) => {
@@ -527,21 +521,14 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const aiState: AiState = speaking ? "speaking" : thinking ? "thinking" : "listening";
   const totalMs = durationMinutes ? durationMinutes * 60_000 : null;
   const elapsedPct = totalMs && remaining !== null ? Math.min(100, Math.max(0, 100 * (1 - remaining / Math.max(totalMs, remaining)))) : null;
-  // updateMic reports nothing back: check what the call says it uses a moment later, and say so if it didn't switch.
+  // Switch on the transport's Daily call object and report the outcome (lib/live-mic.ts).
   const useChosenMic = () => {
-    const c = client.current, t = transport.current, want = devices.micId;
-    if (!c || !t || !want) return;
-    const fail = () => toast.warning("Couldn't switch to the microphone you chose. Check it is plugged in, or carry on with the one shown on your tile.");
-    // DailyTransport.updateMic drops the promise (a failed switch becomes an unhandled rejection and nothing reports it),
-    // so switch on the transport's Daily call object directly and handle the outcome here.
-    const daily = t._daily;
-    if (!daily?.setInputDevicesAsync) { fail(); return; }
-    daily.setInputDevicesAsync({ audioDeviceId: want }).then((infos) => {
-      if (client.current !== c) return;
-      t._selectedMic = infos?.mic ?? t._selectedMic; // what the transport's own updateMic would record
-      if (infos?.mic?.deviceId) setActiveMic(infos.mic);
-      if (infos?.mic?.deviceId !== want) fail();
-    }, () => { if (client.current === c) fail(); });
+    const c = client.current, want = devices.micId;
+    if (!c || !want) return;
+    void switchMic(transport.current, want, {
+      isCurrent: () => client.current === c, onActive: setActiveMic,
+      onFail: () => toast.warning("Couldn't switch to the microphone you chose. Check it is plugged in, or carry on with the one shown on your tile."),
+    });
   };
   const toggleMute = () => { const m = !muted; mutedRef.current = m; setMuted(m); client.current?.enableMic(!m); };
   return (

@@ -193,6 +193,11 @@ saves), which needs the agent's dependencies and is skipped without them
 with the fixture transport (`apps/web/e2e/live-interview.spec.ts`): consent gate, ending early, countdown, refresh and rejoin,
 captions, finalisation and the ops transcript, plus the setup check (camera off by default, a refused camera never
 blocking the microphone), the call layout and controls, and the reviewer's analysis view.
+The fixture call has no media, so the microphone logic (`apps/web/lib/live-mic.ts`) is tested separately against a
+controlled stand-in for the Daily call object (`apps/web/e2e/live-mic.spec.ts`, no browser needed): a failed switch is
+reported once and never becomes an unhandled rejection, a slow switch isn't reported early, a different device reported by
+Daily is shown and flagged, a stale outcome is ignored, no global rejection handler is installed, and a chosen microphone
+that can't join falls back to the default once. Still for a spoken run with two microphones: the same paths on real Daily.
 
 ## Real-provider test (developer PC, 2026-12-08, PR 7)
 
