@@ -40,7 +40,7 @@ Sample CVs for the live demo are in [`backend/seed/samples/cvs/`](backend/seed/s
 Reset the demo data (database, uploaded files and queue). Stop the app first so nothing is in flight:
 
 ```bash
-docker compose stop web worker api
+docker compose stop web worker api live-agent   # live-agent only matters if the `live` profile is running
 docker compose run --rm api python -m seed --reset
 docker compose up -d
 ```
@@ -276,7 +276,9 @@ LLM_PROVIDER=openrouter OPENROUTER_API_KEY="$OR_KEY" \
 unset OR_KEY
 ```
 
-Without `LLM_PROVIDER=openrouter` the run uses fixture mode.
+Without a provider setting the run uses fixture mode. To check Bedrock instead, give `LLM_PROVIDER=bedrock` (and
+`AWS_REGION` plus credentials from the default chain) in place of the two OpenRouter settings, or drop the prefixes
+and rely on `backend/.env`.
 
 Check the printed `Provider:` line before relying on a result: in fixture mode the harness passes without calling a
 model. `live_capabilities` calls seven capabilities once each (CV parsing, assessment generation, grading, the
@@ -380,13 +382,17 @@ workers first, check that none is left, then start under the new configuration:
 ```bash
 docker compose stop api worker live-agent       # no new intake; no old worker reads the queue or claims live rooms
 docker compose ps --all api worker live-agent   # every one of them must show as exited (or absent) before you continue
-# edit .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY
-env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|OPENROUTER_API_KEY)='   # must print nothing: shell exports override .env
+# edit the root .env: LLM_PROVIDER / EMBEDDING_PROVIDER, remove OPENROUTER_API_KEY, and clear or translate every
+# *_MODEL override that holds an OpenRouter id (vendor/model): Bedrock rejects them and the API would not start
+env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|OPENROUTER_API_KEY|[A-Z_]*_MODEL)='   # must print nothing: shell exports override .env
+docker compose config api worker | grep -E 'PROVIDER|OPENROUTER_API_KEY|_MODEL'   # the values Compose will start with: check them before starting
 docker compose up -d --force-recreate api worker
 docker compose exec api python -c "from app.core.config import get_settings as g; s=g(); print(s.resolved_llm_provider, s.resolved_embedding_provider)"
                                         # confirm the new providers before reopening intake
 ```
 
+Run these from the repository root, where `docker-compose.yml` and the root `.env` are; `docker compose config`
+shows exactly what the new containers will receive, whatever shell or directory the values came from.
 `--force-recreate` on its own is not enough: Compose recreates `api` first and only replaces `worker` once the new
 `api` is healthy, so the old worker would overlap with the new intake. If a cutover is interrupted, repeat it from the
 `stop` step. Live interviews run only through OpenRouter, so leave the `live` profile stopped after moving to

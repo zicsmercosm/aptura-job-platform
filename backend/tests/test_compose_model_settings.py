@@ -59,6 +59,22 @@ def test_live_checks_do_not_leave_provider_overrides_in_the_shell():
     assert not exports, f"README exports provider settings: {exports}"
     cutover = readme[readme.index("**Switching away from OpenRouter**"):readme.index("**Running the extraction eval live**")]
     assert "env | grep" in cutover and "resolved_llm_provider" in cutover
+    config = cutover.index("docker compose config api worker")
+    assert config < cutover.index("docker compose up -d --force-recreate api worker"), \
+        "the effective configuration must be checked before the new api and worker start"
+    assert "_MODEL" in cutover[:config], "cutover must clear model overrides that hold OpenRouter ids"
     guide = (COMPOSE.parent / "docs" / "live-interviews.md").read_text()
     start = guide.index("LIVE_INTERVIEW_ENABLED=true docker compose --profile live up -d --build")
     assert "synthetic" in guide[start - 600:start], "live guide's real-provider start lacks the isolation warning"
+
+
+def test_demo_reset_stops_every_service_that_writes_demo_data():
+    """A reset deletes rooms, attempts and queue state: every long-running backend service, the live agent included,
+    must be stopped first, or a running call keeps writing to records the reset removed."""
+    compose = yaml.safe_load(COMPOSE.read_text())
+    backend = {name for name, svc in compose["services"].items()
+               if "DATABASE_URL" in (svc.get("environment") or {}) and name != "minio-init"}
+    readme = (COMPOSE.parent / "README.md").read_text()
+    reset = readme[readme.index("Reset the demo data"):readme.index("python -m seed --reset")]
+    stop = next(line for line in reset.splitlines() if line.startswith("docker compose stop "))
+    assert backend - set(stop.split("#")[0].split()) == set(), f"reset leaves running: {backend - set(stop.split())}"
