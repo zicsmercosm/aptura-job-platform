@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { Badge, Button, Callout, Card, Modal, SectionHeader, Select } from "@/components/ui";
 import { ApiError, api, post } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { type DailyLike, type MicInfo, joinWithFallback, switchMic } from "@/lib/live-mic";
+import { type DailyLike, type MicInfo, MicPreference, joinWithFallback, switchMic } from "@/lib/live-mic";
 
 type Segment = { seq: number; speaker: "interviewer" | "candidate" | "system"; kind: string; question_id: string | null; text: string;
   uncertain: boolean; interrupted: boolean; at: string | null };
@@ -314,7 +314,10 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const client = useRef<Client | null>(null);
   // The Daily transport of the current connection; its call object is used to switch microphones with error handling.
   const transport = useRef<DailyLike | null>(null);
-  const defaultMic = useRef(false); // set once the chosen microphone couldn't be used to join
+  const micPref = useRef(new MicPreference()); // default input after a failed join, until the candidate switches back
+  // Bumped when a connection attempt starts and when the page leaves or ends the call: a late failure of an older
+  // attempt can't start a new connection.
+  const session = useRef(0);
   const mutedRef = useRef(false); // survives reconnects: a muted candidate stays muted in the new connection
   const generation = useRef(0); // bumped on every teardown; a connection from an older generation is discarded
   const audio = useRef<HTMLAudioElement>(null);
@@ -329,20 +332,25 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     const c = client.current;
     client.current = null;
     transport.current = null;
+    setActiveMic(null); // a new connection reports its own input before the tile or the mismatch warning show it
     if (c) await c.disconnect().catch(() => undefined);
   }, []);
-  useEffect(() => () => { void teardown(); }, [teardown]);
+  /** Leave the call for good (page left, interview ended): also cancels any connection attempt still in progress. */
+  const stop = useCallback(async () => { session.current += 1; await teardown(); }, [teardown]);
+  useEffect(() => () => { void stop(); }, [stop]);
 
   const connect = useCallback(async (j: Join) => {
     if (j.transport === "fixture") { setConn("connected"); return; } // scripted, labelled test transport: no media at all
     // The chosen microphone is pinned as the audio source. If Daily can't join with it (unplugged, in use), join once
-    // more with the default input, and keep using the default on later reconnects, so a missing device can't lock the
-    // candidate out of an attempt whose clock is already running.
-    const chosen = defaultMic.current ? null : devices.micId;
+    // more with the default input, and keep using the default on later reconnects (saying so) until the candidate
+    // switches back successfully, so a missing device can't lock the candidate out of an attempt whose clock is running.
+    const mine = ++session.current;
+    const chosen = micPref.current.forJoin(devices.micId);
+    if (devices.micId && !chosen) toast.info("Reconnecting with your default microphone. Check the level on your tile.");
     await joinWithFallback(chosen, (mic) => joinWith(j, mic), () => {
-      defaultMic.current = true;
+      micPref.current.fellBack();
       toast.warning("The microphone you chose isn't available, so your default microphone is used. Check the level on your tile.");
-    });
+    }, () => session.current === mine);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devices.micId]);
   const joinWith = async (j: Join, mic: string | null) => {
@@ -423,7 +431,7 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   });
   const end = useMutation({
     mutationFn: () => post<LiveState>(`/me/interviews/${id}/live/end`),
-    onSuccess: async (v) => { qc.setQueryData(["interview-live", id], v); setConfirmEnd(false); await teardown(); setConn("ended"); void qc.invalidateQueries({ queryKey: ["interview", id] }); },
+    onSuccess: async (v) => { qc.setQueryData(["interview-live", id], v); setConfirmEnd(false); await stop(); setConn("ended"); void qc.invalidateQueries({ queryKey: ["interview", id] }); },
     // The server may take a few seconds to save the last answer: the page shows "Finishing" until it reports ended.
     onError: (e) => toast.error((e as Error).message),
   });
@@ -436,9 +444,9 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   // The server says it's over (deadline, completed, ended elsewhere): leave the call and show the outcome.
   useEffect(() => {
     if (!ended) return;
-    void teardown().then(() => setConn((c) => (c === "idle" ? c : "ended")));
+    void stop().then(() => setConn((c) => (c === "idle" ? c : "ended")));
     void qc.invalidateQueries({ queryKey: ["interview", id] });
-  }, [ended, teardown, qc, id]);
+  }, [ended, stop, qc, id]);
   useEffect(() => { if (remaining !== null && remaining <= 60_000 && remaining > 0) setWarning(true); }, [remaining]);
   // A dropped connection within the time limit: rejoin with a fresh token (the deadline never moves).
   const reconnect = () => { setConn("reconnecting"); join.mutate(); };
@@ -528,7 +536,7 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     void switchMic(transport.current, want, {
       isCurrent: () => client.current === c, onActive: setActiveMic,
       onFail: () => toast.warning("Couldn't switch to the microphone you chose. Check it is plugged in, or carry on with the one shown on your tile."),
-    });
+    }).then((r) => { if (r === "switched") micPref.current.switched(); }); // an acknowledged choice holds on reconnects
   };
   const toggleMute = () => { const m = !muted; mutedRef.current = m; setMuted(m); client.current?.enableMic(!m); };
   return (

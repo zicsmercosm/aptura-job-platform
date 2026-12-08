@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type DailyLike, joinWithFallback, switchMic } from "../lib/live-mic";
+import { type DailyLike, MicPreference, joinWithFallback, switchMic } from "../lib/live-mic";
 
 // Controlled Daily transport: the fixture call has no media, so the microphone paths are checked here against a
 // stand-in for the transport's Daily call object whose switch promise the test settles.
@@ -106,5 +106,42 @@ test.describe("live call microphone (controlled transport)", () => {
     let fallbacks = 0;
     await expect(joinWithFallback("usb-mic", async () => { throw new Error("network"); }, () => fallbacks++)).rejects.toThrow("network");
     expect(fallbacks).toBe(1);
+  });
+
+  test("a join that fails after the page left the call doesn't start a default-input connection", async () => {
+    const joins: (string | null)[] = [];
+    let owned = true, fallbacks = 0;
+    await joinWithFallback("usb-mic", async (mic) => {
+      joins.push(mic);
+      owned = false; // the page tears the call down while the chosen-mic join is still pending
+      throw new Error("left");
+    }, () => fallbacks++, () => owned);
+    expect(joins).toEqual(["usb-mic"]);
+    expect(fallbacks).toBe(0);
+  });
+
+  test("after a fallback, a successful switch back pins the chosen microphone on later reconnects", async () => {
+    const pref = new MicPreference();
+    expect(pref.forJoin("usb-mic")).toBe("usb-mic");
+    await joinWithFallback(pref.forJoin("usb-mic"), async (mic) => { if (mic) throw new Error("NotFoundError"); }, () => pref.fellBack());
+    expect(pref.onDefault).toBe(true);
+    expect(pref.forJoin("usb-mic")).toBeNull(); // reconnects keep the default while the choice is unavailable
+    const { t, settle } = controlled();
+    const p = switchMic(t, "usb-mic", { isCurrent: () => true, onActive: () => {}, onFail: () => {} });
+    settle().ok({ mic: { deviceId: "usb-mic" } });
+    if ((await p) === "switched") pref.switched();
+    expect(pref.forJoin("usb-mic")).toBe("usb-mic"); // the acknowledged choice holds on the next reconnect
+  });
+
+  test("a switch that fails or lands elsewhere keeps the default for reconnects", async () => {
+    for (const outcome of ["fail", "different"] as const) {
+      const pref = new MicPreference();
+      pref.fellBack();
+      const { t, settle } = controlled();
+      const p = switchMic(t, "usb-mic", { isCurrent: () => true, onActive: () => {}, onFail: () => {} });
+      if (outcome === "fail") settle().fail(new Error("NotReadableError")); else settle().ok({ mic: { deviceId: "laptop-mic" } });
+      if ((await p) === "switched") pref.switched();
+      expect(pref.forJoin("usb-mic")).toBeNull();
+    }
   });
 });

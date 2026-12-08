@@ -16,14 +16,33 @@ export async function joinWithFallback(
   chosen: string | null,
   join: (mic: string | null) => Promise<void>,
   onFallback: () => void,
+  stillOwned: () => boolean = () => true,
 ): Promise<void> {
   try {
     await join(chosen);
   } catch (e) {
+    // The retry inherits the original join's cancellation: once the page has left or ended the call, a late rejection
+    // from the chosen microphone must not start a new (default-input) connection with the already-issued token.
+    if (!stillOwned()) return;
     if (!chosen) throw e;
     onFallback();
+    if (!stillOwned()) return;
     await join(null);
   }
+}
+
+/**
+ * Which microphone the next join pins. After a fallback the default input is used on reconnects; once the candidate
+ * switches back to their choice successfully, that acknowledged choice is pinned again on later reconnects.
+ */
+export class MicPreference {
+  private useDefault = false;
+  /** The device to pin for a join, or null for the default input. */
+  forJoin(chosen: string | null): string | null { return this.useDefault ? null : chosen; }
+  /** True when the next join uses the default input because the chosen one failed earlier. */
+  get onDefault(): boolean { return this.useDefault; }
+  fellBack(): void { this.useDefault = true; }
+  switched(): void { this.useDefault = false; }
 }
 
 /**

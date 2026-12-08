@@ -49,7 +49,10 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
   call reports in use; if it differs from the chosen one, a warning offers to switch back (on the Daily call object
   itself, so a failed or partial switch is reported, never left as an unhandled rejection). If Daily can't join
   with the chosen microphone (unplugged, in use), the call joins with the default input instead and says so, and
-  later reconnects keep the default, so a missing device can't lock the candidate out of a running attempt. The browser can't prove
+  later reconnects keep the default (each one says so) until the candidate switches back successfully; that choice is
+  then pinned again on reconnects. The tile's device report is cleared on every reconnect, so it and the mismatch
+  warning only show what the new connection reports. Leaving or ending the call cancels a pending join, so a late
+  failure can't start a default-input connection afterwards. A missing device can't lock the candidate out of a running attempt. The browser can't prove
   which physical device is used beyond what it reports.
 - **Call layout**: an AI interviewer panel (a neutral mark with audio-driven bars and a Speaking / Considering your
   answer / Listening state; never a face or avatar) next to the candidate's own tile (local camera or a placeholder,
@@ -197,7 +200,7 @@ The fixture call has no media, so the microphone logic (`apps/web/lib/live-mic.t
 controlled stand-in for the Daily call object (`apps/web/e2e/live-mic.spec.ts`, no browser needed): a failed switch is
 reported once and never becomes an unhandled rejection, a slow switch isn't reported early, a different device reported by
 Daily is shown and flagged, a stale outcome is ignored, no global rejection handler is installed, and a chosen microphone
-that can't join falls back to the default once. Still for a spoken run with two microphones: the same paths on real Daily.
+that can't join falls back to the default once, a join cancelled by leaving the page never retries, and a successful switch back pins the choice for later reconnects. Still for a spoken run with two microphones: the same paths on real Daily.
 
 ## Real-provider test (developer PC, 2026-12-08, PR 7)
 
@@ -235,7 +238,10 @@ PR 7 commit (ef180b9).
 - Evaluation lock: the evaluation holds the interview row lock through its provider call, as before; when the
   detailed analysis is truncated, the scores-only retry runs under the same lock, so a manual decision on that
   interview can wait for one extra provider call (bounded by the client timeout). A manual decision takes the
-  expert's decision lock before waiting for that row, so other decisions for the same expert can wait too. Accepted for now: splitting the
+  expert's decision lock before waiting for that row, so other work that needs that lock can wait too: other decisions
+  for the same expert, an expert starting a separate assessment, or a new qualification requirement for them, even
+  though none of these asks for an evaluation (and also when the retry fails). Provider timeouts bound each request, not
+  the total lock wait. Accepted for now: splitting the
   evaluation into a lock-free provider call and a short locked save would remove it.
 - Admission: new joins take one database lock that is held through Daily room creation, token issue and the
   commit, so slots can't be oversubscribed. A slow Daily call (at most 15 s, the client timeout) delays other

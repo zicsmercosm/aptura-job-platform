@@ -147,6 +147,9 @@ test("live interview: consent, scripted conversation, review transcript", async 
   await points.getByRole("button", { name: "“describing the approach step by step”" }).click();
   await expect(t.locator("li.ring-2")).toContainText("question 2");
   await expect(ops.getByTestId("advice-limit")).toContainText("not that it supports the note");
+  // The assurance matches the actual control: text-only scoring and a word filter that can miss paraphrases.
+  await expect(ops.getByTestId("content-limit")).toContainText("can miss a paraphrase");
+  await expect(ops.getByText("are never analysed")).toHaveCount(0);
   // The same words said twice within one question: no single line is the source, so the jump goes to the question.
   const liveSeg = real.live?.transcript?.find((x: { speaker: string; question_id: string; text: string }) => x.speaker === "candidate" && x.question_id === real.questions[1].id && x.text.includes("describing the approach step by step"));
   expect(liveSeg).toBeTruthy();

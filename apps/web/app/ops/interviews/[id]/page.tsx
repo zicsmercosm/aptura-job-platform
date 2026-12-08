@@ -212,7 +212,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                 {!!ev.dropped_unsupported_items && <p className="text-xs text-warning">{ev.dropped_unsupported_items} unsupported point(s) dropped (no verifiable quote or unknown question).</p>}
                 {ev.analysis_omitted && <p className="text-xs text-warning">{ev.analysis_omitted}</p>}
                 {!!ev.removed_non_job_text && <p className="text-xs text-warning">{ev.removed_non_job_text} remark(s) removed: they were about the person, not the answer.</p>}
-                <p className="text-xs text-muted">Judged on answer content only. Voice, accent, appearance, emotion and personality are never analysed.</p>
+                <p className="text-xs text-muted" data-testid="content-limit">Scored from the transcript text only: no audio, video or camera image is sent to the AI. Remarks about the person are removed by a word filter after the AI writes them, which can miss a paraphrase and can&apos;t show whether such a view affected a score, so check every note and score against the answer.</p>
                 <p className="text-xs text-muted" data-testid="advice-limit">Advisory. Each quote is checked to be the candidate&apos;s own words for that question, but not that it supports the note next to it. Read the answer before relying on a note.</p>
               </>
             )}
