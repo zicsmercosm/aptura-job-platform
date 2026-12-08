@@ -173,7 +173,7 @@ export default function OpsInterview({ params }: { params: Promise<{ id: string 
                       </li>))}
                   </ol>
                 ) : null}
-                {a.transcript_source === "live" && !!a.exchange?.length && !a.exchange.some((x) => x.speaker === "candidate") &&
+                {a.transcript_source === "live" && !!a.exchange?.length && !a.exchange.some((x) => x.speaker === "candidate" && x.kind === "answer" && !!x.text?.trim()) &&
                   <p className="text-sm text-muted" data-testid="question-unanswered">Asked, but not answered in the live interview</p>}
                 {a.transcript_source === "live" && a.exchange?.length ? null : a.text ? <div className={`whitespace-pre-wrap rounded-lg p-3 text-sm leading-relaxed ${a.transcript_source === "simulated" ? "border border-warning-border bg-warning-soft" : "bg-surface-2"}`}>{a.transcript_source === "simulated" && <p className="mb-1.5"><Badge tone="warning">Simulated transcript, not scored</Badge></p>}{a.text}</div>
                   : <p className="text-sm text-muted">{a.transcript_source === "live" || s.live ? "Not reached in the live interview" : "No written answer"}</p>}

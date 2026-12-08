@@ -77,7 +77,8 @@ appearance, eye contact, facial expression, body language, confidence as a trait
 four dimensions are scored as before, separately, with no composite. Technical terms that contain those words (voice
 activity detection, passive voice, emotion recognition, accented characters, confidence intervals) are kept. The
 word list backs up the prompt; it can't catch every paraphrase, so the reviewer still reads the advice against the
-transcript. Over-long or extra advisory items are cut to size rather than failing the whole evaluation, and the
+transcript. Over-long or extra advisory items are cut to size, and a malformed advisory entry (an unknown gap kind, a missing
+field) is dropped and counted, rather than failing the whole evaluation, and the
 per-question list has room for every main and follow-up question. If the whole analysis still doesn't fit in one
 response, the evaluation is asked again for scores only and says so, so an oversized analysis never costs the scores.
 A dimension quote (which has no question) links only when exactly one scored answer contains it, and a quote

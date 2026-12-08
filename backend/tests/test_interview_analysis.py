@@ -239,3 +239,36 @@ def test_round2_stray_entries_never_push_a_real_question_out_of_the_analysis():
     res = _analysis(out, [{"question_id": f"q{i}", "answer": "a", "candidate_text": "a"} for i in range(25)])
     assert [x["question_id"] for x in res["per_question"]] == [f"q{i}" for i in range(25)]
     assert res["dropped"]["unsupported_items"] == 8
+
+
+def test_round6_a_malformed_advisory_entry_never_costs_the_scores(ops, monkeypatch):
+    """A gap with an unknown kind (or any malformed advisory entry) used to fail validation of the whole response, so
+    valid scores were lost. Now the entry is dropped and counted; the scores and the valid advice are kept."""
+    from app.integrations.ai.base import AIOutputError
+
+    _, s = submitted_written(ops)
+    raw = {"dimensions": [{"dimension": "relevance", "score": 4, "evidence": ["EXPLAIN ANALYZE"], "rationale": "Relevant."}],
+           "summary": "Relevant answers.",
+           "per_question": [{"question_id": "q1", "answered": True}, {"answered": "maybe?"}],
+           "strengths": [{"question_id": "q1", "point": "Knows idempotent consumers", "evidence": ["idempotency key"]}],
+           "knowledge_gaps": [{"question_id": "q1", "point": "Retention not covered", "kind": "partially_correct"},
+                              {"question_id": "q1", "point": "Didn't say how long processed ids are kept"}],
+           "follow_up_questions": "not a list"}
+
+    class Fake:
+        name = "openrouter"
+
+        def structured(self, capability, system, user, tool, schema):
+            try:
+                out = schema.model_validate(raw)
+            except Exception as exc:  # what the providers do with a schema failure
+                raise AIOutputError(f"invalid output: {exc}") from None
+            return StructuredResult(output=out, source="ai", model_id="m", usage={})
+
+    monkeypatch.setattr("app.modules.ai_usage.service.get_llm", lambda: Fake())
+    ev = ops.ok("POST", f"{API}/ops/interviews/{s['id']}/evaluate")["evaluation"]
+    assert ev["source"] == "ai" and ev["dimensions"][0]["score"] == 4
+    assert [g["point"] for g in ev["knowledge_gaps"]] == ["Didn't say how long processed ids are kept"]
+    assert [x["question_id"] for x in ev["per_question"]] == ["q1"]
+    assert ev["strengths"][0]["point"] == "Knows idempotent consumers" and ev["follow_up_questions"] == []
+    assert ev["dropped_unsupported_items"] == 3  # the unknown gap kind, the malformed per-question entry, the non-list

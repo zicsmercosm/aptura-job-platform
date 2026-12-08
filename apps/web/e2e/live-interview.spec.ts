@@ -117,7 +117,9 @@ test("live interview: consent, scripted conversation, review transcript", async 
       { question: "Unbound suggestion", question_id: null, probes: "" }],
     removed_non_job_text: 1 };
   // From the first real-provider run: the call ended right after Q2 was asked, and the model id is lower case.
-  const q2Asked = { transcript_source: "live", text: "", exchange: [{ speaker: "interviewer", kind: "question", text: real.questions[1].prompt }] };
+  // A candidate remark ("could you repeat that?") is not an answer: the label still shows.
+  const q2Asked = { transcript_source: "live", text: "", exchange: [{ speaker: "interviewer", kind: "question", text: real.questions[1].prompt },
+    { speaker: "candidate", kind: "remark", text: "Sorry, could you repeat that?" }] };
   const liveMock = real.live?.room ? { ...real.live, room: { ...real.live.room, telemetry: { ...(real.live.room.telemetry ?? {}), model: "anthropic/claude-haiku-5.5" } } } : real.live;
   await ops.route(`**/api/v1/ops/interviews/${id}`, async (r) => r.fulfill({ json: { ...real, status: "evaluated", evaluation: v2, live: liveMock,
     answers: { ...real.answers, [real.questions[1].id]: q2Asked } } }));

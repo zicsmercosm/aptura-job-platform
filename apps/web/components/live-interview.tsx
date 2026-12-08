@@ -503,6 +503,18 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const aiState: AiState = speaking ? "speaking" : thinking ? "thinking" : "listening";
   const totalMs = durationMinutes ? durationMinutes * 60_000 : null;
   const elapsedPct = totalMs && remaining !== null ? Math.min(100, Math.max(0, 100 * (1 - remaining / Math.max(totalMs, remaining)))) : null;
+  // updateMic reports nothing back: check what the call says it uses a moment later, and say so if it didn't switch.
+  const useChosenMic = () => {
+    const c = client.current, want = devices.micId;
+    if (!c || !want) return;
+    try { c.updateMic(want); } catch { /* checked below */ }
+    setTimeout(() => {
+      if (client.current !== c) return;
+      const sel = c.selectedMic;
+      if (sel?.deviceId) setActiveMic(sel);
+      if (sel?.deviceId !== want) toast.warning("Couldn't switch to the microphone you chose. Check it is plugged in, or carry on with the one shown on your tile.");
+    }, 1500);
+  };
   const toggleMute = () => { const m = !muted; mutedRef.current = m; setMuted(m); client.current?.enableMic(!m); };
   return (
     <div className="space-y-4" data-testid="live-call">
@@ -546,7 +558,7 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
             <p className="text-xs text-muted">Question {question.n} of {question.total}</p><p className="font-medium">{question.text}</p></div>}
           {!!devices.micId && !!activeMic?.deviceId && activeMic.deviceId !== devices.micId && (
             <div data-testid="mic-mismatch"><Callout tone="warning" title="A different microphone is in use"
-              action={<Button size="sm" variant="ghost" onClick={() => client.current?.updateMic(devices.micId!)}>Use the one I chose</Button>}>
+              action={<Button size="sm" variant="ghost" onClick={useChosenMic}>Use the one I chose</Button>}>
               The call is using {activeMic.label || "another microphone"}, not the one you chose in the setup check.
             </Callout></div>)}
           {muted && <p className="text-sm text-warning" role="status">You&apos;re muted. The interviewer can&apos;t hear you.</p>}

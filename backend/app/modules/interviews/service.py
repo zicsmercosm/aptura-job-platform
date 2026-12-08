@@ -14,7 +14,7 @@ import uuid
 from datetime import timedelta
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, TypeAdapter, ValidationError, model_validator
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -130,6 +130,38 @@ class InterviewEvaluation(BaseModel):
     strengths: Clip(list[Strength], 5) = Field(default_factory=list)
     knowledge_gaps: Clip(list[KnowledgeGap], 5) = Field(default_factory=list)
     follow_up_questions: Clip(list[FollowUp], 3) = Field(default_factory=list)
+    _malformed_advice: int = PrivateAttr(default=0)
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def _advice_never_blocks_scores(cls, data, handler):
+        """The advisory lists are extra; the scores are what the reviewer needs. A malformed advisory entry (an unknown
+        gap kind, a missing field) is dropped and counted rather than failing the whole response."""
+        bad = 0
+        if isinstance(data, dict):
+            data = dict(data)
+            for key, item_type in _ADVICE_ITEMS.items():
+                items = data.get(key)
+                if not isinstance(items, list):
+                    if key in data and items is not None:
+                        data.pop(key)
+                        bad += 1
+                    continue
+                kept = []
+                for it in items:
+                    try:
+                        TypeAdapter(item_type).validate_python(it)
+                        kept.append(it)
+                    except ValidationError:
+                        bad += 1
+                data[key] = kept
+        out = handler(data)
+        out._malformed_advice = bad
+        return out
+
+
+_ADVICE_ITEMS = {"per_question": QuestionAnalysis, "strengths": Strength, "knowledge_gaps": KnowledgeGap,
+                 "follow_up_questions": FollowUp}
 
 
 class ScoresOnly(BaseModel):
@@ -177,7 +209,7 @@ def _analysis(out: "InterviewEvaluation", scorable: list[dict]) -> dict:
     dropped, a follow-up not tied to a scored question is dropped, and free text about anything other than the answer
     content is removed."""
     corpus = {i["question_id"]: i.get("candidate_text") or i["answer"] or "" for i in scorable}
-    dropped = {"unverified_evidence": 0, "unsupported_items": 0, "non_job_text": 0}
+    dropped = {"unverified_evidence": 0, "unsupported_items": getattr(out, "_malformed_advice", 0), "non_job_text": 0}
 
     def quotes(qid: str, items: list[str]) -> list[str]:
         ok = _verified(items, corpus.get(qid, ""))
