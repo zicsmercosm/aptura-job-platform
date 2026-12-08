@@ -375,7 +375,9 @@ values together, from the same inputs the recreation will use. If a replacement 
 the inputs and recreate the services; restarting with the same environment does not help. Startup only checks that
 an id fits the provider, not that the provider can serve it, and the health check makes no model call: before
 serving traffic, run the live capability check below (or use each changed capability once) after setting one of
-these five for the first time.
+these five for the first time. That check reads `backend/.env`, not the root `.env`, so give it the same five model
+values that `docker compose config` printed (as command prefixes, like the provider settings); otherwise it tests
+the default model while the containers use another.
 
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
 the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.

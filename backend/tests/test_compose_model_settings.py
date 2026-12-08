@@ -98,3 +98,5 @@ def test_readme_upgrade_note_names_every_newly_forwarded_model_setting():
     assert "LLM_PROVIDER" in note and "grep -E 'PROVIDER|_MODEL'" in note
     # Startup validation is not a routing check: a model call is needed before traffic (CodeRabbit round 5).
     assert "live capability check" in note
+    # ...with the model values Compose uses, since the check reads backend/.env, not the root .env (round 6).
+    assert "reads `backend/.env`, not the root `.env`" in note and "same five model" in note
