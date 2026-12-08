@@ -16,9 +16,10 @@ which no cleanup can prevent), then switch traffic:
 so a demoted user could still read the staff alerts they kept. It also deletes those (back-office links, platform
 audiences, quarantined rows); their personal (expert-facing) notifications are kept.
 
-It also releases open staffing offers their request can no longer take (a task-based request retargeted below what
-is filled plus the offer): the upgraded API releases those when the expert answers, but the old API would let the
-expert accept them.
+It also lists and releases open staffing offers the old API can't settle correctly: offers beyond what their request
+still needs (each request keeps its oldest offers up to the remaining minutes; the old API would let every one be
+accepted), and offers whose project asks a staffing declaration the expert hasn't made (the old API can't take it
+with the answer, so they could only expire). Ops make fresh offers once the upgraded API is back.
 
 Only rows the upgraded reader already hides from their recipient are removed: admins' and experts' notifications
 are kept, and so is anything an ops user can still read. Deleted alerts don't come back if access is re-granted
@@ -90,13 +91,16 @@ def main(argv: list[str] | None = None) -> int:
     with SessionLocal() as db:
         if not args.apply:
             print(f"{count_hidden(db, args.staff_alerts)} {what}; --apply deletes them")
-            print(f"{len(staffing.unfit_offers(db))} open staffing offers their request no longer needs; --apply releases them")
+            unfit = staffing.unfit_offers(db)
+            print(f"{len(unfit)} open staffing offers the old API can't settle correctly; --apply releases them")
+            for res, why in unfit:
+                print(f"  offer {res.id} (request {res.staffing_request_id}, expert {res.expert_id}): {why}")
             return 0
         n = purge_hidden(db, args.staff_alerts)
         released = staffing.release_unfit_offers(db)
         db.commit()
     print(f"Deleted {n} {what}")
-    print(f"Released {released} open staffing offers their request no longer needs")
+    print(f"Released {released} open staffing offers the old API can't settle correctly")
     return 0
 
 

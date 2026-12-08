@@ -67,3 +67,39 @@ def test_withdrawal_settles_an_offer_that_expires_during_it(ops, monkeypatch):  
         db.rollback()  # the withdrawal fails later: nothing it settled may have been committed separately
     with SessionLocal() as db:
         assert db.scalar(select(AllocationReservation.status).where(AllocationReservation.id == uuid.UUID(offer["id"]))) == "offered"
+
+
+def test_rollback_preparation_keeps_only_the_offers_a_reduced_request_still_needs(ops):  # noqa: F811
+    """Round 28: two 5h offers on one 10h request cut to 5h; the oldest is kept, the other released."""
+    from tests.test_staffing_interest import member as add_member
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "R28 Atlas", "capacity": 5})
+    req = request(ops, p, hours=10)
+    offers = []
+    for i in range(2):
+        e, eid = add_member(ops, p, f"r28m{i}@test.dev", f"R28 Member {i}", hours=10)
+        e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
+        offers.append(ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201,
+                             json={"expert_id": eid, "hours": 5}))
+    with SessionLocal() as db:
+        db.execute(text("UPDATE staffing_requests SET minutes = 300 WHERE id = :r"), {"r": uuid.UUID(req["id"])})
+        db.commit()
+    assert prepare_rollback.main(["--apply"]) == 0
+    with SessionLocal() as db:
+        statuses = [db.get(AllocationReservation, uuid.UUID(o["id"])).status for o in offers]
+    assert statuses == ["offered", "released"]
+
+
+def test_rollback_preparation_releases_offers_awaiting_a_staffing_declaration(ops):  # noqa: F811
+    """Round 28: the old API requires the declaration but can't take it with the answer."""
+    from tests.test_staffing_interest import _publish_policy, member as add_member
+
+    p = ops.ok("POST", f"{API}/ops/projects", 201, json={"name": "R28 Borealis", "capacity": 5})
+    e, eid = add_member(ops, p, "r28decl@test.dev", "R28 Decl", hours=10)
+    _publish_policy(ops, p["id"], ["client_confidentiality"], ["staffing"])
+    e.ok("PUT", f"{API}/me/availability/{NEXT}", json={"hours": 30})
+    req = request(ops, p, hours=10)
+    offer = ops.ok("POST", f"{API}/ops/staffing-requests/{req['id']}/offers", 201, json={"expert_id": eid, "hours": 5})
+    assert prepare_rollback.main(["--apply"]) == 0
+    with SessionLocal() as db:
+        assert db.get(AllocationReservation, uuid.UUID(offer["id"])).status == "released"

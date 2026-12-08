@@ -408,19 +408,34 @@ def my_offers(db: Session, expert: ExpertProfile) -> list[dict]:
              "declarations": outstanding(x)} for x in rows]
 
 
-def unfit_offers(db: Session) -> list[AllocationReservation]:
-    """Open staffing offers that their request can no longer take (retargeted below what is filled plus this offer,
-    or other offers accepted meanwhile). The upgraded API releases such an offer when the expert answers; an older
-    API (during a rollback) would let the expert accept it, so the rollback preparation releases them first."""
-    out = []
+def unfit_offers(db: Session) -> list[tuple[AllocationReservation, str]]:
+    """Open staffing offers an older API (during a rollback) would handle wrongly, with the reason:
+    * "request_filled": together with the other open offers on the request, more than it still needs (retargeted
+      below what is filled plus its offers, or other offers accepted meanwhile). Each request keeps its oldest
+      offers up to the remaining minutes; the upgraded API releases the rest when the expert answers, the old API
+      would let all of them be accepted.
+    * "declaration_needed": the project asks a staffing declaration the expert hasn't made yet. The old API still
+      requires it but can't take it with the answer, so the offer could only expire there.
+    The rollback preparation releases them first, so ops can make fresh offers once the upgraded API is back."""
+    from app.modules.compliance import policy as cp
+
     rows = db.scalars(select(AllocationReservation).where(AllocationReservation.status == "offered")
-                      .order_by(AllocationReservation.id)).all()
+                      .order_by(AllocationReservation.staffing_request_id, AllocationReservation.created_at,
+                                AllocationReservation.id)).all()
+    out, budget = [], {}
     for row in rows:
         r = db.get(StaffingRequest, row.staffing_request_id)
-        s = summary(db, r)
-        filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
-        if filled + row.minutes > r.minutes:
-            out.append(row)
+        if r.id not in budget:
+            s = summary(db, r)
+            filled = s["accepted_minutes"] if r.mode == "incremental" else s["project_allocated_minutes"]
+            budget[r.id] = r.minutes - filled
+        if row.minutes > budget[r.id]:
+            out.append((row, "request_filled"))
+            continue
+        budget[r.id] -= row.minutes
+        m = db.get(ProjectMembership, row.membership_id)
+        if m is not None and cp.declared(db, "membership", m.id, cp.project_declarations(db, m.project_id, STAFFING_WORKFLOWS)):
+            out.append((row, "declaration_needed"))
     return out
 
 
@@ -429,7 +444,7 @@ def release_unfit_offers(db: Session) -> int:
     from app.modules.workforce import interest
 
     n = 0
-    for row in unfit_offers(db):
+    for row, why in unfit_offers(db):
         get_locked(db, StaffingRequest, row.staffing_request_id)
         get_locked(db, ProjectMembership, row.membership_id)
         res = get_locked(db, AllocationReservation, row.id)
@@ -437,8 +452,10 @@ def release_unfit_offers(db: Session) -> int:
             continue
         res.status = "released"
         audit.record(db, actor_id=None, entity_type="allocation_reservation", entity_id=res.id, expert_id=res.expert_id,
-                     action="staffing_offer_released", reason="Released before a rollback: the request no longer needs these hours",
-                     meta={"offer_minutes": res.minutes})
+                     action="staffing_offer_released",
+                     reason="Released before a rollback: " + ("the request no longer needs these hours" if why == "request_filled"
+                                                              else "the expert must make a project declaration first"),
+                     meta={"offer_minutes": res.minutes, "why": why})
         interest.offer_answered(db, res)
         _refresh_status(db, db.get(StaffingRequest, res.staffing_request_id))
         n += 1
