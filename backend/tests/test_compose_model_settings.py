@@ -92,3 +92,5 @@ def test_readme_upgrade_note_names_every_newly_forwarded_model_setting():
     for name in ("ASSESSMENT_GENERATION_MODEL", "ASSISTANT_MODEL", "INTERVIEW_EVALUATION_MODEL",
                  "INTEGRITY_FOLLOWUPS_MODEL", "COMPLIANCE_ASSISTANT_MODEL"):
         assert f"`{name}`" in note, name
+    # The effective configuration, not only .env: a shell export overrides .env (CodeRabbit round 3).
+    assert "docker compose config api worker" in note and "env | grep" in note

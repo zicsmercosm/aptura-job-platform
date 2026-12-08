@@ -368,6 +368,10 @@ and `LIVE_INTERVIEW_MODEL` (used by the live agent).
 now passes them to the containers. Before recreating the containers, check those five in `.env` against the
 configured provider (blank in fixture mode, a `vendor/model` id for OpenRouter, a Bedrock id for Bedrock), the same
 check as in the provider cutover below; a value the provider rejects now stops the API and worker from starting.
+Check the values Compose will actually use, not only `.env`, even when the provider stays the same: a shell export
+overrides `.env`. `env | grep -E '^[A-Z_]*_MODEL='` must print nothing, and
+`docker compose config api worker | grep _MODEL` shows the effective values. If a replacement fails to start, correct
+the inputs and recreate the services; restarting with the same environment does not help.
 
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
 the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.
