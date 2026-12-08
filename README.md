@@ -11,6 +11,10 @@ default ([docs/live-interviews.md](docs/live-interviews.md)). Built for the work
 [docs/architecture.md](docs/architecture.md) and the as-built summary is in
 [docs/ARCHITECTURE_NOTE.md](docs/ARCHITECTURE_NOTE.md). Decisions are recorded in [docs/adr](docs/adr).
 
+**Handover:** [docs/FINAL_HANDOVER.md](docs/FINAL_HANDOVER.md) has the feature matrix, the release-audit test results
+(what was run and what was not), demo instructions, known limitations and what production would still need. This is a
+trial build tested with synthetic data; it is not production-ready.
+
 ## Quick start (Docker, no AWS account needed)
 
 ```bash
@@ -114,7 +118,7 @@ entered them to approve.
    approve a record she entered; sign in as `finance@aptura.dev` to approve. Weeks with no task-platform data show as
    unavailable, not zero.
 6. **Interviews.** *Ops → Interviews*: Tom Becker has an async interview waiting. Sign in as `tom.becker@example.com`,
-   answer in writing or record audio, submit. Back in ops, *Suggest scores* (written answers only, four separate
+   answer in writing or record audio, submit. Back in ops, *Evaluate* (AI suggestions; written answers only, four separate
    dimensions; fixture mode gives none), then record the decision with a reason.
 
 7. **Assessment declarations and drafts.** Start any published assessment as an expert: answers save to the server as
@@ -248,7 +252,9 @@ resetting that database. For a new expert, register any `@example.com` address a
 
 ```bash
 (cd backend && .venv/bin/python -m pytest -q)     # API journey + rules against real Postgres (uses expert_sourcing_test DB)
-(cd apps/web && npm run lint)                     # typegen + tsc
+(cd backend && .venv/bin/alembic check)           # models match the migrations (against a migrated database)
+(cd apps/web && npm run lint)                     # typegen + tsc (no ESLint rules are configured)
+(cd apps/web && npm run build)                    # production build
 (cd apps/web && npx playwright install chromium && npx playwright test)   # browser journeys; needs a freshly seeded running stack
 (cd backend && .venv/bin/python -m evals.cv_extraction)   # CV extraction eval (see below); add --holdout for unseen CVs
 ```
@@ -300,7 +306,10 @@ missed refusals and leakage in independent-work mode. Results: [docs/evals](docs
   project-scoped ops, switching, Team access and the expert opportunity card (`project-scope.spec.ts`), per-task
   projects (`task-based.spec.ts`), the live interview call layout, captions and ops review with the fixture transport
   (`live-interview.spec.ts`, `live-mic.spec.ts`), and regressions from review rounds (`regressions.spec.ts`,
-  `review-round*.spec.ts`).
+  `review-round*.spec.ts`) and from the final release audit (`release-audit.spec.ts`).
+- **Last full run** (release audit, 8 December 2026, fresh seed): backend 445 passed and 1 skipped (the live pipeline
+  file, which passes with `requirements-live.txt` installed), Playwright 52 of 52. Details and what was not run:
+  [docs/FINAL_HANDOVER.md](docs/FINAL_HANDOVER.md#test-results).
 - **Final-product API tests** cover the operational week and DST, carry-forward of commitments only, reductions to review,
   double-allocation under concurrent offers, scheduler idempotency, visibility and invite-only access, links that never
   grant access, attribution, Project Hub audiences, assistant restricted mode and prompt-injection handling, four-eyes
@@ -353,6 +362,22 @@ to use the default: `CV_PARSER_MODEL`, `GRADING_MODEL`, `ASSESSMENT_GENERATION_M
 `ASSISTANT_RESTRICTED_MODEL`, `ASSISTANT_GUARD_MODEL`, `INTERVIEW_EVALUATION_MODEL`, `INTERVIEW_FOLLOWUP_MODEL`,
 `INTERVIEW_DRAFT_MODEL`, `INTEGRITY_FOLLOWUPS_MODEL`, `COMPLIANCE_ASSISTANT_MODEL`, `JOB_DESCRIPTION_DRAFT_MODEL`
 and `LIVE_INTERVIEW_MODEL` (used by the live agent).
+
+**Upgrading an existing Compose deployment to this release:** Compose used to drop `ASSESSMENT_GENERATION_MODEL`,
+`ASSISTANT_MODEL`, `INTERVIEW_EVALUATION_MODEL`, `INTEGRITY_FOLLOWUPS_MODEL` and `COMPLIANCE_ASSISTANT_MODEL`; it
+now passes them to the containers. Before recreating the containers, check those five in `.env` against the
+configured provider (blank in fixture mode, a `vendor/model` id for OpenRouter, a Bedrock id for Bedrock), the same
+check as in the provider cutover below; a value the provider rejects now stops the API and worker from starting.
+Check the values Compose will actually use, not only `.env`, even when the provider stays the same: a shell export
+overrides `.env`. `env | grep -E '^(AI_PROVIDER|LLM_PROVIDER|EMBEDDING_PROVIDER|[A-Z_]*_MODEL)='` must print
+nothing, and `docker compose config api worker | grep -E 'PROVIDER|_MODEL'` shows the effective provider and model
+values together, from the same inputs the recreation will use. If a replacement fails to start, correct
+the inputs and recreate the services; restarting with the same environment does not help. Startup only checks that
+an id fits the provider, not that the provider can serve it, and the health check makes no model call: before
+serving traffic, run the live capability check below (or use each changed capability once) after setting one of
+these five for the first time. That check reads `backend/.env`, not the root `.env`, so give it the same five model
+values that `docker compose config` printed (as command prefixes, like the provider settings); otherwise it tests
+the default model while the containers use another.
 
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
 the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.

@@ -82,3 +82,21 @@ def test_demo_reset_stops_every_service_that_writes_demo_data():
     reset = readme[readme.index("Reset the demo data"):readme.index("python -m seed --reset")]
     stop = next(line for line in reset.splitlines() if line.startswith("docker compose stop "))
     assert backend - set(stop.split("#")[0].split()) == set(), f"reset leaves running: {backend - set(stop.split())}"
+
+
+def test_readme_upgrade_note_names_every_newly_forwarded_model_setting():
+    """CodeRabbit on the audit PR: Compose now forwards five model settings it used to drop, so a stale value in .env
+    can stop the API on the first rollout. The README's upgrade note must name each of them."""
+    readme = (COMPOSE.parent / "README.md").read_text()
+    note = readme.split("**Upgrading an existing Compose deployment to this release:**")[1].split("\n\n")[0]
+    for name in ("ASSESSMENT_GENERATION_MODEL", "ASSISTANT_MODEL", "INTERVIEW_EVALUATION_MODEL",
+                 "INTEGRITY_FOLLOWUPS_MODEL", "COMPLIANCE_ASSISTANT_MODEL"):
+        assert f"`{name}`" in note, name
+    # The effective configuration, not only .env: a shell export overrides .env (CodeRabbit round 3).
+    assert "docker compose config api worker" in note and "env | grep" in note
+    # ...checked together with the effective provider (CodeRabbit round 4).
+    assert "LLM_PROVIDER" in note and "grep -E 'PROVIDER|_MODEL'" in note
+    # Startup validation is not a routing check: a model call is needed before traffic (CodeRabbit round 5).
+    assert "live capability check" in note
+    # ...with the model values Compose uses, since the check reads backend/.env, not the root .env (round 6).
+    assert "reads `backend/.env`, not the root `.env`" in note and "same five model" in note

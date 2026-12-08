@@ -105,3 +105,6 @@ class JobOut(BaseModel):
     details: dict = {}
     applicant_count: int | None = None
     my_application: dict | None = None
+    # Public job page only: whether the signed-in staff user may open this job in ops (its project is one they manage,
+    # or it is an evergreen job and they hold talent.manage). Never true for experts or guests.
+    can_manage: bool = False

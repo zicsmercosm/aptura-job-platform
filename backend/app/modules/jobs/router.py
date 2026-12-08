@@ -58,7 +58,21 @@ def public_job(job_id: uuid.UUID, user: User | None = Depends(optional_user), db
     eid = _expert_id(db, user)
     sourcing.mark_viewed(db, job, eid)
     db.commit()
-    return service.to_job_out(db, job, expert_id=eid)
+    out = service.to_job_out(db, job, expert_id=eid)
+    out.can_manage = _can_manage(db, user, job)
+    return out
+
+
+def _can_manage(db: Session, user: User | None, job: Job) -> bool:
+    """Same rule as GET /ops/jobs/{id} (resolve.job), so the public page only links staff to jobs they can open."""
+    if user is None or not user.has_role("ops", "admin"):
+        return False
+    from app.modules.access.scope import load_scope
+
+    scope = load_scope(db, user)
+    if job.project_id is None:
+        return scope.has("talent.manage")
+    return scope.can_access(job.project_id)
 
 
 @router.get("/ops/jobs", response_model=list[JobOut])

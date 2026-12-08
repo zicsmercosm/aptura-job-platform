@@ -104,7 +104,12 @@ export function JobDetail({ id, inPortal }: { id: string; inPortal?: boolean }) 
                 <LinkButton className="w-full" variant="secondary" href={`/login?next=/jobs/${job.id}`}>I have an account</LinkButton>
               </>
             ) : !isExpert ? (
-              <p className="text-sm text-muted">You&apos;re signed in as staff. <Link className="text-primary" href={`/ops/jobs/${job.id}`}>Manage this job</Link></p>
+              <p className="text-sm text-muted" data-testid="staff-job-note">
+                You&apos;re signed in as staff.{" "}
+                {job.can_manage
+                  ? <Link className="text-primary" href={`/ops/jobs/${job.id}`}>Manage this job</Link>
+                  : "This job belongs to a project you don't manage."}
+              </p>
             ) : !confirmed ? (
               <>
                 <p className="text-sm text-muted">Upload your CV and confirm your profile first. You only do this once.</p>

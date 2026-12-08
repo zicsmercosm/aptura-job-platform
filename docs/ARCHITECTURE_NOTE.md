@@ -7,9 +7,13 @@ as presentation only), [ADR 0002](adr/0002-ai-providers-and-embedding-spaces.md)
 [ADR 0004](adr/0004-read-only-support-assistant.md) (read-only support assistant),
 [ADR 0005](adr/0005-earnings-and-mock-task-platform.md) (earnings and the mock task platform) and
 [ADR 0006](adr/0006-reduced-scope-async-interviewer.md) (reduced-scope interviewer),
-[ADR 0009](adr/0009-restricted-assistant-mode.md) (restricted assistant mode) and
-[ADR 0010](adr/0010-versioned-interview-library.md) (versioned interview library). Compliance controls:
-[COMPLIANCE.md](COMPLIANCE.md).
+[ADR 0007](adr/0007-shared-compliance-policy-and-integrity.md) (shared compliance policy and integrity),
+[ADR 0008](adr/0008-proposals-separate-from-qualification.md) (proposals separate from qualification),
+[ADR 0009](adr/0009-restricted-assistant-mode.md) (restricted assistant mode),
+[ADR 0010](adr/0010-versioned-interview-library.md) (versioned interview library) and
+[ADR 0011](adr/0011-project-scoped-operations.md) (project-scoped operations). Compliance controls:
+[COMPLIANCE.md](COMPLIANCE.md). Live AI interviews (experimental): [live-interviews.md](live-interviews.md). Release
+audit, feature matrix and production-readiness requirements: [FINAL_HANDOVER.md](FINAL_HANDOVER.md).
 
 ## Shape
 
@@ -153,7 +157,8 @@ Added in the final PR, each as its own module under `backend/app/modules` with a
 | `interviews` (library, PR #5) | Interview definitions and immutable versions, catalogue, job/project interview requirements, transitions, timed and adaptive sessions, AI drafts | A pass qualifies for that exact version; version changes are explicit audited transitions; server-side deadlines ([ADR 0010](adr/0010-versioned-interview-library.md)) |
 | `assistant` (restricted mode, ops context, PR #5) | Server-decided mode, isolated context, guard check, assistant events; ops page context and subject selector | Rules before any model call, fail closed on guard failure ([ADR 0009](adr/0009-restricted-assistant-mode.md)) |
 | `jobs`, `projects`, `proposals` (workspaces, PR #5) | Structured job descriptions and AI drafts, application and project workspaces, proposal guidance and files, account preferences | An AI-drafted description needs human review before publishing; pay is labelled advertised vs offered vs accepted; proposal deadlines are enforced on the server |
-| `ai_usage` | `ai_calls` log for every model call (all five capabilities, including CV extraction and grading) | Capability, model, prompt version, tokens, cost, latency; per-capability model settings |
+| `ai_usage` | `ai_calls` log of model calls for every LLM capability, including CV extraction and grading | Capability, model, prompt version, tokens, cost, latency; per-capability model settings. Not a complete billing record: a CV extraction whose output fails validation can raise before its row is written, and a live interview stores one aggregate usage record per call (tokens) rather than one row per model turn, without cost or latency |
+| `interviews` (live, PR #5 and #7, experimental) + `backend/live_agent` | Live rooms, consent, server deadlines, progressively saved transcripts, technical endings, per-question evaluation (`interview-eval-v2`); a separate Pipecat agent process joins the Daily room | Off by default (`LIVE_INTERVIEW_ENABLED`); camera never leaves the browser; no recording, no voice or emotion inference; a person decides ([live-interviews.md](live-interviews.md)) |
 
 The worker also runs the workforce scheduler every minute. Its jobs are idempotent per period, so running it twice, or
 from the demo command `python -m app.modules.workforce.scheduler --at <ISO time>` (refused outside local, test and
@@ -330,6 +335,14 @@ The supported procedure:
 Timed interviews accept saves for a 15-second grace period after the deadline (`GRACE_SECONDS` in
 `interviews/service.py`), so an answer sent as time runs out is not lost to network latency; anything later is refused
 and the session is closed as timed out.
+
+- `0011` and `0012` (live interviews, PR #5): live room, transcript and agent heartbeat tables, then room end tracking.
+  The 0011 downgrade refuses to drop live transcripts unless explicitly allowed.
+- `0013` to `0017` (project-scoped operations, PR #6): ops project assignments and delegated permissions, task-based
+  projects, scoping of legacy notifications and audit events, quarantine of unscoped notification writes, and the
+  platform alert audience. Upgrade and rollback notes: [PROJECT_SCOPE.md](PROJECT_SCOPE.md#upgrades-and-rollbacks).
+- Checked in the release audit: empty database to head, full downgrade and re-upgrade, and an upgrade from the PR #5
+  release (`0012`) with its demo data; `alembic check` is clean and guarded by `tests/test_release_audit.py`.
 
 ## Next steps (ordered backlog, one PR each)
 

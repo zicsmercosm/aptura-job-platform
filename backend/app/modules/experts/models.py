@@ -3,7 +3,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from pgvector.sqlalchemy import Vector
-from sqlalchemy import DateTime, ForeignKey, Integer, Numeric, String, Text, UniqueConstraint
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, Numeric, String, Text, UniqueConstraint
 from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -16,6 +16,8 @@ class ExpertProfile(IdMixin, TimestampMixin, Base):
     """The durable, reusable expert record. Personal details are entered once and reused for every job."""
 
     __tablename__ = "expert_profiles"
+    # Declared so autogenerate matches migration 0001 (otherwise `alembic revision --autogenerate` drops it).
+    __table_args__ = (Index("ix_expert_profiles_search_tsv", "search_tsv", postgresql_using="gin"),)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), unique=True)
     full_name: Mapped[str] = mapped_column(String(200))
     phone: Mapped[str | None] = mapped_column(String(40))

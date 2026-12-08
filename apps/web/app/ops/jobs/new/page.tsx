@@ -84,7 +84,7 @@ export default function NewJob() {
         <Card className="space-y-3">
           <h2 className="font-semibold">Structured job description</h2>
           <JdEditor value={f.details} onChange={(details) => set({ details })}
-            draftInput={() => ({ ...f, pay_min: f.pay_min ? Number(f.pay_min) : null, pay_max: f.pay_max ? Number(f.pay_max) : null, weekly_hours: null, domain: f.domain || null })} />
+            draftInput={() => ({ ...f, pay_min: f.pay_min ? Number(f.pay_min) : null, pay_max: f.pay_max ? Number(f.pay_max) : null, weekly_hours: f.weekly_hours || null, domain: f.domain || null })} />
         </Card>
         <Card className="space-y-4">
           <h2 className="font-semibold">Pay and hours</h2>

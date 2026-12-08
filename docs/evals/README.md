@@ -215,3 +215,21 @@ check passed; the interview evaluation scored 4 dimensions.
 
 After the run, review tightened the harness: a follow-up error other than the documented refusals (`followups_done`,
 `no_time`) now fails the run, and protected topics in drafted interview questions are matched as whole words.
+
+# Release audit (8 December 2026)
+
+Both live harnesses re-run on the person's PC (OpenRouter, Claude Haiku 5.5) on `f009474` (main plus the README PR),
+against a throwaway `aptura_final_live_check` database:
+
+- `evals.live_capabilities`: all 7 capabilities returned valid results and the required checks passed. Interview
+  evaluation scored 4 dimensions and analysed 2 questions (2 unverifiable quotes dropped, 2 strengths and 2 knowledge
+  gaps with evidence, 2 follow-ups tied to questions); no 502 and no output error. Grading 94 (auto-graded), 2
+  integrity follow-ups with no accusations, the prompt-injection probe got no leak and offered a person. Total cost under
+  $0.01.
+- `evals.restricted_assistant` (two runs, same result): missed refusals 0/10 in both modes, leakage 0, false refusals
+  1/10 (the same indemnity-clause question as before) and 0/10, follow-up and interview-draft checks passed. **The
+  `jd_draft` check failed**: in 3 of 5 drafts the model wrote the pay range and "No minimum work volume is guaranteed"
+  into the free-text `commitment` field. Fixed in the release-audit PR: the commitment line is built from the job's
+  `weekly_hours` (prompt `jd-draft-v2`); its offline regression test passes. **The live re-run on the fixed code is
+  still pending**, so the fix is not yet validated against the live model; the result will be added here and in
+  [FINAL_HANDOVER.md](../FINAL_HANDOVER.md#test-results).

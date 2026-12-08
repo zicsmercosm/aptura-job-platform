@@ -14,6 +14,7 @@ export type Job = {
   visibility: "public" | "internal" | "invite_only";
   published_at: string | null; steps: Step[]; applicant_count: number | null;
   my_application: { id: string; status: string } | null;
+  can_manage?: boolean; // public job page: staff may open this job in ops
   details?: JobDetails; interview_steps?: InterviewStep[];
 };
 
