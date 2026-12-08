@@ -162,9 +162,13 @@ selected project.
   membership; the membership saved when the expert was targeted is history only. Ending a membership releases its
   open offers and updates their cards in the same transaction, unless an expert's withdrawal holds that card right
   now: it never waits for it (that could deadlock), and the withdrawal or the next expiry sweep reconciles it.
-- Lock order for staffing: offers (reservations) before interests. Membership end and request close write the
-  offers they release before touching any interest; a withdrawal takes the request lock first, so it serialises with
-  a close, and membership end never waits on an interest.
+- Lock order for staffing has two paths. Ops writers (membership end, request close, the expiry sweep) lock offers
+  (reservations) before interests, and write the offers they release before touching any interest. An expert's
+  answer (`interest.respond`) goes the other way: request, expert, availability row, then the interest, and only then
+  memberships and offers, including the unlinked offers it checks. The two can't deadlock because request close and
+  an answer both lock the request first (so they serialise), and membership end and the sweep take an interest only
+  with `SKIP LOCKED` (`locked_by_another`): if an answer holds the card they skip it instead of waiting, and the
+  answer or the next sweep reconciles it.
 - An acceptance never takes a request past its target: if the request now needs less (a task range was narrowed, or
   other offers filled it), the offer is released and the expert gets `409 request_filled`; ops can make a smaller one.
 - An offer issued after the linked offer's deadline (before the expiry sweep marks it) takes over the interest, so
@@ -240,7 +244,10 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   notifications are untouched. Support-request and job-invitation audit events get their project too.
 - **Platform alert audience (migration 0017).** A platform-level ops notification (no project) stores the platform
   permission it was sent for and is shown only while the reader still holds it, so revoking `compliance.manage` also
-  hides custom policy request alerts already delivered. Existing policy request alerts are backfilled.
+  hides custom policy request alerts already delivered (talent.manage for identity reviews, MSA signatures and other
+  talent alerts; library.manage for pilot feedback). The upgrade labels existing platform alerts from their kind,
+  so a downgrade then re-upgrade restores the labels the downgrade dropped; experts' own notifications and
+  quarantined legacy rows are left alone.
 - **Old producers after the upgrade (migration 0016).** A pre-PR #6 worker or API still running during the rollout
   writes project notifications without a project id. The flag's database default is now `true`, so those rows are
   admins-only (never platform-level for every ops user); current code always sets it explicitly. Stop old producers
