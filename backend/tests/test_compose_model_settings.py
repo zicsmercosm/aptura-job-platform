@@ -82,3 +82,13 @@ def test_demo_reset_stops_every_service_that_writes_demo_data():
     reset = readme[readme.index("Reset the demo data"):readme.index("python -m seed --reset")]
     stop = next(line for line in reset.splitlines() if line.startswith("docker compose stop "))
     assert backend - set(stop.split("#")[0].split()) == set(), f"reset leaves running: {backend - set(stop.split())}"
+
+
+def test_readme_upgrade_note_names_every_newly_forwarded_model_setting():
+    """CodeRabbit on the audit PR: Compose now forwards five model settings it used to drop, so a stale value in .env
+    can stop the API on the first rollout. The README's upgrade note must name each of them."""
+    readme = (COMPOSE.parent / "README.md").read_text()
+    note = readme.split("**Upgrading an existing Compose deployment to this release:**")[1].split("\n\n")[0]
+    for name in ("ASSESSMENT_GENERATION_MODEL", "ASSISTANT_MODEL", "INTERVIEW_EVALUATION_MODEL",
+                 "INTEGRITY_FOLLOWUPS_MODEL", "COMPLIANCE_ASSISTANT_MODEL"):
+        assert f"`{name}`" in note, name

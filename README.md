@@ -363,6 +363,12 @@ to use the default: `CV_PARSER_MODEL`, `GRADING_MODEL`, `ASSESSMENT_GENERATION_M
 `INTERVIEW_DRAFT_MODEL`, `INTEGRITY_FOLLOWUPS_MODEL`, `COMPLIANCE_ASSISTANT_MODEL`, `JOB_DESCRIPTION_DRAFT_MODEL`
 and `LIVE_INTERVIEW_MODEL` (used by the live agent).
 
+**Upgrading an existing Compose deployment to this release:** Compose used to drop `ASSESSMENT_GENERATION_MODEL`,
+`ASSISTANT_MODEL`, `INTERVIEW_EVALUATION_MODEL`, `INTEGRITY_FOLLOWUPS_MODEL` and `COMPLIANCE_ASSISTANT_MODEL`; it
+now passes them to the containers. Before recreating the containers, check those five in `.env` against the
+configured provider (blank in fixture mode, a `vendor/model` id for OpenRouter, a Bedrock id for Bedrock), the same
+check as in the provider cutover below; a value the provider rejects now stops the API and worker from starting.
+
 **Bedrock (AWS production).** `LLM_PROVIDER=bedrock`, `EMBEDDING_PROVIDER=bedrock`, `AWS_REGION`, and credentials from
 the default chain (a task role in ECS). Defaults: `eu.anthropic.claude-haiku-5-5` and `amazon.titan-embed-text-v2:0`.
 Not smoke-tested from the build environment (no AWS account there).
