@@ -72,3 +72,12 @@ export async function switchMic(
   if (infos?.mic?.deviceId !== want) { h.onFail(); return "different"; }
   return "switched";
 }
+
+/**
+ * Tear down the previous connection, then say whether this attempt still owns the call. Leaving during the
+ * (awaited) disconnect of a failed client must stop the replacement connection from being created.
+ */
+export async function teardownStillOwned(teardown: () => Promise<void>, stillOwned: () => boolean): Promise<boolean> {
+  await teardown();
+  return stillOwned();
+}

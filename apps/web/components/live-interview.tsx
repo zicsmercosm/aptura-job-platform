@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { Badge, Button, Callout, Card, Modal, SectionHeader, Select } from "@/components/ui";
 import { ApiError, api, post } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { type DailyLike, type MicInfo, MicPreference, joinWithFallback, switchMic } from "@/lib/live-mic";
+import { type DailyLike, type MicInfo, MicPreference, joinWithFallback, switchMic, teardownStillOwned } from "@/lib/live-mic";
 
 type Segment = { seq: number; speaker: "interviewer" | "candidate" | "system"; kind: string; question_id: string | null; text: string;
   uncertain: boolean; interrupted: boolean; at: string | null };
@@ -339,7 +339,8 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const stop = useCallback(async () => { session.current += 1; await teardown(); }, [teardown]);
   useEffect(() => () => { void stop(); }, [stop]);
 
-  const connect = useCallback(async (j: Join) => {
+  const connect = useCallback(async (j: Join, startedIn: number) => {
+    if (session.current !== startedIn) return; // the page left or ended the call while the join request was pending
     if (j.transport === "fixture") { setConn("connected"); return; } // scripted, labelled test transport: no media at all
     // The chosen microphone is pinned as the audio source. If Daily can't join with it (unplugged, in use), join once
     // more with the default input, and keep using the default on later reconnects (saying so) until the candidate
@@ -347,17 +348,19 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     const mine = ++session.current;
     const chosen = micPref.current.forJoin(devices.micId);
     if (devices.micId && !chosen) toast.info("Reconnecting with your default microphone. Check the level on your tile.");
-    await joinWithFallback(chosen, (mic) => joinWith(j, mic), () => {
+    const owned = () => session.current === mine;
+    await joinWithFallback(chosen, (mic) => joinWith(j, mic, owned), () => {
       micPref.current.fellBack();
       toast.warning("The microphone you chose isn't available, so your default microphone is used. Check the level on your tile.");
-    }, () => session.current === mine);
+    }, owned);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [devices.micId]);
-  const joinWith = async (j: Join, mic: string | null) => {
-    await teardown();
+  const joinWith = async (j: Join, mic: string | null, owned: () => boolean) => {
+    // Leaving while the previous client disconnects cancels this attempt before any new client exists.
+    if (!(await teardownStillOwned(teardown, owned))) return;
     const gen = generation.current;
     const [{ PipecatClient }, { DailyTransport }] = await Promise.all([import("@pipecat-ai/client-js"), import("@pipecat-ai/daily-transport")]);
-    if (gen !== generation.current) return; // ended or replaced while the library loaded
+    if (gen !== generation.current || !owned()) return; // ended or replaced while the library loaded
     wanted.current = true;
     const current = () => gen === generation.current;
     const dt = new DailyTransport(mic ? { audioSource: mic } : {});
@@ -418,10 +421,11 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
 
   const join = useMutation({
     mutationFn: () => post<Join>(`/me/interviews/${id}/live/join`, { consent: true, declarations }),
-    onSuccess: async (j) => {
+    onMutate: () => session.current, // the attempt this request belongs to: leaving meanwhile cancels its connect
+    onSuccess: async (j, _v, startedIn) => {
       await qc.invalidateQueries({ queryKey: ["interview", id] });
       await qc.invalidateQueries({ queryKey: ["interview-live", id] });
-      try { await connect(j); } catch { setConn("disconnected"); toast.error("Couldn't connect to the interview room. Try reconnecting."); }
+      try { await connect(j, startedIn ?? -1); } catch { setConn("disconnected"); toast.error("Couldn't connect to the interview room. Try reconnecting."); }
     },
     onError: (e) => {
       toast.error((e as Error).message);

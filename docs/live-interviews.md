@@ -51,8 +51,9 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
   with the chosen microphone (unplugged, in use), the call joins with the default input instead and says so, and
   later reconnects keep the default (each one says so) until the candidate switches back successfully; that choice is
   then pinned again on reconnects. The tile's device report is cleared on every reconnect, so it and the mismatch
-  warning only show what the new connection reports. Leaving or ending the call cancels a pending join, so a late
-  failure can't start a default-input connection afterwards. A missing device can't lock the candidate out of a running attempt. The browser can't prove
+  warning only show what the new connection reports. Leaving or ending the call cancels any connection attempt in
+  progress: a join request still waiting for the server, a pending join, and a default-input retry that is still
+  closing the failed client. None of them can start a connection afterwards. A missing device can't lock the candidate out of a running attempt. The browser can't prove
   which physical device is used beyond what it reports.
 - **Call layout**: an AI interviewer panel (a neutral mark with audio-driven bars and a Speaking / Considering your
   answer / Listening state; never a face or avatar) next to the candidate's own tile (local camera or a placeholder,
@@ -200,7 +201,7 @@ The fixture call has no media, so the microphone logic (`apps/web/lib/live-mic.t
 controlled stand-in for the Daily call object (`apps/web/e2e/live-mic.spec.ts`, no browser needed): a failed switch is
 reported once and never becomes an unhandled rejection, a slow switch isn't reported early, a different device reported by
 Daily is shown and flagged, a stale outcome is ignored, no global rejection handler is installed, and a chosen microphone
-that can't join falls back to the default once, a join cancelled by leaving the page never retries, and a successful switch back pins the choice for later reconnects. Still for a spoken run with two microphones: the same paths on real Daily.
+that can't join falls back to the default once, a join cancelled by leaving the page never retries, leaving while the failed client closes stops the retry, and a successful switch back pins the choice for later reconnects. Still for a spoken run with two microphones: the same paths on real Daily.
 
 ## Real-provider test (developer PC, 2026-12-08, PR 7)
 

@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type DailyLike, MicPreference, joinWithFallback, switchMic } from "../lib/live-mic";
+import { type DailyLike, MicPreference, joinWithFallback, switchMic, teardownStillOwned } from "../lib/live-mic";
 
 // Controlled Daily transport: the fixture call has no media, so the microphone paths are checked here against a
 // stand-in for the transport's Daily call object whose switch promise the test settles.
@@ -143,5 +143,23 @@ test.describe("live call microphone (controlled transport)", () => {
       if ((await p) === "switched") pref.switched();
       expect(pref.forJoin("usb-mic")).toBeNull();
     }
+  });
+
+  test("leaving while the failed client disconnects stops the default-input retry before a client is created", async () => {
+    let session = 1;
+    const mine = session, owned = () => session === mine;
+    const created: (string | null)[] = [];
+    // The page's join: tear down the previous client (awaited), then create and connect a new one.
+    const join = async (mic: string | null) => {
+      const teardown = async () => {
+        if (mic === null) session += 1; // the candidate leaves while the failed chosen-mic client is disconnecting
+        await new Promise((r) => setTimeout(r, 10));
+      };
+      if (!(await teardownStillOwned(teardown, owned))) return;
+      created.push(mic);
+      if (mic) throw new Error("NotFoundError");
+    };
+    await joinWithFallback("usb-mic", join, () => {}, owned);
+    expect(created).toEqual(["usb-mic"]); // no default-input client after leaving
   });
 });
