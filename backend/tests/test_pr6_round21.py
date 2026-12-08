@@ -11,6 +11,7 @@ from app.modules.jobs.models import Job
 from app.modules.notifications.models import Notification
 from app.modules.notifications.service import notify
 from app.tools import prepare_rollback
+from tests.test_pr6_round22 import wait_for_lock_waiter
 from tests.test_project_scope import login, user_id, world  # noqa: F401  (fixture)
 
 API = "/api/v1"
@@ -54,7 +55,7 @@ def test_a_job_moved_away_meanwhile_cant_be_edited_by_the_old_projects_ops(world
 
         t = threading.Thread(target=edit)
         t.start()
-        time.sleep(0.8)  # the edit is now waiting for the lock (or, unfixed, has already passed its check)
+        wait_for_lock_waiter()  # the edit is blocked on the job lock (unfixed: it never waits, and this fails)
         other.commit()
     t.join(10)
     assert result["r"].status_code == 404, result["r"].text

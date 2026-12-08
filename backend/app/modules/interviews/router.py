@@ -117,7 +117,7 @@ def invite(body: InviteIn, scope: Scope = Depends(ops_scope), db: Session = Depe
     """For an application: the application's project must be one the user manages. Without one, the interview is a
     platform qualification for the talent-pool owner."""
     if body.application_id:
-        a = resolve.application(db, scope, body.application_id)
+        a = resolve.application(db, scope, body.application_id, lock_job=True)
         if a.expert_id != body.expert_id:
             raise DomainError("expert_mismatch", "That application belongs to another expert", 422)
     else:
@@ -389,7 +389,7 @@ def requirement_withdraw(requirement_id: uuid.UUID, body: WithdrawIn, scope: Sco
     if req is None:
         raise not_found("Requirement")
     if req.application_id:
-        resolve.application(db, scope, req.application_id)
+        resolve.application(db, scope, req.application_id, lock_job=True)
     else:
         resolve.membership(db, scope, req.membership_id)
     r = library.withdraw_requirement(db, requirement_id, body.reason, scope.user)

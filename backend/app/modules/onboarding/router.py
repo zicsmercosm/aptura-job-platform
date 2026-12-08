@@ -107,7 +107,7 @@ def send_offer(body: OfferIn, scope: Scope = Depends(ops_scope), db: Session = D
     """An offer from a project job's application needs access to that project; a pool offer (no application or an
     evergreen job) is platform onboarding and needs talent.manage."""
     if body.application_id is not None:
-        a = resolve.application(db, scope, body.application_id)
+        a = resolve.application(db, scope, body.application_id, lock_job=True)
         if a.expert_id != body.expert_id:
             raise DomainError("application_mismatch", "That application belongs to a different expert", 422)
     else:
@@ -122,7 +122,7 @@ def withdraw(offer_id: uuid.UUID, reason: str = "", scope: Scope = Depends(ops_s
     offer = db.get(Offer, offer_id)
     if offer is None:
         raise not_found("Offer")
-    scope.check(resolve.offer_project(db, offer), "talent.manage", "Offer")
+    scope.check(resolve.offer_project(db, offer, lock_job=True), "talent.manage", "Offer")
     o = service.withdraw_offer(db, offer_id, reason, scope.user)
     db.commit()
     return _offer_out(o)

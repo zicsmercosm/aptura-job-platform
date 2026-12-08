@@ -84,14 +84,19 @@ def by_project_column(db: Session, scope: Scope, model, ident: uuid.UUID, what: 
     return obj
 
 
-def offer_project(db: Session, offer) -> uuid.UUID | None:
-    """A platform offer made from a project job's application belongs to that project; otherwise it's platform."""
+def offer_project(db: Session, offer, lock_job: bool = False) -> uuid.UUID | None:
+    """A platform offer made from a project job's application belongs to that project; otherwise it's platform.
+    lock_job=True (offer writes) reads the project under the parent job-row lock, as resolve.application does."""
     if offer.application_id is None:
         return None
+    from app.core.db import get_locked
     from app.modules.applications.models import Application
+    from app.modules.jobs.models import Job
 
     a = db.get(Application, offer.application_id)
-    return a.job.project_id if a else None
+    if a is None:
+        return None
+    return get_locked(db, Job, a.job_id).project_id if lock_job else a.job.project_id
 
 
 def support_project(req) -> uuid.UUID | None:

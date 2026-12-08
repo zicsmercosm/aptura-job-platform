@@ -244,8 +244,8 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
   the upgraded web app (or deploy API and web together behind a maintenance window).
 - **Legacy notifications (migration 0015).** Before 0013, project events went to every ops user with no project id.
   The upgrade sets the project from the notification's link where it can (`/ops/projects/<id>`, `/ops/jobs/<id>`);
-  a job link counts only if the job was not edited after the alert was sent (the old API could move a job, and the
-  alert does not record the project it was sent for). The remaining pre-0013 ops notifications are marked
+  a job link counts only if the job was never edited (the old API could move a job, the alert does not record the
+  project it was sent for, and timestamps can't order an edit against an alert). The remaining pre-0013 ops notifications are marked
   `scope_unresolved` and shown to admins only. Experts' own
   notifications are untouched. Support-request and job-invitation audit events get their project too.
 - **Platform alert audience (migration 0017).** A platform-level ops notification (no project) stores the platform
@@ -270,7 +270,9 @@ minimum years are guards (eligible, unknown, ineligible), never scores.
      API shows anyone their own notifications, so a demoted user could otherwise still read them. Their
      expert-facing notifications are kept. It finds ops recipients by role, so it must run before step 3.
   3. Confirm at least one admin account can sign in and also holds the `ops` role: the old API sends every ops
-     alert to users with the `ops` role, so an admin without it would receive nothing. Save the list of every
+     alert to users with the `ops` role, so an admin without it would receive nothing. In that admin's account
+     settings, unmute every alert group (the old API also skips muted kinds, so a muted group would reach no one
+     once the other ops users are removed). Save the list of every
      non-admin user holding the `ops` role (including ops users with no assignment or permission), then put the
      back-office in admin-only mode: remove the `ops` role from each of them. Their assignments and permissions stay
      in `ops_project_assignments`/`ops_permissions`. Experts are unaffected. On the upgraded API a user without a
