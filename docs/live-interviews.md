@@ -53,7 +53,9 @@ Browser (Next.js)                     FastAPI (owns the rules)                  
   then pinned again on reconnects. The tile's device report is cleared on every reconnect, so it and the mismatch
   warning only show what the new connection reports. Leaving or ending the call cancels any connection attempt in
   progress: a join request still waiting for the server, a pending join, and a default-input retry that is still
-  closing the failed client. None of them can start a connection afterwards. A missing device can't lock the candidate out of a running attempt. The browser can't prove
+  closing the failed client. None of them can start a connection afterwards. If the failed client's disconnect itself
+  fails, no replacement is started (it might still hold the microphone); the candidate is told to reload to rejoin, and
+  the deadline is unchanged. A missing device can't lock the candidate out of a running attempt. The browser can't prove
   which physical device is used beyond what it reports.
 - **Call layout**: an AI interviewer panel (a neutral mark with audio-driven bars and a Speaking / Considering your
   answer / Listening state; never a face or avatar) next to the candidate's own tile (local camera or a placeholder,
@@ -242,7 +244,8 @@ PR 7 commit (ef180b9).
   expert's decision lock before waiting for that row, so other work that needs that lock can wait too: other decisions
   for the same expert, an expert starting a separate assessment, or a new qualification requirement for them, even
   though none of these asks for an evaluation (and also when the retry fails). Provider timeouts bound each request, not
-  the total lock wait. Accepted for now: splitting the
+  the total lock wait. Voiding a technical attempt takes the same interview row lock, so it also waits for the retry
+  before it can record the cancellation and notify the candidate. Accepted for now: splitting the
   evaluation into a lock-free provider call and a short locked save would remove it.
 - Admission: new joins take one database lock that is held through Daily room creation, token issue and the
   commit, so slots can't be oversubscribed. A slow Daily call (at most 15 s, the client timeout) delays other

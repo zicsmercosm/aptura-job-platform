@@ -16,7 +16,7 @@ import { toast } from "sonner";
 import { Badge, Button, Callout, Card, Modal, SectionHeader, Select } from "@/components/ui";
 import { ApiError, api, post } from "@/lib/api";
 import { cn } from "@/lib/cn";
-import { type DailyLike, type MicInfo, MicPreference, joinWithFallback, switchMic, teardownStillOwned } from "@/lib/live-mic";
+import { CleanupUnconfirmed, type DailyLike, type MicInfo, MicPreference, joinWithFallback, switchMic, teardownStillOwned } from "@/lib/live-mic";
 
 type Segment = { seq: number; speaker: "interviewer" | "candidate" | "system"; kind: string; question_id: string | null; text: string;
   uncertain: boolean; interrupted: boolean; at: string | null };
@@ -326,14 +326,16 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
   const remaining = useRemaining(s?.deadline_at ?? null, s?.server_now ?? null);
   const ended = !!s && (s.status !== "in_progress" && s.status !== "invited" || s.room?.status === "ended");
 
-  const teardown = useCallback(async () => {
+  /** Resolves false when the previous client's disconnect failed (it may still hold the microphone). */
+  const teardown = useCallback(async (): Promise<boolean> => {
     generation.current += 1;
     wanted.current = false;
     const c = client.current;
     client.current = null;
     transport.current = null;
     setActiveMic(null); // a new connection reports its own input before the tile or the mismatch warning show it
-    if (c) await c.disconnect().catch(() => undefined);
+    if (!c) return true;
+    return c.disconnect().then(() => true, () => false);
   }, []);
   /** Leave the call for good (page left, interview ended): also cancels any connection attempt still in progress. */
   const stop = useCallback(async () => { session.current += 1; await teardown(); }, [teardown]);
@@ -425,7 +427,11 @@ export function LiveInterview({ id, onWritten, decided = false, declarations = [
     onSuccess: async (j, _v, startedIn) => {
       await qc.invalidateQueries({ queryKey: ["interview", id] });
       await qc.invalidateQueries({ queryKey: ["interview-live", id] });
-      try { await connect(j, startedIn ?? -1); } catch { setConn("disconnected"); toast.error("Couldn't connect to the interview room. Try reconnecting."); }
+      try { await connect(j, startedIn ?? -1); } catch (e) {
+        setConn("disconnected");
+        if (e instanceof CleanupUnconfirmed) toast.error("The previous connection didn't close cleanly, so no new one was started. Reload the page to rejoin; your time limit is unchanged.");
+        else toast.error("Couldn't connect to the interview room. Try reconnecting.");
+      }
     },
     onError: (e) => {
       toast.error((e as Error).message);

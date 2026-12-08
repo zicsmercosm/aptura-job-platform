@@ -1,5 +1,5 @@
 import { expect, test } from "@playwright/test";
-import { type DailyLike, MicPreference, joinWithFallback, switchMic, teardownStillOwned } from "../lib/live-mic";
+import { CleanupUnconfirmed, type DailyLike, MicPreference, joinWithFallback, switchMic, teardownStillOwned } from "../lib/live-mic";
 
 // Controlled Daily transport: the fixture call has no media, so the microphone paths are checked here against a
 // stand-in for the transport's Daily call object whose switch promise the test settles.
@@ -178,6 +178,7 @@ test.describe("live call microphone (controlled transport)", () => {
       const teardown = async () => {
         if (mic === null) session += 1; // the candidate leaves while the failed chosen-mic client is disconnecting
         await new Promise((r) => setTimeout(r, 10));
+        return true;
       };
       if (!(await teardownStillOwned(teardown, owned))) return;
       created.push(mic);
@@ -185,5 +186,27 @@ test.describe("live call microphone (controlled transport)", () => {
     };
     await joinWithFallback("usb-mic", join, () => {}, owned);
     expect(created).toEqual(["usb-mic"]); // no default-input client after leaving
+  });
+
+  test("a failed disconnect of the earlier client blocks the default-input retry and is reported", async () => {
+    const created: (string | null)[] = [];
+    let fallbacks = 0, live = 0;
+    const join = async (mic: string | null) => {
+      const teardown = async () => live === 0; // the chosen-mic client's disconnect rejected: it may still be live
+      if (!(await teardownStillOwned(teardown, () => true))) return;
+      created.push(mic);
+      live += 1;
+      if (mic) throw new Error("NotFoundError"); // the join failed after the client was created
+    };
+    await expect(joinWithFallback("usb-mic", join, () => fallbacks++)).rejects.toBeInstanceOf(CleanupUnconfirmed);
+    expect(created).toEqual(["usb-mic"]); // no second client while the first may still hold the microphone
+    expect(fallbacks).toBe(1);
+  });
+
+  test("a failed disconnect before the first join is never answered with a fallback", async () => {
+    let fallbacks = 0;
+    const join = async () => { if (!(await teardownStillOwned(async () => false, () => true))) return; };
+    await expect(joinWithFallback("usb-mic", join, () => fallbacks++)).rejects.toBeInstanceOf(CleanupUnconfirmed);
+    expect(fallbacks).toBe(0);
   });
 });

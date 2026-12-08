@@ -21,6 +21,7 @@ export async function joinWithFallback(
   try {
     await join(chosen);
   } catch (e) {
+    if (e instanceof CleanupUnconfirmed) throw e; // never fall back while an earlier client may still be live
     // The retry inherits the original join's cancellation: once the page has left or ended the call, a late rejection
     // from the chosen microphone must not start a new (default-input) connection with the already-issued token.
     if (!stillOwned()) return;
@@ -73,11 +74,18 @@ export async function switchMic(
   return "switched";
 }
 
+/** The previous client's disconnect failed, so it may still hold the microphone: no replacement is started. */
+export class CleanupUnconfirmed extends Error {
+  constructor() { super("The previous connection could not be confirmed closed."); this.name = "CleanupUnconfirmed"; }
+}
+
 /**
  * Tear down the previous connection, then say whether this attempt still owns the call. Leaving during the
- * (awaited) disconnect of a failed client must stop the replacement connection from being created.
+ * (awaited) disconnect of a failed client must stop the replacement connection from being created, and so must a
+ * disconnect that fails (teardown resolves false): the old client may still be capturing audio outside the page's
+ * Mute and End controls, so this throws CleanupUnconfirmed instead of starting a second client.
  */
-export async function teardownStillOwned(teardown: () => Promise<void>, stillOwned: () => boolean): Promise<boolean> {
-  await teardown();
+export async function teardownStillOwned(teardown: () => Promise<boolean>, stillOwned: () => boolean): Promise<boolean> {
+  if (!(await teardown())) throw new CleanupUnconfirmed();
   return stillOwned();
 }
