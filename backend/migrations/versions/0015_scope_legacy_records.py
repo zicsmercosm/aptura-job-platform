@@ -7,6 +7,9 @@
   under /expert, or recipients without an ops role) are untouched. A back-office link (/ops/...) marks an ops alert
   whatever the recipient's roles are now (round 20), so an ops user whose role is removed during a rollback and
   restored after a re-upgrade still gets their unresolved alerts quarantined.
+  A job link is attributed only when the job was not edited after the alert was sent (round 22): the old API could
+  move a job to another project, and the alert carries no record of the project it was sent for, so an alert followed
+  by any job_updated audit event stays unresolved (admins only) rather than going to the job's current project.
 * audit_events.project_id backfilled for support requests and job invitations (the 0013 backfill missed them).
 
 Additive and reversible: the downgrade drops the flag; backfilled project ids are left in place (they are facts).
@@ -36,7 +39,9 @@ def upgrade() -> None:
     op.execute(f"""
         UPDATE notifications n SET project_id = j.project_id FROM jobs j
         WHERE n.project_id IS NULL AND j.project_id IS NOT NULL AND n.link ~ '^/ops/jobs/{UUID_RE}'
-          AND j.id = substring(n.link from '^/ops/jobs/({UUID_RE})')::uuid""")
+          AND j.id = substring(n.link from '^/ops/jobs/({UUID_RE})')::uuid
+          AND NOT EXISTS (SELECT 1 FROM audit_events a WHERE a.entity_type = 'job' AND a.entity_id = j.id
+                          AND a.action = 'job_updated' AND a.created_at >= n.created_at)""")
     op.execute("""
         UPDATE notifications n SET scope_unresolved = true
         WHERE n.project_id IS NULL AND (n.link IS NULL OR n.link NOT LIKE '/expert%')

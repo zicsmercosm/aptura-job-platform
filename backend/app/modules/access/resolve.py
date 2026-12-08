@@ -37,10 +37,19 @@ def job(db: Session, scope: Scope, job_id: uuid.UUID, permission: str = "talent.
     return j
 
 
-def application(db: Session, scope: Scope, app_id: uuid.UUID):
+def application(db: Session, scope: Scope, app_id: uuid.UUID, lock_job: bool = False):
+    """lock_job=True takes the parent job-row lock (the one job edits, moves and apply take) and checks the project read
+    under it, for the rest of the transaction: a move waits until the decision commits, and a decision made after a
+    move sees the new project. Job before application, the same order as apply and job edits."""
+    from app.core.db import get_locked
     from app.modules.applications.models import Application
+    from app.modules.jobs.models import Job
 
     a = _get(db, Application, app_id, "Application")
+    if lock_job:
+        j = get_locked(db, Job, a.job_id)
+        scope.check(j.project_id, "talent.manage", "Application")
+        return a
     scope.check(a.job.project_id, "talent.manage", "Application")
     return a
 

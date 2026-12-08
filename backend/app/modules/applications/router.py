@@ -150,7 +150,7 @@ def applicants(job_id: uuid.UUID, scope: Scope = Depends(ops_scope), db: Session
 
 @router.post("/ops/applications/{app_id}/decision", response_model=ApplicationOut)
 def decide(app_id: uuid.UUID, body: DecisionIn, scope: Scope = Depends(ops_scope), db: Session = Depends(get_db)):
-    resolve.application(db, scope, app_id)
+    resolve.application(db, scope, app_id, lock_job=True)
     app = service.decide(db, app_id, body.decision, body.reason, scope.user)
     db.commit()
     return to_out(db, app, ops_view=True)
