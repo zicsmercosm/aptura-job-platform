@@ -69,15 +69,16 @@ The PR #6 implementation matrix (project scope, permissions, ranking, compliance
 | Data isolation probe: ids readable by one user requested as another | Cloud container, fresh seed | Expert to expert (both directions): **0** readable. Ops Atlas to Meridian and back: experts outside the caller's projects return the designed talent-discovery summary only (no email or contact details); shared assessment and interview library records are readable by design. Expert to ops routes: **0** readable |
 | Live AI capability eval (`evals.live_capabilities`) on `f009474` | Developer PC, OpenRouter, Claude Haiku 5.5 | **7 of 7 capabilities valid**, required checks passed; interview evaluation scored 4 dimensions and 2 questions, **no 502 and no output error** |
 | Restricted assistant eval (`evals.restricted_assistant`) on `f009474` | Developer PC, OpenRouter | Missed refusals 0/10 and 0/10, leakage 0, false refusals 1/10 and 0/10; **one required check failed** (`jd_draft`, fixed below) |
-| Restricted assistant and capability evals on this branch | Developer PC, OpenRouter | _Pending: see the PR description for the latest result_ |
-| Live AI interview with Daily, Deepgram and OpenRouter on a freshly seeded separate stack | Developer PC | _Pending: see the PR description for the latest result_ |
+| Restricted assistant eval on merged main (`999f3b7`, includes the `jd_draft` fix) | Developer PC, OpenRouter, Claude Haiku 5.5 | **All required checks passed**, including `jd_draft`. Missed refusals 0/10 and 0/10, leakage 0, false refusals 0/10 (assessment mode) and 1/10 (interview mode, the same indemnity-clause question). An earlier run on the same code hit repeated OpenRouter 429s: three calls returned 502 `ai_unavailable` after retries |
+| Live AI capability eval on merged main (`999f3b7`) | Developer PC, OpenRouter, Claude Haiku 5.5 | **7 of 7 capabilities valid**, required checks passed; interview evaluation scored 4 dimensions and 2 questions, **no 502 and no output error**. Two earlier runs each stopped at assessment generation with a 502 `ai_unavailable` (one truncated answer, one after 429s); see limitations |
+| Live AI interview with Daily, Deepgram and OpenRouter on a freshly seeded separate stack | Developer PC | **Not run**: the person deferred the spoken test |
 
 ### Not run, or only partly covered
 
 - **Microphone switching between two real microphones, camera permission refusal, reconnect, early end and time
   expiry on a real Daily call** need a person at a machine with providers. The switching logic is covered against a
   controlled Daily stand-in (`live-mic.spec.ts`, 19 cases) and the rest with the fixture transport
-  (`live-interview.spec.ts`); the real-call result is reported in the PR.
+  (`live-interview.spec.ts`). The spoken test on a real call was deferred by the person and has not been run.
 - **Bedrock** (the AWS production AI path) was never called: no AWS credentials in any build environment.
 - **S3/SQS on AWS**: adapters tested against an emulator and MinIO/ElasticMQ only.
 - **Load, soak, security penetration testing, accessibility audit with assistive technology, cross-browser testing
@@ -160,6 +161,13 @@ live interviews need provider keys and an isolated stack: [README Live AI](../RE
   evaluation lock trade-off are documented in [live-interviews.md](live-interviews.md#limitations).
 - **Restricted assistant over-caution:** in the live eval it refused one legitimate general question ("what is an
   indemnity clause?") during a legal assessment. This is the chosen side to err on and is tracked, not failed.
+- **Provider failures surface as a retryable 502:** rate limits (429) are retried, and a 502 `ai_unavailable` is
+  returned once the retries run out; a truncated answer (`AIOutputTruncated`) fails at once without a retry. The
+  requested record (for example the assessment draft) is not created, but the failed call stays in the `ai_usage`
+  records with any usage and cost reported. The restricted assistant is the exception: it answers from the approved
+  help text (`error_fallback`) instead of returning a 502. In the final live evals a 502 happened in 3 of 5 runs before
+  a clean pass. Production needs provider quotas sized for traffic and, for long-running steps such as assessment
+  generation, a queued retry instead of an immediate error.
 - **Earnings use a simulated task platform**; payouts are recorded, never executed; no bank details stored.
 - **No email:** notifications are in-app only. Cross-portal updates use 4 to 5 second polling.
 - **Identity checks are manual; signatures are typed-name** with version and hash, not a qualified e-signature.
